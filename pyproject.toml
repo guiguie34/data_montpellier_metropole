@@ -4,14 +4,16 @@ version = "0.1.0"
 description = "Position en temps réel des trams et bus de Montpellier (open data TaM)"
 requires-python = ">=3.11"
 dependencies = [
+    "asyncpg>=0.30",
     "fastapi>=0.115",
     "gtfs-realtime-bindings>=1.0",
     "httpx>=0.27",
+    "redis>=5",
     "uvicorn>=0.30",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["fakeredis>=2.26", "pgserver>=0.1", "pytest>=8"]
 # Uniquement pour tools/build_ridership.py
 ridership = ["numpy>=1.26", "scipy>=1.11"]
 # Uniquement pour tools/build_model.py

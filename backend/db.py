@@ -1,0 +1,358 @@
+"""Accès PostgreSQL : migrations, partitions, historique et verrou du collecteur."""
+
+import asyncio
+import os
+import re
+import sys
+from contextlib import asynccontextmanager
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+
+import asyncpg
+
+MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
+MIGRATE_LOCK = 7_419_101
+COLLECTOR_LOCK = 7_419_102
+POSITION_PARTITION_RE = re.compile(r"positions_(\d{4})_(\d{2})_(\d{2})")
+
+
+async def connect(url: str) -> asyncpg.Pool:
+    """Ouvre un pool de connexions PostgreSQL."""
+    return await asyncpg.create_pool(url, min_size=1, max_size=10)
+
+
+async def migrate(pool: asyncpg.Pool, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
+    """Applique les migrations SQL manquantes dans l'ordre, sous verrou consultatif."""
+    applied_now: list[str] = []
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT pg_advisory_lock($1)", MIGRATE_LOCK)
+        try:
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    name text PRIMARY KEY,
+                    applied_at timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+            done = {
+                row["name"]
+                for row in await conn.fetch("SELECT name FROM schema_migrations")
+            }
+            for path in sorted(migrations_dir.glob("*.sql")):
+                if path.name in done:
+                    continue
+                sql = path.read_text(encoding="utf-8")
+                async with conn.transaction():
+                    await conn.execute(sql)
+                    await conn.execute(
+                        "INSERT INTO schema_migrations (name) VALUES ($1)",
+                        path.name,
+                    )
+                applied_now.append(path.name)
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock($1)", MIGRATE_LOCK)
+    return applied_now
+
+
+def _to_date(value: date) -> date:
+    return date(value.year, value.month, value.day)
+
+
+def _next_month(year: int, month: int) -> date:
+    return date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+
+
+async def ensure_partitions(pool: asyncpg.Pool, day: date) -> None:
+    """Crée les partitions utiles autour de `day` (positions par jour UTC, passages par mois)."""
+    base = _to_date(day)
+    days = [base - timedelta(days=1), base, base + timedelta(days=1)]
+    months = sorted({(d.year, d.month) for d in days})
+
+    async with pool.acquire() as conn:
+        for d in days:
+            next_day = d + timedelta(days=1)
+            table = f"positions_{d:%Y_%m_%d}"
+            await conn.execute(
+                f"CREATE TABLE IF NOT EXISTS {table} "
+                f"PARTITION OF positions "
+                f"FOR VALUES FROM ('{d.isoformat()} 00:00:00+00') "
+                f"TO ('{next_day.isoformat()} 00:00:00+00')"
+            )
+        for year, month in months:
+            start = date(year, month, 1)
+            end = _next_month(year, month)
+            table = f"passages_{year:04d}_{month:02d}"
+            await conn.execute(
+                f"CREATE TABLE IF NOT EXISTS {table} "
+                f"PARTITION OF passages "
+                f"FOR VALUES FROM ('{start.isoformat()}') "
+                f"TO ('{end.isoformat()}')"
+            )
+
+
+async def purge(
+    pool: asyncpg.Pool,
+    today: date,
+    positions_days: int = 14,
+    runs_days: int = 30,
+) -> None:
+    """Supprime les vieilles partitions de positions (DROP) et les anciens job_runs."""
+    base = _to_date(today)
+    pos_cutoff = base - timedelta(days=positions_days)
+    runs_cutoff = datetime.combine(
+        base - timedelta(days=runs_days), time.min, tzinfo=timezone.utc
+    )
+
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT c.relname
+            FROM pg_inherits i
+            JOIN pg_class c ON c.oid = i.inhrelid
+            JOIN pg_class p ON p.oid = i.inhparent
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE p.relname = 'positions'
+              AND n.nspname = current_schema()
+            """
+        )
+        for row in rows:
+            name = row["relname"]
+            match = POSITION_PARTITION_RE.fullmatch(name)
+            if not match:
+                continue
+            part_day = date(int(match[1]), int(match[2]), int(match[3]))
+            if part_day < pos_cutoff:
+                await conn.execute(f'DROP TABLE IF EXISTS "{name}"')
+        await conn.execute("DELETE FROM job_runs WHERE started_at < $1", runs_cutoff)
+
+
+async def save_network(pool: asyncpg.Pool, lines, stops) -> None:
+    """Enregistre ou met à jour lignes et arrêts sans supprimer ceux disparus."""
+    lines = list(lines)
+    stops = list(stops)
+    if not lines and not stops:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        if lines:
+            await conn.executemany(
+                """
+                INSERT INTO lines (id, name, long_name, mode, color, text_color)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT (id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    long_name = EXCLUDED.long_name,
+                    mode = EXCLUDED.mode,
+                    color = EXCLUDED.color,
+                    text_color = EXCLUDED.text_color
+                """,
+                lines,
+            )
+        if stops:
+            await conn.executemany(
+                """
+                INSERT INTO stops (id, name, station_id, lat, lon)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    station_id = EXCLUDED.station_id,
+                    lat = EXCLUDED.lat,
+                    lon = EXCLUDED.lon
+                """,
+                stops,
+            )
+
+
+async def save_trips(pool: asyncpg.Pool, rows) -> None:
+    """Enregistre les courses en conservant vehicle_id connu et le plus ancien first_seen."""
+    rows = list(rows)
+    if not rows:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO trips (
+                service_day, trip_id, line_id, headsign, vehicle_id, first_seen, canceled
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (service_day, trip_id) DO UPDATE SET
+                line_id = EXCLUDED.line_id,
+                headsign = COALESCE(EXCLUDED.headsign, trips.headsign),
+                vehicle_id = COALESCE(EXCLUDED.vehicle_id, trips.vehicle_id),
+                first_seen = LEAST(trips.first_seen, EXCLUDED.first_seen),
+                canceled = EXCLUDED.canceled
+            """,
+            rows,
+        )
+
+
+async def save_passages(pool: asyncpg.Pool, rows) -> None:
+    """Enregistre les passages prévus et estimés (dernière valeur retenue)."""
+    rows = list(rows)
+    if not rows:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO passages (
+                service_day, trip_id, stop_id, planned_at, estimated_at, skipped
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (service_day, trip_id, stop_id) DO UPDATE SET
+                planned_at = EXCLUDED.planned_at,
+                estimated_at = EXCLUDED.estimated_at,
+                skipped = EXCLUDED.skipped
+            """,
+            rows,
+        )
+
+
+async def save_positions(pool: asyncpg.Pool, rows) -> None:
+    """Ajoute un lot de positions en ignorant les doublons."""
+    rows = list(rows)
+    if not rows:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO positions (
+                seen_at, vehicle_id, trip_id, line_id, lat, lon, bearing, speed
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (vehicle_id, seen_at) DO NOTHING
+            """,
+            rows,
+        )
+
+
+async def save_alerts(pool: asyncpg.Pool, rows, now: datetime) -> None:
+    """Enregistre les alertes en conservant first_seen et en mettant à jour last_seen."""
+    rows = list(rows)
+    if not rows:
+        return
+    params = [
+        (alert_id, body, list(line_ids), starts_at, ends_at, now)
+        for alert_id, body, line_ids, starts_at, ends_at in rows
+    ]
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO alerts (
+                id, body, line_ids, starts_at, ends_at, first_seen, last_seen
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
+            ON CONFLICT (id) DO UPDATE SET
+                body = EXCLUDED.body,
+                line_ids = EXCLUDED.line_ids,
+                starts_at = EXCLUDED.starts_at,
+                ends_at = EXCLUDED.ends_at,
+                last_seen = EXCLUDED.last_seen
+            """,
+            params,
+        )
+
+
+async def save_document(
+    pool: asyncpg.Pool,
+    name: str,
+    body: bytes,
+    last_modified: str | None,
+    now: datetime,
+) -> None:
+    """Stocke un document brut (GTFS, tracés…) avec sa date de récupération."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO documents (name, body, last_modified, fetched_at)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (name) DO UPDATE SET
+                body = EXCLUDED.body,
+                last_modified = EXCLUDED.last_modified,
+                fetched_at = EXCLUDED.fetched_at
+            """,
+            name,
+            body,
+            last_modified,
+            now,
+        )
+
+
+async def load_document(
+    pool: asyncpg.Pool, name: str
+) -> tuple[bytes, str | None] | None:
+    """Lit un document stocké ; renvoie None s'il est absent."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT body, last_modified FROM documents WHERE name = $1",
+            name,
+        )
+    if row is None:
+        return None
+    return bytes(row["body"]), row["last_modified"]
+
+
+async def record_run(
+    pool: asyncpg.Pool,
+    job: str,
+    started_at: datetime,
+    finished_at: datetime | None,
+    ok: bool | None,
+    error: str | None = None,
+) -> None:
+    """Journalise l'exécution d'une tâche du collecteur."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO job_runs (job, started_at, finished_at, ok, error)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            job,
+            started_at,
+            finished_at,
+            ok,
+            error,
+        )
+
+
+@asynccontextmanager
+async def collector_lock(pool: asyncpg.Pool):
+    """Prend un verrou consultatif de session sans attendre, libéré si le processus meurt."""
+    async with pool.acquire() as conn:
+        acquired = await conn.fetchval(
+            "SELECT pg_try_advisory_lock($1)", COLLECTOR_LOCK
+        )
+        if not acquired:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            if not conn.is_closed():
+                try:
+                    await conn.execute(
+                        "SELECT pg_advisory_unlock($1)", COLLECTOR_LOCK
+                    )
+                except (asyncpg.InterfaceError, asyncpg.ConnectionDoesNotExistError, OSError):
+                    pass
+
+
+async def _cli_migrate() -> None:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise SystemExit("DATABASE_URL doit être défini")
+    pool = await connect(url)
+    try:
+        applied = await migrate(pool)
+    finally:
+        await pool.close()
+    if applied:
+        print("Migrations appliquées :", ", ".join(applied))
+    else:
+        print("Base déjà à jour.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["migrate"]:
+        asyncio.run(_cli_migrate())
+    else:
+        raise SystemExit("Usage : python -m backend.db migrate")
