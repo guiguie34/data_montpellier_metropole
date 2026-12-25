@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Montpellier en relief</title>
+  <meta name="description" content="L’affluence des trams de Montpellier, heure par heure, en relief sur la ville.">
+  <link rel="icon" href="../icons/icon-192.png">
+  <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../vendor/maplibre/maplibre-gl.css">
+  <link rel="stylesheet" href="relief.css">
+  <link rel="stylesheet" href="../views.css">
+  <link rel="modulepreload" href="relief.js">
+</head>
+<body>
+  <nav class="views" aria-label="Vues">
+    <a href="../">En direct</a>
+    <a href="../relief/" aria-current="page">Relief</a>
+    <a href="../elastique/">Élastique</a>
+    <a href="../maquette/">Maquette</a>
+  </nav>
+  <div id="map" aria-label="Carte en relief de l’affluence des trams"></div>
+  <div id="notes" aria-hidden="true"></div>
+
+  <header>
+    <h1><time id="clock">--:--</time></h1>
+    <p id="day"></p>
+    <button id="live" type="button" hidden>Revenir au direct</button>
+  </header>
+
+  <div class="tools">
+    <div class="modes" role="group" aria-label="Représentation">
+      <button type="button" data-mode="relief" aria-pressed="true">Volumes</button>
+      <button type="button" data-mode="heat" aria-pressed="false">Chaleur</button>
+    </div>
+    <div id="lines" class="lines" role="group" aria-label="Lignes"></div>
+    <button id="ranking-button" type="button" aria-expanded="false" aria-controls="ranking">Classement</button>
+  </div>
+
+  <section id="ranking" hidden>
+    <h2 id="ranking-title"></h2>
+    <ol id="ranking-list"></ol>
+  </section>
+
+  <footer>
+    <button id="play" type="button">Dérouler la journée</button>
+    <p class="scale"><span id="scale-ramp"></span><span id="scale-text"></span></p>
+    <div class="timeline">
+      <svg id="profile" preserveAspectRatio="none" aria-hidden="true">
+        <defs><clipPath id="elapsed"><rect x="0" y="0" height="100" width="0"></rect></clipPath></defs>
+        <path class="rest"></path>
+        <path class="past" clip-path="url(#elapsed)"></path>
+      </svg>
+      <i id="needle"></i>
+      <i id="now" title="Maintenant"></i>
+      <input id="time" type="range" min="300" max="1470" step="5" aria-label="Heure de la journée">
+    </div>
+    <div id="ticks" aria-hidden="true"></div>
+  </footer>
+  <p id="message" role="status" hidden></p>
+  <!-- Après le premier affichage : sinon le navigateur renonce au fondu entre deux vues. -->
+  <script>
+    const start = () => import('./relief.js');
+    if (document.hidden) start(); else requestAnimationFrame(() => setTimeout(start));
+  </script>
+</body>
+</html>

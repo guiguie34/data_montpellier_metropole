@@ -1,0 +1,242 @@
+"""Données statiques du réseau : lignes, arrêts, courses (GTFS) et tracés des trams."""
+
+import csv
+import io
+import json
+import math
+import re
+import zipfile
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
+
+# Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
+STATION_RADIUS_M = 400
+
+
+@dataclass
+class Line:
+    id: str
+    name: str
+    long_name: str
+    mode: str
+    color: str
+    text_color: str
+    paths: list = field(default_factory=list)
+
+
+@dataclass
+class Trip:
+    line_id: str
+    headsign: str
+    route: Route | None = None  # parcours sur la voie, pour les trams
+    terminus: str | None = None  # quai final ; None si la course revient à son point de départ
+    block: str | None = None  # courses enchaînées dans la journée par un même véhicule
+
+
+@dataclass
+class Station:
+    id: str
+    name: str
+    lat: float
+    lon: float
+    stop_ids: list = field(default_factory=list)
+    line_ids: set = field(default_factory=set)
+
+
+@dataclass
+class Network:
+    lines: dict
+    trips: dict
+    stop_names: dict
+    stations: dict
+
+    def to_json(self) -> dict:
+        return {
+            "lines": [
+                {
+                    "id": line.id,
+                    "name": line.name,
+                    "longName": line.long_name,
+                    "mode": line.mode,
+                    "color": line.color,
+                    "textColor": line.text_color,
+                    "paths": line.paths,
+                }
+                for line in sorted(self.lines.values(), key=line_sort_key)
+            ],
+            "stops": [
+                {
+                    "id": s.id,
+                    "name": s.name,
+                    "lat": round(s.lat, 6),
+                    "lon": round(s.lon, 6),
+                    "lines": [
+                        line.id
+                        for line in sorted((self.lines[i] for i in s.line_ids), key=line_sort_key)
+                    ],
+                }
+                for s in self.stations.values()
+            ],
+        }
+
+
+def line_sort_key(line: Line):
+    number = int(line.name) if line.name.isdigit() else math.inf
+    return (line.mode != "tram", number, line.name)
+
+
+def distance_m(lat1, lon1, lat2, lon2) -> float:
+    """Distance approchée, suffisante à l'échelle d'une agglomération."""
+    dx = math.radians(lon2 - lon1) * math.cos(math.radians((lat1 + lat2) / 2))
+    return 6_371_000 * math.hypot(dx, math.radians(lat2 - lat1))
+
+
+def load_network(
+    gtfs_zip: bytes, tram_geojson: bytes | None = None, *bus_geojsons: bytes | None
+) -> Network:
+    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+
+        def rows(name):
+            with archive.open(f"{name}.txt") as f:
+                yield from csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))
+
+        lines = {
+            r["route_id"]: Line(
+                id=r["route_id"],
+                name=r["route_short_name"],
+                long_name=r["route_long_name"],
+                mode="tram" if r["route_type"] == "0" else "bus",
+                color="#" + (r.get("route_color") or "555555"),
+                text_color="#" + (r.get("route_text_color") or "FFFFFF"),
+            )
+            for r in rows("routes")
+        }
+
+        trips, directions = {}, {}
+        for r in rows("trips"):
+            trips[r["trip_id"]] = Trip(
+                r["route_id"], r["trip_headsign"], block=r.get("block_id") or None
+            )
+            directions[r["trip_id"]] = r["direction_id"]
+
+        stops = {
+            r["stop_id"]: (r["stop_name"].strip(), float(r["stop_lat"]), float(r["stop_lon"]))
+            for r in rows("stops")
+            if r["stop_lat"] and r["stop_lon"]
+        }
+
+        sequences = defaultdict(list)
+        for r in rows("stop_times"):
+            sequences[r["trip_id"]].append((int(r["stop_sequence"]), r["stop_id"]))
+
+    # Parcours le plus fréquent de chaque ligne et sens, et lignes desservant chaque quai.
+    patterns = defaultdict(Counter)
+    stop_lines = defaultdict(set)
+    tram_trips = defaultdict(list)
+    for trip_id, sequence in sequences.items():
+        trip = trips.get(trip_id)
+        if trip is None:
+            continue
+        pattern = tuple(stop_id for _, stop_id in sorted(sequence) if stop_id in stops)
+        if not pattern:
+            continue
+        if pattern[0] != pattern[-1]:
+            trip.terminus = pattern[-1]
+        patterns[trip.line_id, directions[trip_id]][pattern] += 1
+        if lines[trip.line_id].mode == "tram":
+            tram_trips[trip.line_id, pattern].append(trip)
+    for (line_id, _), counter in patterns.items():
+        for pattern in counter:
+            for stop_id in pattern:
+                stop_lines[stop_id].add(line_id)
+
+    # Le GTFS n'a pas de shapes.txt : tracé officiel de la Métropole, sinon d'arrêt en arrêt.
+    tracks = {"tram": {}, "bus": {}}
+    for mode, geojson in [("tram", tram_geojson), *(("bus", content) for content in bus_geojsons)]:
+        if geojson:
+            tracks[mode] |= parse_tracks(geojson)
+    for line in lines.values():
+        line.paths = tracks.get(line.mode, {}).get(line.name, [])
+    drawn = {line.id for line in lines.values() if line.paths}
+    for (line_id, _), counter in patterns.items():
+        line = lines[line_id]
+        if line_id in drawn:
+            continue
+        pattern = counter.most_common(1)[0][0]
+        line.paths.append(
+            [[round(stops[s][2], 5), round(stops[s][1], 5)] for s in pattern]
+        )
+
+    assign_routes(lines, stops, tram_trips)
+
+    return Network(
+        lines=lines,
+        trips=trips,
+        stop_names={stop_id: name for stop_id, (name, _, _) in stops.items()},
+        stations=group_stations(stops, stop_lines),
+    )
+
+
+def assign_routes(lines: dict, stops: dict, tram_trips: dict) -> None:
+    """Cale chaque course de tram sur la voie, une seule fois par suite d'arrêts."""
+    tracks = {line.id: orient(line.paths) for line in lines.values() if line.mode == "tram"}
+    passes = {}
+
+    def project(track, stop_id):
+        key = (id(track), stop_id)
+        if key not in passes:
+            _, lat, lon = stops[stop_id]
+            passes[key] = track.project(lat, lon, MAX_STOP_OFFSET_M)
+        return passes[key]
+
+    for (line_id, pattern), trips in tram_trips.items():
+        route = match_route(pattern, tracks[line_id], project)
+        for trip in trips:
+            trip.route = route
+
+
+def line_name(properties: dict) -> str:
+    """Le fichier Bustram n'a pas de numéro de ligne : il est dans « Bustram A Place… »."""
+    if "num_exploitation" in properties:
+        return str(properties["num_exploitation"])
+    found = re.match(r"Bustram (\w+)", properties.get("nom_ligne") or "")
+    return found[1] if found else ""
+
+
+def parse_tracks(geojson: bytes) -> dict:
+    tracks = defaultdict(list)
+    for feature in json.loads(geojson)["features"]:
+        geometry = feature["geometry"]
+        if geometry["type"] == "LineString":
+            tracks[line_name(feature["properties"])].append(
+                [[round(lon, 5), round(lat, 5)] for lon, lat, *_ in geometry["coordinates"]]
+            )
+    return dict(tracks)
+
+
+def group_stations(stops: dict, stop_lines: dict) -> dict:
+    """Regroupe les quais d'un même arrêt ; ignore ceux qu'aucune ligne ne dessert."""
+    by_name = defaultdict(list)
+    for stop_id in sorted(stops):
+        if stop_id not in stop_lines:
+            continue
+        name, lat, lon = stops[stop_id]
+        for station in by_name[name]:
+            if distance_m(lat, lon, station.lat, station.lon) < STATION_RADIUS_M:
+                break
+        else:
+            station = Station(stop_id, name, lat, lon)
+            by_name[name].append(station)
+        station.stop_ids.append(stop_id)
+        station.line_ids |= stop_lines[stop_id]
+
+    stations = {}
+    for group in by_name.values():
+        for station in group:
+            count = len(station.stop_ids)
+            station.lat = sum(stops[s][1] for s in station.stop_ids) / count
+            station.lon = sum(stops[s][2] for s in station.stop_ids) / count
+            stations[station.id] = station
+    return stations

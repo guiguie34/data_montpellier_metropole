@@ -1,0 +1,136 @@
+/* Deux éclairages, qui suivent le soleil de Montpellier à l'heure choisie. */
+@property --ground { syntax: '<color>'; inherits: true; initial-value: #dfe4e3; }
+@property --ink { syntax: '<color>'; inherits: true; initial-value: #17211f; }
+@property --quiet { syntax: '<color>'; inherits: true; initial-value: #4b5956; }
+:root {
+  --ground: #dfe4e3;
+  --ink: #17211f;
+  --quiet: #4b5956;
+  --edge: 28px;
+  --bar-ground: var(--ground);
+  --bar-ink: var(--ink);
+  color-scheme: light;
+  transition: --ground 900ms, --ink 900ms, --quiet 900ms;
+}
+:root[data-sun='down'] {
+  --ground: #1a2221;
+  --ink: #f1eee6;
+  --quiet: #a9b4b0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--ground); }
+body {
+  font: 400 15px/1.35 Archivo, sans-serif;
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+button, a, input { font: inherit; color: inherit; }
+button { padding: 0; border: 0; background: none; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; }
+#map { position: absolute; inset: 0; }
+.maplibregl-canvas:focus-visible { outline-offset: -4px; }
+
+/* Le texte repose sur la carte : le sol remonte derrière lui plutôt qu'un cadre. */
+body::before, body::after {
+  content: ''; position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none;
+}
+body::before { top: 0; height: 250px; background: linear-gradient(var(--ground) 20%, transparent); opacity: 0.86; }
+body::after { bottom: 0; height: 230px; background: linear-gradient(transparent, var(--ground) 62%); }
+
+header, .tools, footer, #ranking { position: absolute; z-index: 3; }
+header { top: calc(var(--edge) - 6px); left: var(--edge); pointer-events: none; }
+header button { pointer-events: auto; }
+h1 { margin: 0 0 0 -0.04em; font-size: clamp(64px, 10.5vw, 152px); line-height: 0.82; }
+h1 time {
+  font-weight: 560; font-stretch: 68%; letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+}
+#day { margin: 16px 0 0; font-size: 17px; }
+#live, #play, #ranking-button {
+  display: inline-flex; align-items: center; justify-self: start; min-height: 44px; font-weight: 600;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 5px;
+}
+#live:hover, #play:hover, #ranking-button:hover { text-decoration-thickness: 3px; }
+
+.tools { top: calc(var(--edge) - 10px); right: var(--edge); display: flex; align-items: center; gap: 28px; }
+.modes { display: flex; gap: 18px; }
+.modes button { min-height: 44px; color: var(--quiet); }
+.modes [aria-pressed='true'] { color: var(--ink); font-weight: 700; box-shadow: inset 0 -3px var(--ink); }
+.lines { display: flex; }
+.lines button { position: relative; width: 38px; height: 44px; font-weight: 700; font-size: 17px; font-stretch: 75%; }
+.lines button::after {
+  content: ''; position: absolute; left: 4px; right: 4px; bottom: 5px; height: 5px;
+  background: var(--line); outline: 1px solid color-mix(in srgb, var(--ink) 35%, transparent);
+  transition: height 160ms;
+}
+.lines button:hover::after { height: 9px; }
+.lines.chosen button:not([aria-pressed='true']) { color: var(--quiet); }
+.lines.chosen button:not([aria-pressed='true'])::after { opacity: 0.3; }
+.lines [aria-pressed='true']::after { height: 9px; }
+
+/* Annotations de plan : un trait part de la crête, le texte est posé au bout. */
+#notes { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
+.note {
+  position: absolute; left: 0; top: 0; padding-left: 8px; border-left: 1px solid var(--ink);
+  white-space: pre; line-height: 1.15; font-size: 14px;
+  text-shadow: 0 0 2px var(--ground), 0 0 4px var(--ground), 0 0 8px var(--ground), 0 0 12px var(--ground);
+}
+.note b { display: block; font-size: 25px; font-weight: 640; font-stretch: 75%; line-height: 1; }
+.note small { display: block; font-size: 13px; color: var(--quiet); }
+.note.focus { z-index: 2; }
+.note.focus b { font-size: 40px; }
+
+#ranking {
+  top: 88px; right: var(--edge); width: 350px; max-height: calc(100% - 330px); overflow: auto;
+  padding: 18px 20px; background: var(--ground);
+}
+#ranking h2 { margin: 0 0 10px; font-size: 17px; font-weight: 640; }
+#ranking ol { margin: 0; padding: 0; list-style: none; }
+#ranking button {
+  position: relative; display: flex; width: 100%; min-height: 40px; gap: 14px; align-items: center;
+  text-align: left; border-top: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+}
+#ranking button:hover { text-decoration: underline; }
+#ranking span { white-space: pre-line; padding: 7px 0; line-height: 1.2; }
+#ranking b { flex: none; width: 34px; font-size: 21px; font-stretch: 75%; font-variant-numeric: tabular-nums; }
+
+footer { left: var(--edge); right: var(--edge); bottom: calc(14px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.scale { margin: 0; display: flex; align-items: center; gap: 12px; color: var(--quiet); font-size: 13px; }
+#scale-ramp { width: 132px; height: 8px; }
+.timeline { position: relative; grid-column: 1 / -1; height: 74px; }
+#profile { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+#profile .rest { fill: color-mix(in srgb, var(--ink) 20%, var(--ground)); }
+#profile .past { fill: var(--ink); }
+#needle, #now { position: absolute; top: -8px; bottom: 0; width: 3px; margin-left: -1px; background: var(--hot, #d8431f); pointer-events: none; }
+#now { top: auto; bottom: -7px; width: 7px; height: 7px; margin-left: -3px; background: var(--ink); border-radius: 50%; }
+#time { position: absolute; inset: -12px 0 -8px; width: 100%; height: calc(100% + 20px); margin: 0; opacity: 0; cursor: ew-resize; touch-action: none; }
+.timeline:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 8px; }
+#ticks { position: relative; grid-column: 1 / -1; height: 24px; margin-top: 8px; color: var(--quiet); font-size: 13px; font-variant-numeric: tabular-nums; }
+#ticks span { position: absolute; white-space: nowrap; transform: translateX(-50%); }
+#message { position: absolute; z-index: 4; left: var(--edge); top: 45%; margin: 0; max-width: 24em; padding: 14px 18px; background: var(--ink); color: var(--ground); }
+.maplibregl-ctrl-bottom-right { bottom: 158px; right: 18px; z-index: 2; }
+.maplibregl-ctrl-attrib.maplibregl-compact { background-color: var(--ground); color: #17211f; }
+:root[data-sun='down'] .maplibregl-ctrl-attrib-button { filter: invert(1); }
+:root[data-sun='down'] .maplibregl-ctrl-attrib.maplibregl-compact, :root[data-sun='down'] .maplibregl-ctrl-attrib a { color: var(--ink); }
+.maplibregl-ctrl-attrib { font: 11px Archivo, sans-serif; }
+
+@media (max-width: 760px) {
+  :root { --edge: 18px; }
+  h1 { font-size: 84px; }
+  #day { margin-top: 10px; font-size: 15px; }
+  .tools { top: auto; bottom: 178px; left: var(--edge); right: var(--edge); flex-wrap: wrap; gap: 0 20px; justify-content: space-between; }
+  .lines { order: 3; width: 100%; justify-content: space-between; }
+  .lines button { width: 18%; }
+  body::after { height: 330px; background: linear-gradient(transparent, var(--ground) 38%); }
+  .timeline { height: 54px; }
+  #play { white-space: nowrap; }
+  .scale { justify-content: flex-end; gap: 8px; font-size: 12px; }
+  .scale span:last-child { max-width: 11em; }
+  #scale-ramp { flex: none; width: 36px; }
+  #ranking { inset: 18px 18px 300px; width: auto; max-height: none; }
+  .note { font-size: 13px; }
+  .maplibregl-ctrl-bottom-right { bottom: auto; top: 0; right: 0; }
+}
+@media (prefers-reduced-motion: reduce) { :root, * { transition: none !important; } }

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Montpellier élastique</title>
+  <meta name="description" content="La carte de Montpellier redessinée selon le temps de trajet en transports en commun.">
+  <meta name="theme-color" content="#0b2a33">
+  <link rel="icon" href="../icons/icon-192.png">
+  <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="elastique.css">
+  <link rel="stylesheet" href="../views.css">
+  <link rel="modulepreload" href="elastique.js">
+</head>
+<body>
+  <nav class="views" aria-label="Vues">
+    <a href="../">En direct</a>
+    <a href="../relief/">Relief</a>
+    <a href="../elastique/" aria-current="page">Élastique</a>
+    <a href="../maquette/">Maquette</a>
+  </nav>
+  <main id="stage">
+    <canvas id="city" aria-label="Ville déformée selon le temps de trajet"></canvas>
+    <canvas id="marks" aria-hidden="true"></canvas>
+    <div id="note" hidden>
+      <b></b><span></span><small></small>
+      <button type="button">Partir d’ici</button>
+    </div>
+    <p id="message" role="status">La ville se met en place…</p>
+    <p class="source">Horaires prévus TaM (ODbL). Fond © <a href="https://openfreemap.org">OpenFreeMap</a>, © <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, données <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a></p>
+  </main>
+
+  <aside>
+    <h1>
+      <label for="origin">Au départ de</label>
+      <input id="origin" list="stations" autocomplete="off" spellcheck="false" enterkeyhint="go">
+      <input id="clock" value="--:--" inputmode="numeric" autocomplete="off" enterkeyhint="done" aria-label="Heure de départ, par exemple 8:30">
+    </h1>
+    <div class="steps">
+      <button type="button" data-step="-15" aria-label="Quinze minutes plus tôt">− 15 min</button>
+      <button type="button" data-step="15" aria-label="Quinze minutes plus tard">+ 15 min</button>
+      <button id="now" type="button" hidden>Maintenant</button>
+    </div>
+    <datalist id="stations"></datalist>
+    <p id="count" aria-live="polite"></p>
+    <p class="hint">Attrapez le point de départ et déplacez-le : la ville se retend. Changez l’heure en tapant dessus ou en glissant la courbe du bas. Un anneau vaut dix minutes ; touchez un arrêt pour voir le trajet.</p>
+    <div class="choices">
+      <div role="group" aria-label="Carte">
+        <button type="button" data-pull="1" aria-pressed="true">Étirée</button>
+        <button type="button" data-pull="0" aria-pressed="false">Vraie carte</button>
+      </div>
+      <div role="group" aria-label="Transports">
+        <button type="button" data-tram="" aria-pressed="true">Trams et bus</button>
+        <button type="button" data-tram="1" aria-pressed="false">Trams seuls</button>
+      </div>
+      <div role="group" aria-label="Attente au départ">
+        <button type="button" data-wait="" aria-pressed="true">Sans attente</button>
+        <button type="button" data-wait="1" aria-pressed="false">Attente moyenne</button>
+      </div>
+    </div>
+    <div class="day">
+      <p id="day-title">Arrêts à moins de 30 min selon l’heure</p>
+      <div class="timeline">
+        <svg id="profile" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"><path></path></svg>
+        <i id="needle"></i>
+        <input id="time" type="range" min="300" max="1470" step="5" aria-label="Heure de départ">
+      </div>
+      <div id="ticks" aria-hidden="true"></div>
+      <div class="play">
+        <button id="play" type="button">Dérouler la journée</button>
+      </div>
+    </div>
+  </aside>
+  <!-- Après le premier affichage : sinon le navigateur renonce au fondu entre deux vues. -->
+  <script>
+    const start = () => import('./elastique.js');
+    if (document.hidden) start(); else requestAnimationFrame(() => setTimeout(start));
+  </script>
+</body>
+</html>

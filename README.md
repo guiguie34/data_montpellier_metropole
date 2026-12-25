@@ -1,0 +1,252 @@
+# Transports Montpellier en direct
+
+Position en temps réel des trams et bus de la métropole de Montpellier, sur une carte.
+Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
+
+- Véhicules en direct (mise à jour toutes les 10 s), avec destination, retard, prochains arrêts et modèle du véhicule
+- Prochains départs à chaque arrêt
+- Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne
+- Infos trafic, géolocalisation, thème clair ou sombre
+
+## Lancer
+
+Prérequis : [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv run uvicorn backend.main:app --reload
+```
+
+Puis ouvrir http://localhost:8000. Le premier démarrage prend une dizaine de secondes, le temps
+de charger les horaires.
+
+Sous WSL, Windows réserve parfois le port 8000 : la page ne répond plus, ou affiche une ancienne copie
+gardée hors ligne. Ajouter alors `--port 8500` et ouvrir http://localhost:8500.
+
+```bash
+uv run pytest
+```
+
+## Installer sur un téléphone
+
+L'installation et la géolocalisation exigent que l'application soit servie en **HTTPS**
+(`localhost` fait exception). Une fois en ligne : « Ajouter à l'écran d'accueil » dans Safari ou Chrome.
+
+## Fonctionnement
+
+| Dossier | Rôle |
+| --- | --- |
+| `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
+| `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
+| `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
+| `backend/ridership.py` | Demande de voyageurs selon l'heure et le jour |
+| `backend/context.py` | Effet des trains, des événements et de la météo |
+| `backend/crowding.py` | Simulation des trams et des quais, y compris les rames pleines |
+| `backend/season.json` | Effet de chaque jour du calendrier sur les trajets (généré) |
+| `backend/events.py` | Spectacles, marchés, salons et matchs, tirés de sources publiques |
+| `tools/build_ridership.py` | Fabrique la demande par ligne (`backend/ridership.json`) |
+| `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (table à tenir à jour) |
+| `backend/sources.py` | URL des données, cache, repli en cas de panne |
+| `backend/main.py` | API HTTP (documentation sur `/docs`) et fichiers web |
+| `web/` | Application, sans étape de build |
+
+Le backend est nécessaire : les flux TaM sont en Protobuf et n'autorisent pas la lecture directe
+depuis un navigateur (pas de CORS). Son cache fait que le nombre d'appels à la TaM ne dépend pas
+du nombre d'utilisateurs.
+
+Les quatre vues (`/`, `/relief/`, `/elastique/`, `/maquette/`) partagent la même barre de navigation, écrite dans
+`web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
+
+Les lignes sont tracées avec les relevés de la Métropole. Les rares liaisons qui n'y figurent pas sont
+tracées en ligne droite d'arrêt en arrêt.
+
+## La vue en relief
+
+`/relief/` est une page séparée, avec sa propre interface. Le flux de voyageurs estimé y est élevé
+en murs le long des lignes ; les trams en direct roulent sur la crête. On remonte ou descend la
+journée avec le profil du bas, et l'éclairage suit le vrai lever et coucher du soleil. Le mode
+« Chaleur » montre à plat l'activité des arrêts.
+
+100 désigne le tronçon (ou l'arrêt, en mode chaleur) le plus chargé de la journée affichée : ce
+n'est pas un taux de remplissage. Adresse directe : `/relief/?h=18&mode=chaleur`.
+
+## La ville élastique
+
+`/elastique/` redessine Montpellier selon le temps de trajet depuis un point que l'on déplace à la
+main. Chaque lieu garde sa direction ; sa distance devient un nombre de minutes. Un anneau vaut dix
+minutes.
+
+- Les temps viennent des horaires **prévus** du jour (`/api/timetable`), trams et bus, marche
+  (4,5 km/h, 20 % de détours) et correspondances comprises. Les retards en direct ne comptent pas.
+- « Sans attente » : on part juste à temps, c'est le trajet le plus court de la demi-heure.
+  « Attente moyenne » ajoute l'attente à l'arrêt de départ (moyenne de huit départs).
+- Le calcul se fait dans le navigateur (`web/elastique/journeys.js`), la déformation dans `sheet.js`.
+- Les arrêts sont dessinés à leur temps calculé (écart médian inférieur à 0,2 minute). Entre eux, la
+  carte est interpolée : les rues sont une image de la ville, pas un temps à lire, et peuvent se
+  chevaucher.
+- Les voies de tram et le trajet affiché ne passent pas par cette interpolation (`tracks.js`) : chaque
+  point du tracé a son propre temps, qui progresse d'un arrêt au suivant.
+- Fond de ville : `uv run python -m tools.build_city` le refait (OpenFreeMap, données OpenStreetMap).
+
+Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
+
+## La maquette 3D
+
+`/maquette/` montre toute la métropole en volume, avec les trams en direct et le soleil à l'heure et au
+jour choisis. Un champ de recherche mène à un arrêt de tram ou à une des 31 communes.
+
+- **Quartiers** : la métropole est découpée en 77 rectangles de 3 × 2 km (157 000 bâtiments). La page
+  charge ceux qui sont proches du regard et libère les autres (`web/maquette/tiles.js`) ; au loin, et là
+  où il y a moins de 20 bâtiments, elle montre une photo aérienne sur un relief simplifié.
+
+- **Réel** : volumes et formes de toits (2020), relief, arbres (position, hauteur, envergure), photo
+  aérienne, eau, lampadaires, position du soleil, longueur des rames. Les vitrines sont près des
+  commerces connus d'OpenStreetMap (si `data/ridership/osm.json` existe).
+- **Inventé** : fenêtres, volets, balcons, devantures et teintes des façades, tuiles en relief, fenêtres
+  allumées la nuit, clair de lune.
+- **Place de la Comédie** : les façades visibles de la rue viennent de photos de 2021
+  (`tools/build_facades.py`). Le soleil du matin et les obstacles sont atténués, pas toujours effacés ;
+  les rez-de-chaussée trop encombrés gardent leur version dessinée.
+- **Rames** (`web/drawings.js`, `web/maquette/rames.js`) : les quatre modèles sont mesurés sur des profils à l'échelle. Les
+  livrées sont des dessins originaux inspirés des vraies. Leur répartition par numéro de rame
+  (`backend/fleet.py`) vient d'une liste du parc du 24/12/2026, à tenir à jour.
+- **Arbres** : l'espèce des arbres publics vient de l'inventaire de la Ville de Montpellier ; ailleurs, le port est
+  supposé d'après la silhouette. Les arbres caducs perdent leurs feuilles en hiver, à des dates approchées.
+- **Lumière** (`tools/model_light.py`) : la part de ciel visible est calculée partout pour assombrir rues
+  et cours. Les ombres de la photo aérienne sont repérées en retrouvant le soleil du jour de la prise de
+  vue, puis effacées ; il en reste des traces par endroits, surtout sous les arbres.
+- **Monuments** : un peu plus de quatre-vingts lieux sont modélisés à la main et trouvables par la recherche (liste ci-dessous).
+- **Stations** (`web/maquette/stations.js`) : quais et abris sont à leur place d'après OpenStreetMap
+  (`uv run --group maquette python -m tools.build_stations`). 13 quais absents du relevé sont supposés
+  le long de la voie ; le mobilier (bancs, totems, distributeurs) est inventé, sans logo.
+- **Façades de l'Écusson** (`web/maquette/facades.js`) : autour de la rue de la Loge, de la préfecture, de la
+  Poste et de la cour d'appel, 57 façades sont construites en relief. Étages, travées, balcons et devantures
+  sont relevés à l'œil sur des photos de rue (`tools/facades_ecusson.txt`, puis
+  `uv run python -m tools.build_reliefs`). Aucune photo n'est affichée et aucune enseigne n'est reprise ; les
+  dessins de ferronnerie et l'angle des volets sont inventés.
+- **Bâtiments récents** : ceux que la BD TOPO de l'IGN connaît et qui manquent aux données de 2020 sont
+  ajoutés au calcul d'un quartier, avec leur contour et leur hauteur exacts mais un toit plat.
+- **Fluidité** : vue immobile, la page se limite à trente images par seconde. De loin, les petites faces
+  des bâtiments et des monuments ne sont pas dessinées. Si l'appareil peine quand on se déplace, ces
+  simplifications commencent de plus près, puis l'image perd en netteté (`adapt` dans `maquette.js`).
+- L'altitude des voies est déduite du LiDAR : une rame passe sur ses ponts et sous ceux des autres. Elle
+  est approchée dans la tranchée du Corum, où le relevé est confus.
+
+### Monuments
+
+Chaque monument est un module de `web/maquette/` qui remplace le volume simple des données. Plans et hauteurs
+viennent du LiDAR HD ; portes, fenêtres, colonnes et couleurs, de photos ; ce qu'aucune source ne montre
+est supposé, et signalé en commentaire dans le module. Les sculptures sont simplifiées et aucun logo n'est repris.
+
+| Secteur | Monuments |
+|---|---|
+| Écusson et Comédie | Cathédrale Saint-Pierre et faculté de médecine, Opéra Comédie, fontaine des Trois Grâces, Corum, Carré Sainte-Anne, église Saint-Roch, Polygone, préfecture, cour d'appel, musée Fabre, Notre-Dame des Tables, hôtel Richer de Belleval et place de la Canourgue, halles Castellane et Laissac, immeuble du Scaphandrier, tour de la Babotte, tour des Pins, Jardin des Plantes, Citadelle, kiosque Bosc et Pavillon populaire, hôtel Saint-Côme, hôtel des Trésoriers de France, hôtel de Varennes, Agora de la danse, faculté de droit, MO.CO. Panacée, églises Saint-Denis et Saint-Mathieu, temple de la rue Maguelone, site Saint-Charles, Le Triangle, stade Philippidès |
+| Peyrou | Arc de triomphe, statue de Louis XIV, château d'eau, aqueduc Saint-Clément |
+| Gares | Saint-Roch, Sud de France, le Belaroïa, Higher Roch, MO.CO. |
+| Antigone et Port Marianne | Place du Nombre d'Or, esplanade de l'Europe et Hôtel de Région, Arbre Blanc, hôtel de ville, Le Nuage, RBC Design Center, place de Thessalie, Odysseum, piscine olympique, médiathèque Émile-Zola, bassin Jacques-Cœur, parc Marianne, La Folie Divine, Koh-I-Noor, lycée Georges-Frêche, Cambacérès (bureaux et Halle de l'innovation), campus Anima (projet, ouverture annoncée en 2027) |
+| Ouest | Stade de la Mosson et son tifo, Pierresvives, stade Yves-du-Manoir, Halle Tropisme, Cité Créative (Jardins Secrets, campus ESMA, casernes et îlots récents), château de Lavérune, tours et église de Cournonterral, oppidum de Murviel, terminus de la Mosson |
+| Nord | Faculté de médecine, château d'O, palais des sports René-Bougnol, serre amazonienne, domaine de Méric, hôpital Lapeyronie, Atrium de l'université Paul-Valéry, station Occitanie |
+| Est et métropole | Châteaux de Flaugergues, de la Mogère et de Castries, aqueduc de Castries, Arena, parc des expositions, cathédrale de Maguelone, Zénith Sud, domaine de Grammont |
+
+Pour en ajouter un : écrire le module (la boîte à outils `web/maquette/atelier.js` fournit volumes, toits, façades
+percées, murs-rideaux et colonnes ; `web/maquette/trame.js`, les façades contemporaines), le déclarer dans `MAKERS` (`web/maquette/monuments.js`), puis dans
+`web/maquette/monuments.json` :
+
+- `place` (Lambert 93) et `turn` (degrés) : position et orientation ;
+- `view` : longitude, latitude, distance, cap et inclinaison de la vue proposée par la recherche ;
+- `outline` : contour, dans le repère du monument, des anciennes surfaces à retirer ;
+- `deck` (facultatif) : contour et altitude d'un pont absent de la BD TOPO, comme celui du Peyrou.
+
+Reconstruire ensuite son quartier : `uv run --group maquette python -m tools.build_model -- -2_1`. Un
+quartier en échec est nommé à la fin, et l'outil rend alors un code d'erreur.
+
+Les tuiles (1,5 Go, 7 à 37 Mo par quartier) ne sont pas dans le dépôt. Il faut les produire une fois :
+environ 2 h avec 2 quartiers à la fois, 5 Go de mémoire et 1,5 Go de fichiers de travail dans
+`data/maquette/`. Interrompu, l'outil reprend aux quartiers manquants. Lancer l'application une première
+fois avant, pour qu'elle récupère le réseau :
+
+```bash
+uv run --group maquette python -m tools.build_model           # toute la métropole
+uv run --group maquette python -m tools.build_model --centre  # ou seulement le centre
+uv run --group maquette python -m tools.build_facades  # facultatif : vraies façades de la Comédie
+```
+
+Adresse directe : `/maquette/?vue=Corum&h=17&jour=07-21` ; `vue` accepte aussi un arrêt ou une commune.
+
+## Affluence : une estimation
+
+La TaM ne publie pas l'occupation des rames. Trois niveaux sont calculés à partir de l'enquête
+Origine-Destination 2015 et de la fréquentation publiée de chaque ligne, puis d'une simulation des
+trams dans l'ordre de leurs passages réels. Les trains regroupent les voyageurs des gares autour de
+leurs horaires réels ; concerts et matchs ajoutent leur public ; la météo joue à la marge.
+
+Les trajets de l'enquête suivent la population autour de chaque arrêt, de 2016 à 2022. La gratuité
+(fin 2023) est aussi postérieure à l'enquête : chaque motif est augmenté selon le sondage de
+la [Cour des comptes](https://www.ccomptes.fr/sites/default/files/2025-11/20251128-S2025-1592-Contribution-financement-transports-collectifs-Montpellier.pdf),
+puis le total est calé sur la fréquentation de 2026. La place à bord dépend de la longueur de la
+rame, reconnue par son numéro et suivie de course en course (`block_id` des horaires).
+
+Deux modèles statistiques complètent l'enquête :
+
+- **Où** (`tools/build_ridership.py`) : pour chaque motif (travail, études, achats, loisirs), une
+  régression relie les trajets de l'enquête aux lieux réels autour des arrêts (commerces, bureaux,
+  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule à
+  la ligne 5 et aux arrêts plus récents que l'enquête. Ailleurs, elle complète l'enquête, qui date :
+  un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a peu de réponses
+  (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
+  Le total de chaque arrêt, lui, est recalé sur l'enquête quand elle y a assez de réponses
+  (`STOP_ANSWERS`), de même que ses horaires (`SCHEDULE_ANSWERS`), et la part de chaque ligne suit la population le long de son tracé depuis 2018.
+  Entre arrêts voisins, habitants et commerces se partagent selon la desserte (`COMPETITION`) :
+  l'hypercentre va d'abord à Comédie et à la gare Saint-Roch. À population égale, un quartier au
+  revenu plus faible donne plus de voyageurs.
+- **Quand** (`tools/build_season.py`) : six années de validations quotidiennes en Île-de-France,
+  croisées avec les commerces et les bureaux autour de chaque station, donnent l'effet de chaque date sur les
+  achats et sur les autres trajets. Aucune fête n'est listée : seuls comptent les écarts qui
+  reviennent d'une année à l'autre. Le transfert de Paris à Montpellier est une hypothèse.
+
+Survoler un tram ou un arrêt, ou déplier « Affluence estimée » dans sa fiche, montre ce qui compose
+l'estimation : motifs de trajet à cette date, type de jour, trains, météo, événements, voyageurs
+refusés par une rame pleine, ou descendus d'un tram à terminus partiel ou d'une autre branche (la
+moitié des voyageurs qui vont ailleurs le prennent quand même, par hypothèse, et attendent la suite au
+dernier arrêt commun). Chaque facteur est donné en points d'un indice (100 = rame pleine ou
+quai très chargé), et leur somme fait l'indice, car la simulation suit chaque cause.
+
+Les seuils, remplissages et coefficients sont des hypothèses, regroupées en tête de `ridership.py`,
+`context.py` et `crowding.py`. Le résultat n'a pas pu être comparé à une occupation réelle.
+
+Aucun événement n'est saisi à la main (`backend/events.py`) :
+
+- **Spectacles** : OpenAgenda, relu toutes les 3 h.
+- **Marchés, foires, salons** : DATAtourisme, relu deux fois par jour. Aucune source ne publie leur
+  fréquentation : elle est déduite du nombre de chalets ou d'exposants annoncé dans le texte. Un
+  événement qui n'en donne pas est ignoré. Les jours de fermeture sont respectés ; les heures
+  d'ouverture, rarement publiées, sont supposées.
+- **Matchs** : TheSportsDB (football, rugby, handball, volley à domicile).
+- **Lieux** : position et capacité de Wikidata ; sinon capacité estimée d'après la surface du bâtiment
+  (IGN), juste à un facteur 2 près. La part venant en tram baisse avec la distance à l'arrêt.
+
+```bash
+uv run --group ridership python -m tools.build_ridership
+uv run --group ridership python -m tools.build_season
+```
+
+## Données
+
+- [Réseau urbain TaM](https://transport.data.gouv.fr/datasets/offre-de-transport-tam-en-temps-reel-gtfs-rt-urbain-et-suburbain) (GTFS et GTFS-RT), licence ODbL
+- [Tracés des lignes de tram, de bus et de Bustram](https://data.montpellier3m.fr/), Montpellier Méditerranée Métropole
+- Modèles des véhicules : Wikipédia ([tramway](https://fr.wikipedia.org/wiki/Tramway_de_Montpellier), [bus](https://fr.wikipedia.org/wiki/Autobus_de_Montpellier)), d'après [TC Infos](https://tc-infos.fr/reseau/230) ; la TaM ne les publie pas en open data
+- Dessins des rames : originaux, dans `web/drawings.js` ; miniatures et maquette 3D partagent les mêmes mesures et livrées
+- Affluence : [enquête OD 2015](https://data.montpellier3m.fr/dataset/enquete-origine-destination-en-transport-en-commun-odtc-de-2015-archive), [population fine](https://data.montpellier3m.fr/dataset/distribution-fine-de-la-population) et parkings tramway (Métropole), [validations quotidiennes](https://data.iledefrance-mobilites.fr/explore/dataset/histo-validations-reseau-ferre/) (Île-de-France Mobilités), emplois (répertoire SIRENE, Insee), revenus par quartier (Filosofi 2021, Insee), [fréquentation des gares](https://ressources.data.sncf.com/explore/dataset/frequentation-gares/) (SNCF), lieux © contributeurs OpenStreetMap (ODbL), calendrier scolaire (Éducation nationale)
+- Contexte : trains [SNCF](https://transport.data.gouv.fr/) (ODbL), événements [OpenAgenda](https://openagenda.com) et [DATAtourisme](https://www.datatourisme.fr) (Licence Ouverte), matchs [TheSportsDB](https://www.thesportsdb.com), lieux [Wikidata](https://www.wikidata.org) (CC0), météo [Open-Meteo](https://open-meteo.com) (gratuit pour un usage non commercial)
+- Maquette : [bâtiments 3D](https://data.montpellier3m.fr/dataset/batiments-3d-de-la-ville-et-metropole-de-montpellier) et [éclairage public](https://data.montpellier3m.fr/dataset/supports-declairage-public-de-montpellier-mediterranee-metropole) et [arbres](https://data.montpellier3m.fr/dataset/arbres-de-montpellier) (Métropole, ODbL), LiDAR HD, photographies aériennes et BD TOPO (IGN, Licence Ouverte), contours des communes ([API Découpage administratif](https://geo.api.gouv.fr)), photos de rue de la Métropole via [Panoramax](https://panoramax.ign.fr) (Licence Ouverte Etalab 2.0) ; affichage avec [three.js](https://threejs.org) (MIT, `web/vendor/three/LICENSE.txt`)
+- Police des vues en relief, élastique et maquette : Archivo, licence OFL (`web/vendor/archivo/LICENSE.txt`)
+- Fond de carte : [OpenFreeMap](https://openfreemap.org), © OpenStreetMap
+
+## Licences
+
+Le code est sous licence [MIT](LICENSE). Les données dérivées restent sous la licence de leurs sources :
+
+- `web/maquette/stations.json` et `web/elastique/city.json` : ODbL, © contributeurs OpenStreetMap ;
+- `backend/ridership.json` et `backend/season.json` : ODbL, sources citées dans « Données » ;
+- `web/vendor/` : licences d'origine, jointes à chaque bibliothèque.
+
+La licence MIT ne donne aucun droit sur les œuvres architecturales représentées dans la maquette.

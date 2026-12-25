@@ -1,0 +1,175 @@
+"""Décodage des flux GTFS-RT de la TaM en structures JSON simples."""
+
+from google.transit import gtfs_realtime_pb2 as pb
+
+from .fleet import model_of
+from .gtfs import Network
+from .motion import estimate
+
+# Au-delà, la position est trop ancienne pour être affichée.
+MAX_POSITION_AGE_S = 600
+
+CANCELED = pb.TripDescriptor.CANCELED
+SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
+
+
+def parse_feed(content: bytes) -> pb.FeedMessage:
+    message = pb.FeedMessage()
+    message.ParseFromString(content)
+    return message
+
+
+def event_time(update) -> int | None:
+    """Heure de passage prévue : départ de préférence, sinon arrivée."""
+    for name in ("departure", "arrival"):
+        if update.HasField(name) and getattr(update, name).time:
+            return getattr(update, name).time
+    return None
+
+
+def event_delay(update) -> int | None:
+    for name in ("departure", "arrival"):
+        if update.HasField(name) and getattr(update, name).HasField("delay"):
+            return getattr(update, name).delay
+    return None
+
+
+def index_trip_updates(feed) -> dict:
+    return {
+        e.trip_update.trip.trip_id: e.trip_update
+        for e in feed.entity
+        if e.HasField("trip_update")
+    }
+
+
+def upcoming(trip_update, now: float):
+    for update in trip_update.stop_time_update:
+        time = event_time(update)
+        if time and time >= now and update.schedule_relationship != SKIPPED:
+            yield update, time
+
+
+def line_and_headsign(trip, network: Network):
+    known = network.trips.get(trip.trip_id)
+    return (known.line_id, known.headsign) if known else (trip.route_id, None)
+
+
+def vehicles(feed, trip_updates: dict, network: Network, now: float) -> list:
+    result = []
+    for entity in feed.entity:
+        if not entity.HasField("vehicle"):
+            continue
+        v = entity.vehicle
+        line_id, headsign = line_and_headsign(v.trip, network)
+        if line_id not in network.lines or not v.HasField("position"):
+            continue
+        if v.timestamp and now - v.timestamp > MAX_POSITION_AGE_S:
+            continue
+        trip_update = trip_updates.get(v.trip.trip_id)
+        following = next(upcoming(trip_update, now), None) if trip_update else None
+        result.append(
+            {
+                "id": v.vehicle.id or entity.id,
+                "model": model_of(v.vehicle.id),
+                "line": line_id,
+                "trip": v.trip.trip_id,
+                "headsign": headsign,
+                "lat": round(v.position.latitude, 6),
+                "lon": round(v.position.longitude, 6),
+                "bearing": round(v.position.bearing) if v.position.HasField("bearing") else None,
+                "delay": event_delay(following[0]) if following else None,
+                "time": v.timestamp or feed.header.timestamp,
+                "motion": motion(v, trip_update, network, now),
+            }
+        )
+    return result
+
+
+def motion(v, trip_update, network: Network, now: float) -> dict | None:
+    """Trajectoire estimée, pour les courses dont on connaît la voie et les prévisions."""
+    trip = network.trips.get(v.trip.trip_id)
+    if trip is None or trip.route is None or trip_update is None or not v.timestamp:
+        return None
+    predictions = [
+        (
+            update.stop_id,
+            update.arrival.time or None,
+            update.departure.time or None,
+        )
+        for update in trip_update.stop_time_update
+        if update.schedule_relationship != SKIPPED
+    ]
+    position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
+    return estimate(trip.route, position, predictions, now)
+
+
+def next_stops(trip_update, network: Network, now: float) -> list:
+    return [
+        {
+            "name": network.stop_names.get(update.stop_id, update.stop_id),
+            "time": time,
+            "delay": event_delay(update),
+        }
+        for update, time in upcoming(trip_update, now)
+    ]
+
+
+def departures(station, trip_updates: dict, network: Network, now: float, limit=20) -> list:
+    stop_ids = set(station.stop_ids)
+    result = []
+    for trip_id, trip_update in trip_updates.items():
+        if trip_update.trip.schedule_relationship == CANCELED:
+            continue
+        line_id, headsign = line_and_headsign(trip_update.trip, network)
+        if line_id not in network.lines:
+            continue
+        known = network.trips.get(trip_id)
+        for update, time in upcoming(trip_update, now):
+            # Au terminus, on ne peut pas monter (le flux y annonce parfois un départ).
+            is_terminus = known and update.stop_id == known.terminus
+            if update.stop_id in stop_ids and not is_terminus:
+                result.append(
+                    {
+                        "line": line_id,
+                        "trip": trip_id,
+                        "headsign": headsign,
+                        "time": time,
+                        "delay": event_delay(update),
+                    }
+                )
+                break
+    result.sort(key=lambda d: d["time"])
+    return result[:limit]
+
+
+def alerts(feed, network: Network, now: float) -> list:
+    """Perturbations en cours ou à venir."""
+    result = []
+    for entity in feed.entity:
+        if not entity.HasField("alert"):
+            continue
+        alert = entity.alert
+        periods = [(p.start, p.end) for p in alert.active_period]
+        if periods and all(end and end < now for _, end in periods):
+            continue
+        text = translated(alert.description_text) or translated(alert.header_text)
+        if not text:
+            continue
+        lines = {i.route_id for i in alert.informed_entity if i.route_id in network.lines}
+        current = [p for p in periods if not (p[1] and p[1] < now)]
+        start, end = min(current) if current else (0, 0)
+        result.append(
+            {
+                "id": entity.id,
+                "text": text,
+                "lines": sorted(lines),
+                "start": start or None,
+                "end": end or None,
+            }
+        )
+    return result
+
+
+def translated(text) -> str:
+    options = {t.language: t.text.strip() for t in text.translation}
+    return options.get("fr") or next(iter(options.values()), "")

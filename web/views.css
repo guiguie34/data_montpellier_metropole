@@ -1,0 +1,43 @@
+/* Barre commune aux quatre vues : même place, même ordre, même geste. Chaque page ne fournit que ses deux teintes. */
+@font-face {
+  font-family: Archivo;
+  src: url(vendor/archivo/archivo.woff2) format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+}
+:root { --bar: calc(48px + env(safe-area-inset-top)); }
+html > body { position: absolute; inset: var(--bar) 0 0; height: auto; }
+
+.views {
+  position: fixed; z-index: 10; inset: 0 0 auto; height: var(--bar);
+  display: flex; gap: 30px; padding: env(safe-area-inset-top) 28px 0;
+  background: var(--bar-ground); color: var(--bar-ink);
+  font: 400 15px/1 Archivo, sans-serif;
+  view-transition-name: views;
+}
+.views a {
+  position: relative; display: flex; align-items: center;
+  color: inherit; text-decoration: none; opacity: 0.74; transition: opacity 140ms;
+}
+.views a:hover, .views [aria-current] { opacity: 1; }
+/* Gras simulé, sans changer la largeur : aucun onglet ne bouge d'une vue à l'autre. */
+.views [aria-current] { -webkit-text-stroke: 0.5px currentColor; }
+.views a::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: currentColor; transform: scaleX(0); }
+.views a:hover::after { transform: none; opacity: 0.4; }
+.views [aria-current]::after { transform: none; opacity: 1; view-transition-name: view-mark; }
+.views a:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
+
+/* D'une vue à l'autre, la barre reste en place, son trait glisse et la page se fond. */
+@view-transition { navigation: auto; }
+::view-transition-group(view-mark) { animation-duration: 260ms; z-index: 11; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 200ms; }
+
+@media (max-width: 760px) {
+  .views { gap: 0; padding-inline: 6px; justify-content: space-between; }
+  .views a { padding: 0 10px; }
+  .views a::after { left: 10px; right: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .views a { transition: none; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}

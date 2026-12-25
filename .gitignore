@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+# Produit par tools/build_model.py
+web/maquette/tiles/
+# Secrets et réglages personnels
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
