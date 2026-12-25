@@ -14,11 +14,28 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 MIGRATE_LOCK = 7_419_101
 COLLECTOR_LOCK = 7_419_102
 POSITION_PARTITION_RE = re.compile(r"positions_(\d{4})_(\d{2})_(\d{2})")
+DB_ERRORS = (
+    asyncpg.PostgresError,
+    asyncpg.InterfaceError,
+    asyncpg.InternalClientError,
+    OSError,
+    asyncio.TimeoutError,
+)
 
 
-async def connect(url: str) -> asyncpg.Pool:
+async def connect(url: str, **kwargs) -> asyncpg.Pool:
     """Ouvre un pool de connexions PostgreSQL."""
-    return await asyncpg.create_pool(url, min_size=1, max_size=10)
+    kwargs.setdefault("min_size", 1)
+    kwargs.setdefault("max_size", 10)
+    return await asyncpg.create_pool(url, **kwargs)
+
+
+async def close_pool(pool: asyncpg.Pool, timeout: float = 3.0) -> None:
+    """Ferme un pool PostgreSQL dans un délai borné, puis termine les connexions restantes."""
+    try:
+        await asyncio.wait_for(pool.close(), timeout=timeout)
+    except DB_ERRORS:
+        pool.terminate()
 
 
 async def migrate(pool: asyncpg.Pool, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
@@ -281,14 +298,29 @@ async def load_document(
     pool: asyncpg.Pool, name: str
 ) -> tuple[bytes, str | None] | None:
     """Lit un document stocké ; renvoie None s'il est absent."""
+    row = await load_document_info(pool, name)
+    return None if row is None else (row[0], row[1])
+
+
+async def load_document_info(
+    pool: asyncpg.Pool, name: str
+) -> tuple[bytes, str | None, datetime] | None:
+    """Lit un document avec sa date de récupération ; renvoie None s'il est absent."""
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT body, last_modified FROM documents WHERE name = $1",
+            "SELECT body, last_modified, fetched_at FROM documents WHERE name = $1",
             name,
         )
     if row is None:
         return None
-    return bytes(row["body"]), row["last_modified"]
+    return bytes(row["body"]), row["last_modified"], row["fetched_at"]
+
+
+async def load_line_ids(pool: asyncpg.Pool) -> set[str]:
+    """Renvoie les identifiants de lignes déjà présents en base."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT id FROM lines")
+    return {row["id"] for row in rows}
 
 
 async def record_run(
@@ -317,23 +349,90 @@ async def record_run(
 @asynccontextmanager
 async def collector_lock(pool: asyncpg.Pool):
     """Prend un verrou consultatif de session sans attendre, libéré si le processus meurt."""
-    async with pool.acquire() as conn:
-        acquired = await conn.fetchval(
-            "SELECT pg_try_advisory_lock($1)", COLLECTOR_LOCK
-        )
+    lock = CollectorLock(pool)
+    acquired = await lock.acquire()
+    try:
+        yield acquired
+    finally:
+        await lock.release()
+
+
+class CollectorLock:
+    """Verrou consultatif lié à une connexion dédiée, vérifiable à chaque cycle."""
+
+    def __init__(self, pool: asyncpg.Pool):
+        self.pool = pool
+        self._conn: asyncpg.Connection | None = None
+
+    async def acquire(self, timeout: float = 5.0) -> bool:
+        """Tente de prendre le verrou sans attendre ; conserve la connexion si acquis."""
+        await self.release()
+        conn = await asyncio.wait_for(self.pool.acquire(), timeout=timeout)
+        try:
+            acquired = await asyncio.wait_for(
+                conn.fetchval("SELECT pg_try_advisory_lock($1)", COLLECTOR_LOCK),
+                timeout=timeout,
+            )
+        except Exception:
+            await self._safe_release(conn)
+            raise
         if not acquired:
-            yield False
+            await self._safe_release(conn)
+            return False
+        self._conn = conn
+        return True
+
+    async def verify(self, timeout: float = 3.0) -> str:
+        """Vérifie le verrou : 'held', 'db_down' (base injoignable) ou 'lost' (pris ailleurs)."""
+        if self._conn is not None:
+            try:
+                if not self._conn.is_closed():
+                    held = await asyncio.wait_for(
+                        self._conn.fetchval(
+                            """
+                            SELECT EXISTS (
+                                SELECT 1 FROM pg_locks
+                                WHERE locktype = 'advisory'
+                                  AND pid = pg_backend_pid()
+                                  AND classid = (($1::bigint >> 32) & 4294967295)::oid
+                                  AND objid = ($1::bigint & 4294967295)::oid
+                                  AND objsubid = 1
+                                  AND granted
+                            )
+                            """,
+                            COLLECTOR_LOCK,
+                        ),
+                        timeout=timeout,
+                    )
+                    if held:
+                        return "held"
+            except DB_ERRORS:
+                pass
+            await self.release()
+
+        try:
+            acquired = await self.acquire(timeout=timeout)
+        except DB_ERRORS:
+            return "db_down"
+        return "held" if acquired else "lost"
+
+    async def release(self) -> None:
+        """Libère le verrou et rend la connexion au pool."""
+        conn, self._conn = self._conn, None
+        if conn is None:
             return
         try:
-            yield True
-        finally:
             if not conn.is_closed():
-                try:
-                    await conn.execute(
-                        "SELECT pg_advisory_unlock($1)", COLLECTOR_LOCK
-                    )
-                except (asyncpg.InterfaceError, asyncpg.ConnectionDoesNotExistError, OSError):
-                    pass
+                await conn.execute("SELECT pg_advisory_unlock($1)", COLLECTOR_LOCK)
+        except DB_ERRORS:
+            pass
+        await self._safe_release(conn)
+
+    async def _safe_release(self, conn: asyncpg.Connection) -> None:
+        try:
+            await self.pool.release(conn)
+        except DB_ERRORS:
+            pass
 
 
 async def _cli_migrate() -> None:

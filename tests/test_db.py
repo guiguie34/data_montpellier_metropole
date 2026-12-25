@@ -43,9 +43,9 @@ def run_with_pool(pg_url: str, scenario, *, migrate: bool = True):
         try:
             if migrate:
                 await db.migrate(pool)
-            return await scenario(pool)
+            return await asyncio.wait_for(scenario(pool), timeout=30.0)
         finally:
-            await pool.close()
+            await db.close_pool(pool, timeout=2.0)
 
     return asyncio.run(runner())
 
@@ -383,6 +383,23 @@ def test_collector_lock_rejects_second_collector_and_releases(pg_url):
             dying.terminate()
             async with db.collector_lock(pool) as recovered:
                 assert recovered is True
+
+            # Vérification d'un CollectorLock dédié : tenu, puis perdu si session tuée et reprise ailleurs.
+            lock1 = db.CollectorLock(pool)
+            lock2 = db.CollectorLock(other)
+            try:
+                assert await lock1.acquire() is True
+                assert await lock1.verify() == "held"
+                # Simule la mort de la connexion du premier collecteur et prise par le second.
+                lock1._conn.terminate()
+                assert await lock2.acquire() is True
+                assert await lock1.verify() == "lost"
+                await lock2.release()
+                # Une fois libéré, le premier peut reprendre le verrou.
+                assert await lock1.verify() == "held"
+            finally:
+                await lock1.release()
+                await lock2.release()
         finally:
             await other.close()
 

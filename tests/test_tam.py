@@ -49,8 +49,15 @@ def test_conditional_get_304_and_forget():
 
             tam.forget(URL_A)
             assert tam.last_modified_at(URL_A) is None
+            assert tam.last_modified(URL_A) is None
             assert await tam.fetch(URL_A) == b"v2"
             assert seen_headers[-1] is None
+
+            tam.remember(URL_B, lm)
+            assert tam.last_modified(URL_B) == lm
+            assert tam.last_modified_at(URL_B) is not None
+            tam.remember(URL_B, None)
+            assert tam.last_modified(URL_B) is None
 
     asyncio.run(scenario())
 

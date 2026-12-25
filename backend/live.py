@@ -13,18 +13,21 @@ TTLS = {
     "live:trips": 300,
     "live:alerts": 3600,
     "state:crowding": 7200,
+    "collector:heartbeat": 120,
 }
 PAUSE_KEY = "tam:pause"
 STATUS_KEY = "status:jobs"
+HEARTBEAT_KEY = "collector:heartbeat"
 
 
 def _dumps(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def connect(url: str) -> redis.Redis:
+def connect(url: str, **kwargs) -> redis.Redis:
     """Crée un client Redis asynchrone."""
-    return redis.from_url(url, decode_responses=True)
+    kwargs.setdefault("decode_responses", True)
+    return redis.from_url(url, **kwargs)
 
 
 async def put(client, name: str, value, ttl: int | None = None) -> None:

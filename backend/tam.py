@@ -95,6 +95,17 @@ class TamClient:
         """Oublie le Last-Modified de `url`, pour retélécharger un contenu illisible."""
         self._last_modified.pop(url, None)
 
+    def remember(self, url: str, last_modified: str | None) -> None:
+        """Mémorise un Last-Modified connu (ex. relu depuis la base au démarrage)."""
+        if last_modified:
+            self._last_modified[url] = last_modified
+        else:
+            self._last_modified.pop(url, None)
+
+    def last_modified(self, url: str) -> str | None:
+        """En-tête Last-Modified mémorisé pour `url`, ou None."""
+        return self._last_modified.get(url)
+
     def last_modified_at(self, url: str) -> float | None:
         """Horodatage Unix du dernier Last-Modified connu pour `url`."""
         header = self._last_modified.get(url)
