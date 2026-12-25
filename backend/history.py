@@ -13,8 +13,10 @@ from .ridership import PARIS, service_time
 SETTLE_PAST_S = 120
 # Un arrêt disparu du flux est retenu s'il était à moins de ce délai dans le futur.
 DISAPPEAR_FUTURE_S = 60
-# Au-delà, les passages suivis ou déjà rendus sont oubliés pour borner la mémoire.
+# Au-delà, un passage suivi est oublié pour borner la mémoire.
 RETENTION_S = 12 * 3600
+# Un passage rendu est retenu tant que le flux le garde, puis pendant ce délai.
+EMITTED_S = 3600
 # Fenêtre de validité d'un horodatage de position véhicule.
 MAX_FUTURE_S = 5 * 60
 MAX_PAST_S = 3600
@@ -83,6 +85,13 @@ def service_day(planned: float, start_s: int | None) -> date:
     return datetime.fromtimestamp(planned - start_s + DST_MARGIN_S, PARIS).date()
 
 
+def likely_day(now: float, start_s: int | None) -> date:
+    """Jour de service, faute d'heure prévue : départ entre 6 h avant et 18 h après `now`."""
+    if start_s is None:
+        return service_time(now)[0]
+    return datetime.fromtimestamp(now - start_s + 18 * 3600, PARIS).date()
+
+
 def _stop_times(update, is_last: bool) -> tuple[int | None, int | None]:
     """(estimé, prévu) d'un arrêt ; départ de préférence, sauf au dernier arrêt de la course."""
     order = ("arrival", "departure") if is_last else ("departure", "arrival")
@@ -107,8 +116,9 @@ class PassageTracker:
         planned = entry["planned"]
         skipped = entry["skipped"]
         estimated = None if skipped else entry["estimated"]
-        ref = planned if planned is not None else (estimated if estimated is not None else now)
-        day = service_day(ref, self.starts.get(trip_id))
+        known = planned if planned is not None else estimated
+        start = self.starts.get(trip_id)
+        day = likely_day(now, start) if known is None else service_day(known, start)
         return (
             day,
             trip_id,
@@ -136,6 +146,7 @@ class PassageTracker:
                     continue
                 key = (trip_id, stop_id)
                 if key in self._emitted:
+                    self._emitted[key] = now
                     continue
                 active.add(key)
                 skipped = stop.schedule_relationship == SKIPPED
@@ -198,7 +209,7 @@ class PassageTracker:
 
         cutoff = now - RETENTION_S
         self._pending = {k: v for k, v in self._pending.items() if v["seen_at"] >= cutoff}
-        self._emitted = {k: ts for k, ts in self._emitted.items() if ts >= cutoff}
+        self._emitted = {k: ts for k, ts in self._emitted.items() if ts >= now - EMITTED_S}
         return result
 
     def dump(self) -> dict:
@@ -242,8 +253,8 @@ class PassageTracker:
         self._emitted = emitted
 
 
-def _trip_reference_time(trip_update, fallback: float) -> float:
-    """Heure prévue (ou estimée) d'un arrêt de la course, sinon `fallback`."""
+def _trip_reference_time(trip_update) -> float | None:
+    """Heure prévue (ou estimée) d'un arrêt de la course."""
     stops = trip_update.stop_time_update
     last_idx = len(stops) - 1
     first_estimated = None
@@ -253,7 +264,7 @@ def _trip_reference_time(trip_update, fallback: float) -> float:
             return float(planned)
         if first_estimated is None and estimated is not None:
             first_estimated = float(estimated)
-    return first_estimated if first_estimated is not None else fallback
+    return first_estimated
 
 
 def seen_trips(trip_updates: dict, feed, network, starts: dict, now: float) -> list:
@@ -294,14 +305,14 @@ def seen_trips(trip_updates: dict, feed, network, starts: dict, now: float) -> l
             (tu.vehicle.id or None) if tu.HasField("vehicle") else None
         )
         first_seen = None if (canceled and not running) else seen_at
-        ref = _trip_reference_time(tu, now)
-        day = service_day(ref, starts.get(trip_id))
+        ref, start = _trip_reference_time(tu), starts.get(trip_id)
+        day = likely_day(now, start) if ref is None else service_day(ref, start)
         result.append((day, trip_id, line_id, headsign or None, vehicle_id, first_seen, canceled))
 
     for trip_id, (_, vehicle_id, line_id, headsign) in vehicles_by_trip.items():
         if trip_id in handled:
             continue
-        day = service_day(now, starts.get(trip_id))
+        day = likely_day(now, starts.get(trip_id))
         result.append((day, trip_id, line_id, headsign, vehicle_id, seen_at, False))
 
     return result

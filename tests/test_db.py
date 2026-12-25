@@ -18,6 +18,9 @@ def pg_url():
     """Démarre un PostgreSQL embarqué (pgserver), ou utilise TEST_DATABASE_URL."""
     external = os.environ.get("TEST_DATABASE_URL")
     if external:
+        # Ces tests effacent tout le schéma : jamais sur une vraie base.
+        if not external.split("?")[0].endswith("_test"):
+            pytest.fail("TEST_DATABASE_URL doit désigner une base dont le nom finit par _test")
         yield external
         return
     import pgserver

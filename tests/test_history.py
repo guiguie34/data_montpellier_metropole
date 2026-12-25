@@ -386,3 +386,22 @@ def test_positions_filters_and_normalizes_bearing():
         350,
         None,
     )
+
+
+def test_a_trip_canceled_long_before_its_departure_keeps_its_day():
+    """Sans horaire dans le flux, le jour est celui du prochain départ, ou de celui qui vient d'avoir lieu."""
+    network = load_network(make_gtfs())
+    starts = {"T1": 18 * 3600, "LATE": 25 * 3600 + 1800}
+    canceled = make_tu_feed({"trip_id": "T1", "canceled": True}, {"trip_id": "LATE", "canceled": True})
+    morning = BASE - 4 * 3600  # 8 h le 10 juin
+    assert {r[0] for r in seen_trips(canceled, None, network, starts, morning)} == {date(2026, 6, 10)}
+
+
+def test_a_passage_is_remembered_while_the_feed_keeps_it():
+    tracker = PassageTracker({"T1": 12 * 3600})
+    updates = make_tu_feed({"trip_id": "T1", "stops": [{"stop_id": "s1", "dep": BASE - 200, "dep_delay": 0}]})
+    assert len(tracker.update(updates, BASE)) == 1
+    for minutes in range(30, 180, 30):
+        assert tracker.update(updates, BASE + minutes * 60) == []
+    tracker.update({}, BASE + 5 * 3600)
+    assert tracker.dump()["emitted"] == []
