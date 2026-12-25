@@ -6,7 +6,9 @@ ceux qui n'ont pas pu monter attendent la suivante. Quand un tram s'arrête avan
 dernier arrêt commun et y attend la suite.
 """
 
+import math
 from collections import defaultdict
+from datetime import date
 from operator import add
 
 from google.transit import gtfs_realtime_pb2 as pb
@@ -332,6 +334,17 @@ def simulate(passages: Passages, demand: Demand, network, lengths: Lengths, now:
     return result
 
 
+def _valid_lengths(mapping) -> bool:
+    return isinstance(mapping, dict) and all(
+        isinstance(k, str)
+        and isinstance(v, (int, float))
+        and not isinstance(v, bool)
+        and math.isfinite(v)
+        and v > 0
+        for k, v in mapping.items()
+    )
+
+
 class Crowding:
     """Niveaux d'affluence (« low », « medium », « high »), ou None quand rien n'est estimable."""
 
@@ -340,6 +353,56 @@ class Crowding:
         self.passages = Passages()
         self.lengths = Lengths()
         self.snapshot = Snapshot()
+
+    def dump(self) -> dict:
+        """État minimal en JSON (passages récents et longueurs) ; le Snapshot se recalcule."""
+        return {
+            "passages": {trip_id: list(times) for trip_id, times in self.passages.trips.items()},
+            "lengths": {
+                "day": self.lengths.day.isoformat() if self.lengths.day else None,
+                "known": dict(self.lengths.known),
+                "typical": dict(self.lengths.typical),
+            },
+        }
+
+    def restore(self, state: dict, now: float) -> None:
+        """Charge un état sauvegardé ; ignore sans erreur ce qui est invalide ou d'un autre jour."""
+        if not isinstance(state, dict):
+            return
+        passages = state.get("passages")
+        if isinstance(passages, dict):
+            trips = {}
+            valid = True
+            for trip_id, times in passages.items():
+                if not isinstance(trip_id, str) or not isinstance(times, list):
+                    valid = False
+                    break
+                if not all(
+                    t is None
+                    or (isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t))
+                    for t in times
+                ):
+                    valid = False
+                    break
+                if any(t and t > now - HISTORY_S for t in times):
+                    trips[trip_id] = list(times)
+            if valid:
+                self.passages.trips = trips
+
+        lengths = state.get("lengths")
+        if isinstance(lengths, dict):
+            raw_day = lengths.get("day")
+            try:
+                day = date.fromisoformat(raw_day) if isinstance(raw_day, str) else None
+            except ValueError:
+                day = None
+            if day == service_time(now)[0]:
+                known = lengths.get("known")
+                typical = lengths.get("typical")
+                if _valid_lengths(known) and _valid_lengths(typical):
+                    self.lengths.day = day
+                    self.lengths.known = dict(known)
+                    self.lengths.typical = dict(typical)
 
     def refresh(self, trip_updates: dict, network, event_time, lengths: dict, now: float) -> None:
         self.passages.update(trip_updates, network, event_time, now)

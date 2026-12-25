@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from types import SimpleNamespace as Obj
 
@@ -233,3 +234,46 @@ def test_short_tram_is_fuller():
         run(c, {"t1": 42, "t2": length}, **times)
         index[length] = c.why_on_board("t2", NETWORK, NOW)["index"]
     assert index[32.5] == pytest.approx(index[42] * 42 / 32.5, abs=1)
+
+
+def test_dump_and_restore_survive_json_roundtrip():
+    original = crowding()
+    run(original, {"t1": 40, "t2": 32.5}, t1=[-25, -23, -21], t2=[-10, -8, -6])
+    saved = json.loads(json.dumps(original.dump()))
+
+    restored = crowding()
+    restored.restore(saved, NOW + 60)
+    assert restored.passages.trips == original.passages.trips
+    assert restored.lengths.day == original.lengths.day
+    assert restored.lengths.known == original.lengths.known
+    assert restored.lengths.typical == original.lengths.typical
+
+    # Le Snapshot se recalcule à l'identique au prochain refresh.
+    snap_a = run(original, {}, now=NOW + 60, t3=[-4, 2, 4])
+    snap_b = run(restored, {}, now=NOW + 60, t3=[-4, 2, 4])
+    assert snap_b.loads["t3"] == pytest.approx(snap_a.loads["t3"])
+
+
+def test_restore_ignores_other_service_day_and_invalid_state():
+    original = crowding()
+    run(original, {"t1": 32.5}, t1=[-10, -8, -6])
+    saved = json.loads(json.dumps(original.dump()))
+
+    next_day = crowding()
+    next_day.restore(saved, NOW + 86400)
+    assert next_day.lengths.day is None
+    assert next_day.lengths.known == {}
+    assert next_day.lengths.typical == {}
+    assert next_day.passages.trips == {}
+
+    for bad in (
+        None,
+        "pas un dict",
+        {"passages": "mauvais", "lengths": "mauvais"},
+        {"passages": {"t1": ["pas une heure"]}, "lengths": {"day": "pas-une-date", "known": {}, "typical": {}}},
+        {"passages": {"t1": [True]}, "lengths": {"day": "2027-01-12", "known": {"t1": -5}, "typical": {}}},
+    ):
+        c = crowding()
+        c.restore(bad, NOW)
+        assert c.passages.trips == {}
+        assert c.lengths.known == {}
