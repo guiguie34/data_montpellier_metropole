@@ -203,6 +203,24 @@ async def save_trips(pool: asyncpg.Pool, rows) -> None:
         )
 
 
+async def save_planned_trips(pool: asyncpg.Pool, rows) -> None:
+    """Ajoute les courses prévues, sans jamais modifier ce que le direct a déjà appris."""
+    rows = list(rows)
+    if not rows:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO trips (
+                service_day, trip_id, line_id, headsign, vehicle_id, first_seen, canceled
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (service_day, trip_id) DO NOTHING
+            """,
+            rows,
+        )
+
+
 async def save_passages(pool: asyncpg.Pool, rows) -> None:
     """Enregistre les passages prévus et estimés (dernière valeur retenue)."""
     rows = list(rows)

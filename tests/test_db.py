@@ -404,3 +404,20 @@ def test_collector_lock_rejects_second_collector_and_releases(pg_url):
             await other.close()
 
     run_with_pool(pg_url, scenario)
+
+
+def test_planned_trips_never_erase_what_the_live_feed_taught(pg_url):
+    """La mise à jour des horaires, à 4 h, concerne encore les courses de la veille."""
+
+    async def scenario(pool):
+        await db.save_network(pool, [("1", "1", "Ligne 1", "tram", "#005CA9", "#FFFFFF")], [])
+        day = date(2026, 6, 15)
+        planned = [(day, trip, "1", "Odysseum", None, None, False) for trip in ("T1", "T2")]
+        await db.save_planned_trips(pool, [])
+        await db.save_planned_trips(pool, planned[:1])
+        await db.save_trips(pool, [(day, "T1", "1", "Odysseum", None, None, True)])
+        await db.save_planned_trips(pool, planned)
+        rows = await pool.fetch("SELECT trip_id, canceled FROM trips ORDER BY trip_id")
+        assert [tuple(r) for r in rows] == [("T1", True), ("T2", False)]
+
+    run_with_pool(pg_url, scenario)

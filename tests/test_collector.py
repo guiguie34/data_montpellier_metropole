@@ -1017,3 +1017,36 @@ def test_healthcheck_reads_heartbeat(monkeypatch):
         assert await check_health("redis://unused", clock=clock) is False
 
     run_async(scenario())
+
+
+def test_the_heart_keeps_beating_during_a_long_pause_at_startup(tmp_path):
+    async def scenario():
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock()
+        beats = asyncio.Event()
+
+        async def sleep(seconds):
+            if seconds != 30:  # la pause demandée par la TaM ne finit jamais ici
+                await asyncio.Event().wait()
+            clock.advance(seconds)
+            if clock.now >= BASE + 600:
+                beats.set()
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.001)
+
+        def handler(request):
+            if str(request.url) == sources.GTFS_URL:
+                return httpx.Response(429, headers={"Retry-After": "3600"})
+            return httpx.Response(200, content=make_empty_tracks())
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            col = Collector(None, r, client, clock=clock, sleep=sleep, data_dir=tmp_path)
+            running = asyncio.create_task(col.run())
+            await beats.wait()
+            assert col.network is None
+            assert await live.get(r, live.HEARTBEAT_KEY) >= clock.now - 60
+            col.request_shutdown()
+            await asyncio.wait_for(running, 5)
+        await r.aclose()
+
+    run_async(scenario())

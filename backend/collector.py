@@ -609,7 +609,8 @@ class Collector:
 
         await db.save_network(self.pool, lines, stops)
         self._saved_lines = set(self.network.lines)
-        await self._save_trips_safe(planned)
+        # Les lignes viennent d'être enregistrées : aucune course prévue n'est orpheline.
+        await db.save_planned_trips(self.pool, planned)
         now_utc = _utc(now)
         await db.save_document(self.pool, "network", network_doc, None, now_utc)
         await db.save_document(self.pool, "relief", relief_doc, None, now_utc)
@@ -1180,9 +1181,9 @@ class Collector:
         return sched
 
     async def _heartbeat_loop(self) -> None:
-        while not self._shutdown.is_set() and not self._lock_lost.is_set():
+        while not self._shutdown.is_set():
             await self.write_heartbeat()
-            await self._wait(HEARTBEAT_PERIOD_S)
+            await self._wait(HEARTBEAT_PERIOD_S, break_on_lock_lost=False)
 
     async def _loop_dynamic(self, name: str, step) -> None:
         while not self._shutdown.is_set() and not self._lock_lost.is_set():
@@ -1227,6 +1228,8 @@ class Collector:
 
     async def run(self) -> None:
         """Boucle principale : verrou, démarrage, tâches supervisées, reprise si verrou perdu."""
+        # Bat aussi pendant l'attente du verrou et les pauses du démarrage.
+        heartbeat = asyncio.create_task(self._heartbeat_loop(), name="heartbeat")
         try:
             while not self._shutdown.is_set():
                 if not await self.wait_for_lock():
@@ -1237,7 +1240,6 @@ class Collector:
 
                 # Charge les caches disque matchs/marchés sans bloquer tam-live.
                 tasks = [
-                    asyncio.create_task(self._heartbeat_loop(), name="heartbeat"),
                     asyncio.create_task(self._loop_dynamic("tam-live", self.tick_live), name="tam-live"),
                     asyncio.create_task(self._loop_dynamic("tam-alertes", self.tick_alerts), name="tam-alertes"),
                     asyncio.create_task(self._loop_fixed("sncf-retards", SNCF_DELAYS_PERIOD_S, self.tick_sncf_delays), name="sncf-retards"),
@@ -1277,6 +1279,7 @@ class Collector:
                     await self.lock.release()
                 self._lock_lost.clear()
         finally:
+            heartbeat.cancel()
             if self.lock is not None:
                 await self.lock.release()
 
