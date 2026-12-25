@@ -1050,3 +1050,27 @@ def test_the_heart_keeps_beating_during_a_long_pause_at_startup(tmp_path):
         await r.aclose()
 
     run_async(scenario())
+
+
+def test_a_late_publication_never_brings_the_next_call_closer(tmp_path):
+    async def scenario():
+        clock = FakeClock()
+        late = format_datetime(datetime.fromtimestamp(BASE - 50, UTC), usegmt=True)
+
+        def handler(request):
+            url = str(request.url)
+            if url == sources.GTFS_URL:
+                return httpx.Response(200, content=make_gtfs())
+            if url == sources.VEHICLES_URL:
+                body = make_vehicle_pb(clock.now, [{"id": "2001", "trip_id": "T1", "route_id": "1"}])
+                return httpx.Response(200, content=body, headers={"Last-Modified": late})
+            if url == sources.TRIP_UPDATES_URL:
+                return httpx.Response(200, content=make_trip_update_pb(clock.now, []))
+            return httpx.Response(200, content=make_empty_tracks())
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            col = Collector(None, None, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+            assert await col.bootstrap()
+            assert await col.tick_live() == 30
+
+    run_async(scenario())

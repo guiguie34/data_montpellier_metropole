@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 LIVE_MAX_STALE_S = 300
 LIVE_PERIOD_S = 35
+LIVE_MINIMUM_S = 30  # la TaM publie parfois en retard : ne pas revenir aussitôt
 NIGHT_PERIOD_S = 300
 NIGHT_TTL_S = 660
 ALERTS_PERIOD_S = 300
@@ -901,7 +902,7 @@ class Collector:
         last_lm = self.tam.last_modified_at(sources.VEHICLES_URL) or self.tam.last_modified_at(
             sources.TRIP_UPDATES_URL
         )
-        return next_delay(last_lm, self.clock(), period=LIVE_PERIOD_S)
+        return next_delay(last_lm, self.clock(), period=LIVE_PERIOD_S, minimum=LIVE_MINIMUM_S)
 
     async def tick_alerts(self) -> float:
         """Un cycle tam-alertes : Alert.pb -> Redis live:alerts + table PostgreSQL alerts."""
@@ -1303,6 +1304,7 @@ async def _run_cli() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # sinon une ligne par appel
     db_url = os.environ.get("DATABASE_URL")
     redis_url = os.environ.get("REDIS_URL")
     if not db_url or not redis_url:
