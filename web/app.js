@@ -1,6 +1,9 @@
 import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
 import { tramDrawing } from './drawings.js';
 import { follow } from './motion.js';
+import {
+  badge, clock, crowdingGauge, delayText, el, eventNote, explained, meters, note, refill, stopBlocks, summary, today, whyBlock,
+} from './sheets.js';
 
 const REFRESH_MS = 10_000;
 const MOVE_MS = 1_500;
@@ -19,9 +22,6 @@ const state = {
   line: null, // ligne filtrée
   selection: null, // { type: 'vehicle' | 'stop' | 'alerts', id }
   alerts: [],
-  events: [], // concerts et matchs du jour
-  conditions: {}, // jour particulier et météo, en toutes lettres
-  open: new Set(), // explications dépliées dans la fiche
   hover: null, // véhicule ou arrêt survolé, comme `selection`
 };
 
@@ -31,120 +31,6 @@ async function api(path) {
   const response = await fetch(`/api/${path}`);
   if (!response.ok) throw Object.assign(new Error(path), { status: response.status });
   return response.json();
-}
-
-/** Crée un élément ; les textes passent par des nœuds texte, jamais par du HTML. */
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children.filter((c) => c));
-  return node;
-}
-
-function badge(line, tag = 'span') {
-  const node = el(tag, { className: 'badge' }, line.name);
-  node.style.background = line.color;
-  node.style.color = line.textColor;
-  return node;
-}
-
-const clock = (seconds) =>
-  new Date(seconds * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-
-function waiting(seconds) {
-  const minutes = Math.floor((seconds * 1000 - Date.now()) / 60_000);
-  if (minutes < 1) return 'proche';
-  return minutes < 60 ? `${minutes} min` : clock(seconds);
-}
-
-function delayText(delay) {
-  if (delay == null) return null;
-  const minutes = Math.round(delay / 60);
-  if (minutes >= 2) return el('small', { className: 'late' }, `${minutes} min de retard`);
-  if (minutes <= -2) return el('small', { className: 'late' }, `${-minutes} min d’avance`);
-  return el('small', { className: 'good' }, 'à l’heure');
-}
-
-const CROWDING = { low: ['faible', 1], medium: ['moyenne', 2], high: ['forte', 3] };
-
-/** Jauge à trois barres ; le niveau est aussi écrit, pour ne pas dépendre de la couleur. */
-function crowdingGauge(level, detail) {
-  if (!level) return null;
-  const [text, count] = CROWDING[level];
-  const bars = [1, 2, 3].map((i) => el('i', { className: i <= count ? 'on' : '' }));
-  return el('span', { className: `crowding ${level}` }, ...bars, detail ? `${text} · ${detail}` : text);
-}
-
-// ---------- Explication de l'affluence ----------
-
-/** [libellé, points écrits] pour chaque cause ; leur somme est l'indice d'affluence. */
-function causes(why, lineId) {
-  const events = state.events.filter((e) => e.lines.includes(lineId)).map((e) => e.title);
-  const names = {
-    work: 'Travail',
-    study: 'Études',
-    shopping: 'Achats',
-    other: 'Loisirs et autres',
-    day: state.conditions.day ?? 'Jour particulier',
-    trains: 'Horaires des trains',
-    weather: state.conditions.weather ?? 'Météo',
-    events: events.length ? events.join(', ') : 'Événement',
-  };
-  // Les motifs de trajet tiennent compte de la date ; les autres causes s'y ajoutent.
-  const season = state.conditions.season ?? {};
-  return Object.entries(why.causes).map(([key, count]) => {
-    if (!(key in season)) return [names[key], signed(count)];
-    const notable = Math.abs(season[key]) >= SEASON_SHOWN;
-    return [names[key] + (notable ? ` (${signed(season[key])} % à cette date)` : ''), String(count)];
-  });
-}
-
-const SEASON_SHOWN = 5; // en dessous, l'écart ne mérite pas d'être signalé
-
-const meters = (length) => `${length.toLocaleString('fr-FR')} m`;
-const signed = (count) => (count < 0 ? `−${-count}` : `+${count}`);
-
-/** Ce que les nombres ne disent pas : où l'on est monté, qui attend depuis longtemps. */
-function remarks(why) {
-  return [
-    why.stops?.length && `Montés surtout à ${why.stops.map((s) => `${s.name} (${s.percent} %)`).join(', ')}`,
-    why.refused && `Dont ${signed(why.refused)} à cause d’une rame précédente pleine`,
-    why.changing && `Dont ${signed(why.changing)} descendus d’un tram qui ne va pas plus loin`,
-    why.last && `Dernier tram ${since(why.last)}`,
-    why.next && upcoming(why.next),
-  ].filter(Boolean);
-}
-
-/** Un quai se remplit d'un coup quand un tram qui ne va pas plus loin y dépose ses voyageurs. */
-function upcoming({ time, index, changing }) {
-  const minutes = Math.max(0, Math.round((time - serverTime()) / 60));
-  const dropped = changing ? `, dont ${changing} descendus d’un tram qui ne va pas plus loin` : '';
-  return `Indice prévu au prochain tram (${minutes} min) : ${index}${dropped}`;
-}
-
-function since(time) {
-  const minutes = Math.floor((serverTime() - time) / 60);
-  return minutes < 1 ? 'à l’instant' : `il y a ${minutes} min`;
-}
-
-function whyBlock(why, lineId) {
-  const tram = why.length ? `rame de ${meters(why.length)} pleine` : 'rame pleine';
-  const scale = `100 = ${why.stops ? tram : 'quai très chargé'}`;
-  const rows = causes(why, lineId).map(([name, points]) =>
-    el('div', {}, el('dt', {}, name), el('dd', {}, points)));
-  return el('div', { className: 'why' },
-    rows.length > 0 && el('dl', {}, ...rows),
-    el('div', { className: 'total' }, 'Indice d’affluence', el('span', {}, why.traces ? '< 1' : String(why.index))),
-    el('small', {}, scale),
-    ...remarks(why).map((text) => el('small', {}, text)));
-}
-
-/** Ligne d'affluence de la fiche, qui se déplie ; reste ouverte d'une mise à jour à l'autre. */
-function explained(key, why, lineId, ...summary) {
-  const details = el('details', { className: 'explained', open: state.open.has(key) },
-    el('summary', {}, ...summary), whyBlock(why, lineId));
-  details.dataset.key = key;
-  details.ontoggle = () => state.open[details.open ? 'add' : 'delete'](key);
-  return details;
 }
 
 const normalize = (text) =>
@@ -413,15 +299,6 @@ async function stopTip(target) {
   }
 }
 
-/** L'explication d'un quai sur une ligne, réduite à l'essentiel : un arrêt peut en avoir huit. */
-function summary(why, lineId) {
-  const main = Object.entries(why.causes)
-    .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a)).slice(0, 3);
-  const parts = causes({ causes: Object.fromEntries(main) }, lineId).map(([name, points]) => `${name.toLowerCase()} ${points}`);
-  return [`Indice ${why.index} sur 100`, parts.length > 1 && `surtout ${parts.join(', ')}`,
-    ...remarks(why)].filter(Boolean).join(' · ');
-}
-
 const isVisible = (vehicle) =>
   state.line
     ? vehicle.line === state.line
@@ -521,12 +398,13 @@ let failing = false;
 let clockOffset = 0; // l'horloge de l'appareil peut être décalée de celle du serveur
 
 const serverTime = () => Date.now() / 1000 + clockOffset;
+today.now = serverTime;
 
 async function refresh() {
   try {
     const { time, now, vehicles, events, conditions } = await api('vehicles');
-    state.events = events;
-    state.conditions = conditions;
+    today.events = events;
+    today.conditions = conditions;
     clockOffset = now - Date.now() / 1000;
     const next = new Map();
     for (const v of vehicles) {
@@ -599,7 +477,7 @@ function every(ms, task) {
 
 function select(selection) {
   state.selection = selection;
-  state.open.clear();
+  today.open.clear();
   drawVehicles();
   $('sheet').scrollTop = 0;
   if (!selection) {
@@ -626,16 +504,9 @@ async function renderSheet() {
   const render = { vehicle: vehicleSheet, stop: stopSheet, alerts: alertsSheet }[selection.type];
   const content = await render(selection.id);
   if (state.selection !== selection) return; // l'utilisateur a changé de sélection entre-temps
-  const focused = document.activeElement?.closest('.explained')?.dataset.key;
-  $('sheet-content').replaceChildren(...content);
-  if (focused) {
-    [...document.querySelectorAll('.explained')].find((d) => d.dataset.key === focused)
-      ?.querySelector('summary').focus({ preventScroll: true });
-  }
+  refill($('sheet-content'), ...content);
   $('sheet').hidden = false;
 }
-
-const note = (text) => el('p', { className: 'sub' }, text);
 
 /** Modèle de la rame ou du bus, d'après son numéro de parc. */
 function modelBlock({ id, model }, line) {
@@ -663,7 +534,7 @@ async function vehicleSheet(id) {
     el('p', { className: 'sub' }, delayText(vehicle.delay), vehicle.delay == null ? null : ' · ', vehicle.follower ? `Position estimée, signal de ${clock(vehicle.time)}` : `Position de ${clock(vehicle.time)}`),
     vehicle.why && explained('vehicle', vehicle.why, line.id,
       'Affluence estimée', crowdingGauge(vehicle.crowding)),
-    ...state.events.filter((e) => e.active && e.lines.includes(line.id)).map(eventNote),
+    ...today.events.filter((e) => e.active && e.lines.includes(line.id)).map(eventNote),
     modelBlock(vehicle, line),
   ].filter(Boolean);
   try {
@@ -680,22 +551,6 @@ async function vehicleSheet(id) {
   }
 }
 
-/** Raison d'une affluence inhabituelle. */
-function eventNote({ title, venue, start, lasting }) {
-  return el('p', { className: 'event' }, title,
-    el('small', {}, lasting
-      ? 'Aujourd’hui : affluence répartie sur la journée'
-      : `${venue}, ${clock(start)} : affluence possible avant et après`));
-}
-
-function platformBlock(platforms) {
-  return el('div', { className: 'model' }, 'Affluence estimée sur les quais',
-    ...platforms.map((p) => explained(`${p.line} ${p.stop}`, p.why, p.line,
-      badge(state.lines.get(p.line)),
-      el('span', { className: 'label' }, p.headsign),
-      crowdingGauge(p.crowding))));
-}
-
 async function stopSheet(id) {
   const stop = state.stops.get(id);
   const badges = el('div', { className: 'badges' }, ...stop.lines.map((lineId) => {
@@ -708,16 +563,7 @@ async function stopSheet(id) {
   }));
   const header = [el('h2', {}, stop.name), badges];
   try {
-    const { departures, platforms, events } = await api(`stops/${encodeURIComponent(id)}/departures`);
-    header.push(...events.map(eventNote));
-    if (platforms.length) header.push(platformBlock(platforms));
-    if (!departures.length) return [...header, note('Aucun départ annoncé prochainement.')];
-    return [...header, el('ul', { className: 'rows' }, ...departures.map((d) =>
-      el('li', {},
-        badge(state.lines.get(d.line)),
-        el('span', { className: 'label' }, d.headsign ?? state.lines.get(d.line).longName,
-          crowdingGauge(d.crowding, d.length && `rame de ${meters(d.length)}`)),
-        el('span', { className: 'when' }, waiting(d.time), delayText(d.delay)))))];
+    return [...header, ...stopBlocks(await api(`stops/${encodeURIComponent(id)}/departures`), state.lines)];
   } catch {
     return [...header, note('Prochains départs indisponibles pour le moment.')];
   }

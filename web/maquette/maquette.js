@@ -2,6 +2,7 @@ import * as THREE from '../vendor/three/three.module.min.js';
 import { MapControls } from '../vendor/three/MapControls.js';
 import { tramDrawing } from '../drawings.js';
 import { follow } from '../motion.js';
+import { badge, clock, crowdingGauge, el, eventNote, explained, note, refill, stopBlocks, today } from '../sheets.js';
 import { EffectComposer } from '../vendor/three/postprocessing/EffectComposer.js';
 import { OutputPass } from '../vendor/three/postprocessing/OutputPass.js';
 import { RenderPass } from '../vendor/three/postprocessing/RenderPass.js';
@@ -15,6 +16,7 @@ import { setSeason } from './trees.js';
 
 const REFRESH_MS = 10_000;
 const STOP_REACH = 1300; // m ; distance à laquelle le nom d'un arrêt s'affiche
+const STOP_TOUCH = 20; // m ; un clic à cette distance d'un arrêt proche ouvre sa fiche
 const FOLLOW_LEAN = 0.62; // rad depuis la verticale, au plus, pour suivre une rame
 const DAY_SPEED = 1.2; // heures par seconde en déroulant la journée
 const PLACES = {
@@ -27,7 +29,6 @@ const PLACES = {
   Gare: [3.8803, 43.6050, 540, 330, 70],
   Antigone: [3.8890, 43.6080, 760, 285, 73],
 };
-const CROWDING = { low: 'Faible', medium: 'Moyenne', high: 'Forte' };
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -42,7 +43,8 @@ const state = {
   trams: new Map(), // id -> { vehicle, follower, model, label }
   stops: [],
   spots: new Map(), // nom simplifié -> vue, pour la recherche
-  followed: null,
+  followed: null, // rame suivie
+  visited: null, // arrêt dont la fiche est ouverte ; jamais en même temps qu'une rame
   flight: null,
   offset: 0, // écart entre l'horloge du serveur et celle du navigateur, en secondes
 };
@@ -262,6 +264,7 @@ async function api(name) {
 }
 
 const serverTime = () => Date.now() / 1000 + state.offset;
+today.now = serverTime;
 
 function label(tag, className, text) {
   const node = Object.assign(document.createElement(tag), { className: `label ${className}`, textContent: text, hidden: true });
@@ -270,7 +273,8 @@ function label(tag, className, text) {
 }
 
 async function refreshTrams() {
-  const { now, vehicles } = await api('vehicles');
+  const { now, vehicles, events, conditions } = await api('vehicles');
+  Object.assign(today, { events, conditions });
   state.offset = now - Date.now() / 1000;
   const seen = new Set();
   for (const vehicle of vehicles) {
@@ -283,13 +287,13 @@ async function refreshTrams() {
     let tram = sameLine ? known : null;
     if (!tram) {
       const model = new Tram(vehicle, line);
-      const badge = label('button', 'tram', line.name);
-      badge.type = 'button';
-      badge.style.setProperty('--line', line.color);
-      badge.style.setProperty('--on-line', line.textColor);
-      badge.addEventListener('click', () => pursue(vehicle.id));
+      const plate = label('button', 'tram', line.name);
+      plate.type = 'button';
+      plate.style.setProperty('--line', line.color);
+      plate.style.setProperty('--on-line', line.textColor);
+      plate.addEventListener('click', () => pursue(vehicle.id));
       scene.add(model.group);
-      tram = { model, label: badge };
+      tram = { model, label: plate };
       state.trams.set(vehicle.id, tram);
     }
     tram.follower = follow(line, vehicle.motion, tram.follower, calm, serverTime());
@@ -299,6 +303,7 @@ async function refreshTrams() {
   for (const id of [...state.trams.keys()]) if (!seen.has(id)) remove(id);
   lightTrams(city.shared.night.value);
   if (state.followed) renderCard();
+  else if (state.visited) await renderStop();
 }
 
 function remove(id) {
@@ -349,22 +354,27 @@ function drawLabels() {
     show(place);
     taken.push(box);
   }
+  // L'arrêt choisi passe avant les autres, puis les plus proches.
+  const rank = ({ stop, far }) => (stop === state.visited ? -1 : far ?? Infinity);
   const stops = state.stops
-    .map((stop) => pin(stop.node, stop.x, city.height(stop.x, stop.z) + 3, stop.z, STOP_REACH) ?? { node: stop.node })
-    .sort((a, b) => (a.far ?? Infinity) - (b.far ?? Infinity));
+    .map((stop) => ({ stop, node: stop.node, ...pin(stop.node, stop.x, city.height(stop.x, stop.z) + 3, stop.z, STOP_REACH) }))
+    .sort((a, b) => rank(a) - rank(b));
   for (const place of stops) {
     const box = place.far && [place.x - 4, place.y - 42, place.x + 12 + place.node.textContent.length * 8, place.y];
     const free = box && box[1] > 0 && box[2] < innerWidth && !covered(box, taken);
     place.node.hidden = !free;
+    Object.assign(place.stop, { box: free ? box : null, near: Boolean(box) });
+    place.node.setAttribute('aria-pressed', String(place.stop === state.visited));
     if (!free) continue;
     taken.push(box);
     show(place, 'translateY(-100%)');
   }
 }
 
-// ---------- Suivi d'une rame ----------
+// ---------- Fiche d'une rame ou d'un arrêt ----------
 
 function pursue(id) {
+  release();
   state.followed = id;
   state.flight = null;
   const { position } = state.trams.get(id).model;
@@ -380,8 +390,11 @@ function pursue(id) {
 }
 
 function release() {
-  state.followed = null;
+  state.followed = state.visited = null;
+  today.open.clear();
   $('card').hidden = true;
+  $('card-body').scrollTop = 0;
+  for (const part of ['drawing', 'facts', 'live', 'stops']) $(`card-${part}`).replaceChildren();
 }
 
 function accompany(elapsed) {
@@ -401,13 +414,48 @@ function accompany(elapsed) {
   if (eye.distanceTo(state.approach.reach) < 2) state.approach.reach = null;
 }
 
+/** Ouvre la fiche ; un arrêt n'a pas de pastille de ligne dans son titre. */
+function title(text, line) {
+  $('card').hidden = false;
+  $('card-line').hidden = !line;
+  if (line) {
+    $('card-line').textContent = line.name;
+    $('card-line').style.cssText = `background:${line.color};color:${line.textColor}`;
+  }
+  // Réécrit seulement s'il change : les lecteurs d'écran l'annoncent.
+  if ($('card-headsign').textContent !== text) $('card-headsign').textContent = text;
+}
+
+function visit(stop) {
+  release();
+  state.visited = stop;
+  title(stop.name);
+  refill($('card-live'), note('Chargement des départs…'));
+  renderStop();
+}
+
+async function renderStop() {
+  const stop = state.visited;
+  const blocks = await api(`stops/${encodeURIComponent(stop.id)}/departures`)
+    .then((data) => stopBlocks(data, state.lines))
+    .catch(() => [note('Prochains départs indisponibles pour le moment.')]);
+  if (state.visited !== stop) return; // fermée ou remplacée entre-temps
+  refill($('card-live'), el('div', { className: 'badges' }, ...stop.lines.map((id) => badge(state.lines.get(id)))), ...blocks);
+}
+
+/** Arrêt sous le curseur : son nom, ou ses quais, même quand un tram arrêté cache le nom. */
+function stopAt(x, y, ray) {
+  const named = state.stops.find(({ box }) => box && x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3]);
+  if (named) return named;
+  const gap = (stop) => ray.distanceToPoint(spot.set(stop.x, city.height(stop.x, stop.z) + 1, stop.z));
+  return state.stops.filter((stop) => stop.near).map((stop) => ({ stop, far: gap(stop) })).filter(({ far }) => far < STOP_TOUCH)
+    .sort((a, b) => a.far - b.far)[0]?.stop;
+}
+
 function renderCard() {
   const { vehicle } = state.trams.get(state.followed);
   const line = state.lines.get(vehicle.line);
-  $('card').hidden = false;
-  $('card-line').textContent = line.name;
-  $('card-line').style.cssText = `background:${line.color};color:${line.textColor}`;
-  $('card-headsign').textContent = vehicle.headsign;
+  title(vehicle.headsign, line);
   const { model } = vehicle;
   const drawing = model && tramDrawing(model.name, line, model.livery);
   $('card-drawing').replaceChildren(...(drawing ? [drawing] : []));
@@ -415,26 +463,25 @@ function renderCard() {
   const facts = [
     ['Rame', model && `${model.maker} ${model.name}${model.length ? `, ${Math.round(model.length)} m` : ''}`],
     ['Horaire', vehicle.delay == null ? null : late > 0 ? `${late} min de retard` : late < 0 ? `${-late} min d’avance` : 'À l’heure'],
-    ['Affluence', vehicle.crowding && `${CROWDING[vehicle.crowding] ?? vehicle.crowding} (estimation)`],
+    ['Affluence', !vehicle.why && 'Non estimée'],
   ];
   $('card-facts').replaceChildren(...facts.filter(([, value]) => value).flatMap(([name, value]) => [
     Object.assign(document.createElement('dt'), { textContent: name }),
     Object.assign(document.createElement('dd'), { textContent: value }),
   ]));
+  refill($('card-live'), ...[
+    vehicle.why && explained('vehicle', vehicle.why, line.id, 'Affluence estimée', crowdingGauge(vehicle.crowding)),
+    ...today.events.filter((e) => e.active && e.lines.includes(line.id)).map(eventNote),
+  ].filter(Boolean));
 }
 
 async function renderStops() {
   const id = state.followed;
-  $('card-stops').replaceChildren();
   const { trip } = state.trams.get(id).vehicle;
   const { stops } = await api(`trips/${encodeURIComponent(trip)}`).catch(() => ({ stops: [] }));
   if (state.followed !== id) return;
-  $('card-stops').replaceChildren(...stops.slice(0, 5).map((stop) => {
-    const row = document.createElement('li');
-    const time = new Date(stop.time * 1000).toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
-    row.append(...[stop.name, time].map((text) => Object.assign(document.createElement('span'), { textContent: text })));
-    return row;
-  }));
+  $('card-stops').replaceChildren(...stops.slice(0, 5)
+    .map((stop) => el('li', {}, el('span', {}, stop.name), el('span', {}, clock(stop.time)))));
 }
 
 // ---------- Commandes ----------
@@ -521,19 +568,29 @@ function bindControls() {
   $('close').addEventListener('click', release);
   controls.addEventListener('start', () => { state.flight = null; if (state.approach) state.approach.reach = null; });
 
-  // Un clic sans glisser sur une rame la suit.
+  // Un clic sans glisser sur une rame la suit ; sur un arrêt, il ouvre sa fiche.
   let pressed = null;
   const ray = new THREE.Raycaster();
+  const aimRay = (e) => {
+    const { left, top, width, height } = $('view').getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - left) / width) * 2 - 1, 1 - ((e.clientY - top) / height) * 2), camera);
+    return [e.clientX - left, e.clientY - top, ray.ray];
+  };
+  $('view').addEventListener('pointermove', (e) => {
+    if (e.buttons || e.pointerType === 'touch') return;
+    $('view').style.cursor = stopAt(...aimRay(e)) ? 'pointer' : '';
+  });
   $('view').addEventListener('pointerdown', (e) => { pressed = [e.clientX, e.clientY]; });
   $('view').addEventListener('pointerup', (e) => {
     if (!pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 5) return;
-    const { left, top, width, height } = $('view').getBoundingClientRect();
-    ray.setFromCamera(new THREE.Vector2(((e.clientX - left) / width) * 2 - 1, 1 - ((e.clientY - top) / height) * 2), camera);
+    const aim = aimRay(e);
     const groups = [...state.trams.values()].filter((t) => t.model.group.visible).map((t) => t.model.group);
     const hit = ray.intersectObjects(groups).find((h) => h.object.userData.tram);
+    const stop = !hit && stopAt(...aim);
     if (hit) pursue(hit.object.userData.tram.id);
+    else if (stop) visit(stop);
   });
-  addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.followed) release(); });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('card').hidden) release(); });
 }
 
 // ---------- Boucle ----------
@@ -648,7 +705,11 @@ async function loadNetwork() {
   const isTram = (id) => state.lines.get(id)?.mode === 'tram';
   for (const stop of stops.filter((s) => s.lines.some(isTram))) {
     const [x, z] = city.place(stop.lon, stop.lat);
-    state.stops.push({ x, z, node: label('span', 'stop', stop.name) });
+    const node = label('button', 'stop', stop.name);
+    node.type = 'button';
+    const place = { id: stop.id, name: stop.name, lines: stop.lines, x, z, node, box: null, near: false };
+    node.addEventListener('click', () => visit(place)); // au clavier
+    state.stops.push(place);
     addSpot(stop.name, stop.lon, stop.lat, 420);
   }
   const wanted = query.get('vue');

@@ -169,6 +169,9 @@ dépend pas du nombre d'utilisateurs.
 Les quatre vues (`/`, `/relief/`, `/elastique/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
 
+Le contenu des fiches (retards, affluence et son explication, départs d'un arrêt) est écrit une seule fois, dans
+`web/sheets.js` et `web/sheets.css`, pour la carte et la maquette.
+
 Les lignes sont tracées avec les relevés de la Métropole. Les rares liaisons qui n'y figurent pas sont
 tracées en ligne droite d'arrêt en arrêt.
 
@@ -223,6 +226,8 @@ jour choisis. Un champ de recherche mène à un arrêt de tram ou à une des 31 
   livrées sont des dessins originaux inspirés des vraies. Leur répartition par numéro de rame
   (valeurs initiales dans `backend/fleet.py` et `migrations/003_parameters.sql`, puis modifiables en
   base) vient d'une liste du parc du 24/12/2026.
+- **Affluence** : cliquer sur une rame ou sur un arrêt (son nom ou ses quais) ouvre sa fiche, avec la même
+  affluence estimée et la même explication dépliable que sur la carte.
 - **Arbres** : l'espèce des arbres publics vient de l'inventaire de la Ville de Montpellier ; ailleurs, le port est
   supposé d'après la silhouette. Les arbres caducs perdent leurs feuilles en hiver, à des dates approchées.
 - **Lumière** (`tools/model_light.py`) : la part de ciel visible est calculée partout pour assombrir rues

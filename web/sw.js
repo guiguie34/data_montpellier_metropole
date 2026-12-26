@@ -1,7 +1,7 @@
 // Permet l'installation et l'ouverture hors ligne. Les données temps réel ne sont jamais mises en cache.
-const CACHE = 'mtp-v14';
+const CACHE = 'mtp-v15';
 const SHELL = [
-  './', 'style.css', 'views.css', 'vendor/archivo/archivo.woff2', 'app.js', 'drawings.js', 'motion.js', 'manifest.webmanifest', 'icons/icon-192.png',
+  './', 'style.css', 'sheets.css', 'views.css', 'vendor/archivo/archivo.woff2', 'app.js', 'sheets.js', 'drawings.js', 'motion.js', 'manifest.webmanifest', 'icons/icon-192.png',
   'vendor/maplibre/maplibre-gl.mjs', 'vendor/maplibre/maplibre-gl-worker.mjs',
   'vendor/maplibre/maplibre-gl.css',
 ];
