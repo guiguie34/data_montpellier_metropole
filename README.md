@@ -78,6 +78,10 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
 | `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
 
+Le journal du collecteur (`docker compose logs -f collector`) montre le démarrage, chaque tâche
+ponctuelle réussie, les pannes et les retours à la normale, et un résumé de `tam-live` toutes les 5 min.
+Sans aucune ligne depuis plus de 10 min, quelque chose est bloqué.
+
 ### Où vit chaque donnée
 
 Le collecteur et l'API n'utilisent plus le dossier `data/` (seuls les scripts de `tools/` s'en
