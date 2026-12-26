@@ -2,6 +2,7 @@
 
 Position en temps réel des trams et bus de la métropole de Montpellier, sur une carte.
 Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
+La ligne A (Bustram) y est traitée au même rang que les cinq lignes de tramway : affichée dès l'ouverture, suivie en continu et dotée d'une estimation d'affluence.
 
 - Véhicules en direct (relevés environ toutes les 35 s par le collecteur, trajectoires lissées dans le navigateur), lignes de tram côte à côte sur les troncs communs, affluence par lueur autour des rames, destination, retard, prochains arrêts et modèle du véhicule
 - Prochains départs à chaque arrêt et affluence estimée des quais

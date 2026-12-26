@@ -6,7 +6,7 @@ const FADE_MS = 450;
 const RATIO = 4; // suréchantillonnage canvas pour des icônes nettes sur tous les écrans
 const BADGE_R = 10; // rayon logique de référence (px) des pastilles de véhicule
 const STOP_REF_W = 5.5; // largeur de référence des barrettes d'arrêt (à zoom 16)
-const MAX_STOP_COUNT = 5;
+const MAX_STOP_COUNT = 6;
 
 const MAJOR_STOPS = new Set([
   'Comédie',

@@ -94,11 +94,11 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
   font-weight: 760; font-size: 15px; line-height: 1;
 }
 
-/* Résumé sans sélection : cinq lignes de tram, légende brume et infos trafic. */
-.tram-lines { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+/* Résumé sans sélection : les lignes de tram et bustram, légende brume et infos trafic. */
+.tram-lines { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
 .line-btn {
-  display: grid; justify-items: center; gap: 10px; min-height: 44px;
-  padding: 4px 0; border: 0; background: none; transition: opacity 0.25s;
+  display: grid; justify-items: center; gap: 10px; min-width: 44px; min-height: 44px;
+  padding: 4px 3px; border: 0; background: none; transition: opacity 0.25s;
 }
 .line-btn .dot { width: 36px; height: 36px; font-size: 18px; }
 .line-btn .bar { width: 100%; }
