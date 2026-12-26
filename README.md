@@ -225,8 +225,9 @@ quartier en échec est nommé à la fin, et l'outil rend alors un code d'erreur.
 
 Les tuiles (1,5 Go, 7 à 37 Mo par quartier) ne sont pas dans le dépôt. Il faut les produire une fois :
 environ 2 h avec 2 quartiers à la fois, 5 Go de mémoire et 1,5 Go de fichiers de travail dans
-`data/maquette/`. Interrompu, l'outil reprend aux quartiers manquants. Lancer l'application une première
-fois avant, pour qu'elle récupère le réseau :
+`data/maquette/`. Interrompu, l'outil reprend aux quartiers manquants. Il télécharge
+lui-même le réseau (`data/gtfs.zip`, `data/tram.json`) s'il manque ; supprimer ces deux fichiers pour le
+mettre à jour :
 
 ```bash
 uv run --group maquette python -m tools.build_model           # toute la métropole
