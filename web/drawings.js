@@ -2,6 +2,7 @@
 // La maquette 3D (maquette/rames.js) part des mêmes fiches et des mêmes livrées.
 // Mesures relevées sur des profils à l'échelle ; formes des nez d'après des photos.
 // Les livrées sont des dessins originaux, dans l'esprit des vraies, sans les reproduire.
+import { busDrawing, knowsBus } from './bus.js';
 
 export const SHEET_WIDTH = 28; // m ; largeur de l'image où sont rangés les flancs des modules, pour la maquette
 const ROW_HEIGHT = 3.75; // m
@@ -590,6 +591,7 @@ const pictures = new Map();
 
 /** Miniature de la rame dans sa livrée, ou null si ce modèle n'a pas de dessin. */
 export function tramDrawing(model, line, livery) {
+  if (knowsBus(model)) return busDrawing(model);
   if (!knows(model)) return null;
   const plan = planOf(model);
   const key = `${model}|${livery ?? line.color}`;
