@@ -1864,7 +1864,7 @@ def test_bustram_promoted_and_stale_network_rebuilt_on_restart(pg_url):
                 relief_doc = json.loads((await db.load_document(pool, "relief"))[0])
                 assert any("A" in s["lines"] for s in relief_doc["sections"])
 
-                # Un cycle temps réel sur la ligne A sans demande dans ridership.json ne plante pas.
+                # Un cycle temps réel place le bus sur sa ligne et estime son affluence, comme un tram.
                 await col.tick_live()
                 veh = (await live.get(r, "live:vehicles"))["vehicles"][0]
                 assert veh["id"] == "705"
@@ -1872,7 +1872,8 @@ def test_bustram_promoted_and_stale_network_rebuilt_on_restart(pg_url):
                 assert veh["model"]["length"] == 12.2
                 assert veh["model"]["livery"] == "ribbons"
                 assert veh["motion"] is not None
-                assert veh["crowding"] is None
+                assert veh["crowding"] in ("low", "medium", "high")
+                assert veh["why"]["index"] >= 0
         finally:
             for lk in locks:
                 await lk.release()
