@@ -321,3 +321,55 @@ test('boucle partiellement partagée, comblement d’un trou court (< 160 m) et 
   assert.deepEqual(empty.locate('1', [LON0, LAT0], 0), { slot: 0, snap: [0, 0] });
 });
 
+test('ligne A (Bustram) partagée avec 1 et 4 près de Place de l’Europe : ordre 1, 4, A et séparation', () => {
+  // Autour de Place de l'Europe : 1 et 4 longent l'axe nord-sud (x=0, y de 300 à -300),
+  // la ligne A partage 350 m de ce tronc commun puis bifurque vers l'est (Pont Juvénal).
+  const l1 = { id: '1', paths: [[ll(0, 300), ll(0, -300)]] };
+  const l4 = { id: '4', paths: [[ll(5, -300), ll(5, 300)]] }; // sens inverse
+  const lA = { id: 'A', paths: [[ll(-6, 200), ll(-6, -150), ll(120, -220), ll(450, -250)]] };
+
+  const { features, locate, marks } = buildCorridors([lA, l4, l1]);
+  const f1 = features.filter((f) => f.properties.line === '1');
+  const f4 = features.filter((f) => f.properties.line === '4');
+  const fA = features.filter((f) => f.properties.line === 'A');
+
+  // Sur le tronc commun : faisceau de 3 lignes rangées dans l'ordre 1 (-1), 4 (0), A (+1).
+  const plateau = (list) => list.filter((f) => f.properties.shared === 3)
+    .sort((a, b) => distM(b.geometry.coordinates[0], b.geometry.coordinates.at(-1))
+      - distM(a.geometry.coordinates[0], a.geometry.coordinates.at(-1)))[0];
+  const shared1 = plateau(f1);
+  const shared4 = plateau(f4);
+  const sharedA = plateau(fA);
+  assert.ok(shared1 && shared4 && sharedA, 'faisceau 1 + 4 + A attendu');
+
+  // Cap sud (180°) : droite = ouest (-x). Ordre physique est -> ouest : 1 (+1), 4 (0), A (-1).
+  assert.ok(Math.abs(physicalShift(shared1)[0] - 1) < 0.01);
+  assert.ok(Math.abs(physicalShift(shared4)[0] - 0) < 0.01);
+  assert.ok(Math.abs(physicalShift(sharedA)[0] - -1) < 0.01);
+
+  // locate sur le tronc commun au sud (cap 180°) et au nord (cap 0°).
+  const mid = ll(0, 20);
+  assert.ok(Math.abs(locate('1', mid, 180).slot - -1) < 0.01);
+  assert.ok(Math.abs(locate('4', mid, 180).slot - 0) < 0.01);
+  assert.ok(Math.abs(locate('A', mid, 180).slot - 1) < 0.01);
+  assert.ok(Math.abs(locate('A', mid, 0).slot - -1) < 0.01);
+
+  // Après la bifurcation vers Pont Juvénal, la ligne A redevient seule (shared=1, slot=0).
+  assert.equal(fA.at(-1).properties.shared, 1);
+  assert.equal(fA.at(-1).properties.slot, 0);
+  assert.equal(locate('A', ll(350, -240), 95).slot, 0);
+
+  // Arrêts : barrette à 3 voies à Place de l'Europe, point seul à Pont Juvénal.
+  const out = marks([
+    { id: '16137', name: "Place de l'Europe", lines: ['1', '4', 'A', '14'], lon: ll(2, 20)[0], lat: ll(2, 20)[1] },
+    { id: '16136', name: 'Pont Juvénal', lines: ['14', '16', 'A'], lon: ll(350, -240)[0], lat: ll(350, -240)[1] },
+  ]);
+  const europe = out.find((m) => m.id === '16137');
+  const juvenal = out.find((m) => m.id === '16136');
+  assert.ok(europe && juvenal);
+  assert.equal(europe.count, 3);
+  assert.deepEqual(europe.lines, ['1', '4', 'A']);
+  assert.equal(juvenal.count, 1);
+  assert.deepEqual(juvenal.lines, ['A']);
+});
+

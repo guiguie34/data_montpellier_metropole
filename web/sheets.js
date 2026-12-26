@@ -1,4 +1,8 @@
-// Fiches des rames et des arrêts : horaires, retards et affluence. Partagé par la carte et la maquette.
+// Fiches des véhicules et des arrêts : horaires, retards et affluence. Partagé par la carte et la maquette.
+
+/** Indique si la ligne circule avec des bus (bus classique ou bustram). */
+export const isBus = (line) =>
+  Boolean(line && (line.vehicle === 'bustram' || (line.mode != null && line.mode !== 'tram')));
 
 /** Ce qui se passe en ce moment ; chaque vue le met à jour avec ses données en direct. */
 export const today = {
@@ -79,21 +83,25 @@ export const meters = (length) => `${length.toLocaleString('fr-FR')} m`;
 const signed = (count) => (count < 0 ? `−${-count}` : `+${count}`);
 
 /** Ce que les nombres ne disent pas : où l'on est monté, qui attend depuis longtemps. */
-function remarks(why) {
+function remarks(why, bus = false) {
+  const unit = bus ? 'bus' : 'tram';
   return [
     why.stops?.length && `Montés surtout à ${why.stops.map((s) => `${s.name} (${s.percent} %)`).join(', ')}`,
-    why.refused && `Dont ${signed(why.refused)} à cause d’une rame précédente pleine`,
-    why.changing && `Dont ${signed(why.changing)} descendus d’un tram qui ne va pas plus loin`,
-    why.last && `Dernier tram ${since(why.last)}`,
-    why.next && upcoming(why.next),
+    why.refused && (bus
+      ? `Dont ${signed(why.refused)} à cause d’un bus précédent plein`
+      : `Dont ${signed(why.refused)} à cause d’une rame précédente pleine`),
+    why.changing && `Dont ${signed(why.changing)} descendus d’un ${unit} qui ne va pas plus loin`,
+    why.last && `Dernier ${unit} ${since(why.last)}`,
+    why.next && upcoming(why.next, bus),
   ].filter(Boolean);
 }
 
-/** Un quai se remplit d'un coup quand un tram qui ne va pas plus loin y dépose ses voyageurs. */
-function upcoming({ time, index, changing }) {
+/** Un quai se remplit d'un coup quand un véhicule qui ne va pas plus loin y dépose ses voyageurs. */
+function upcoming({ time, index, changing }, bus = false) {
+  const unit = bus ? 'bus' : 'tram';
   const minutes = Math.max(0, Math.round((time - today.now()) / 60));
-  const dropped = changing ? `, dont ${changing} descendus d’un tram qui ne va pas plus loin` : '';
-  return `Indice prévu au prochain tram (${minutes} min) : ${index}${dropped}`;
+  const dropped = changing ? `, dont ${changing} descendus d’un ${unit} qui ne va pas plus loin` : '';
+  return `Indice prévu au prochain ${unit} (${minutes} min) : ${index}${dropped}`;
 }
 
 function since(time) {
@@ -101,16 +109,19 @@ function since(time) {
   return minutes < 1 ? 'à l’instant' : `il y a ${minutes} min`;
 }
 
-export function whyBlock(why, lineId) {
-  const tram = why.length ? `rame de ${meters(why.length)} pleine` : 'rame pleine';
-  const scale = `100 = ${why.stops ? tram : 'quai très chargé'}`;
-  const rows = causes(why, lineId).map(([name, points]) =>
+export function whyBlock(why, lineId, bus = isBus(lineId)) {
+  const id = lineId?.id ?? lineId;
+  const full = bus
+    ? (why.length ? `bus de ${meters(why.length)} plein` : 'bus plein')
+    : (why.length ? `rame de ${meters(why.length)} pleine` : 'rame pleine');
+  const scale = `100 = ${why.stops ? full : 'quai très chargé'}`;
+  const rows = causes(why, id).map(([name, points]) =>
     el('div', {}, el('dt', {}, name), el('dd', {}, points)));
   return el('div', { className: 'why' },
     rows.length > 0 && el('dl', {}, ...rows),
     el('div', { className: 'total' }, 'Indice d’affluence', el('span', {}, why.traces ? '< 1' : String(why.index))),
     el('small', {}, scale),
-    ...remarks(why).map((text) => el('small', {}, text)));
+    ...remarks(why, bus).map((text) => el('small', {}, text)));
 }
 
 /** Ligne d'affluence de la fiche, qui se déplie ; reste ouverte d'une mise à jour à l'autre. */
@@ -123,12 +134,13 @@ export function explained(key, why, lineId, ...summary) {
 }
 
 /** L'explication d'un quai sur une ligne, réduite à l'essentiel : un arrêt peut en avoir huit. */
-export function summary(why, lineId) {
+export function summary(why, lineId, bus = isBus(lineId)) {
+  const id = lineId?.id ?? lineId;
   const main = Object.entries(why.causes)
     .sort(([, a], [, b]) => Math.abs(b) - Math.abs(a)).slice(0, 3);
-  const parts = causes({ causes: Object.fromEntries(main) }, lineId).map(([name, points]) => `${name.toLowerCase()} ${points}`);
+  const parts = causes({ causes: Object.fromEntries(main) }, id).map(([name, points]) => `${name.toLowerCase()} ${points}`);
   return [`Indice ${why.index} sur 100`, parts.length > 1 && `surtout ${parts.join(', ')}`,
-    ...remarks(why)].filter(Boolean).join(' · ');
+    ...remarks(why, bus)].filter(Boolean).join(' · ');
 }
 
 /** Raison d'une affluence inhabituelle. */
@@ -139,22 +151,26 @@ export function eventNote({ title, venue, start, lasting }) {
       : `${venue}, ${clock(start)} : affluence possible avant et après`));
 }
 
-/** Affluence de chaque quai de tram d'un arrêt ; `lines` : lignes par identifiant. */
+/** Affluence de chaque quai d'un arrêt ; `lines` : lignes par identifiant. */
 function platformBlock(platforms, lines) {
   return el('div', { className: 'model' }, 'Affluence estimée sur les quais',
-    ...platforms.map((p) => explained(`${p.line} ${p.stop}`, p.why, p.line,
-      badge(lines.get(p.line)),
-      el('span', { className: 'label' }, p.headsign),
-      crowdingGauge(p.crowding))));
+    ...platforms.map((p) => {
+      const line = lines.get(p.line);
+      return explained(`${p.line} ${p.stop}`, p.why, line ?? p.line,
+        badge(line),
+        el('span', { className: 'label' }, p.headsign),
+        crowdingGauge(p.crowding));
+    }));
 }
 
 /** Prochain départ à un arrêt. */
 function departureRow(departure, line) {
   const { headsign, crowding, length, time, delay } = departure;
+  const unit = isBus(line) ? 'bus' : 'rame';
   return el('li', {},
     badge(line),
     el('span', { className: 'label' }, headsign ?? line.longName,
-      crowdingGauge(crowding, length && `rame de ${meters(length)}`)),
+      crowdingGauge(crowding, length && `${unit} de ${meters(length)}`)),
     el('span', { className: 'when' }, waiting(time), delayText(delay)));
 }
 

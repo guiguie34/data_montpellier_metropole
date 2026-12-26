@@ -8,7 +8,7 @@ import { follow } from './motion.js';
 import {
   dot, mountPanel, renderAlertsSheet, renderOverview, renderStopSheet, renderVehicleSheet,
 } from './panel.js';
-import { clock, crowdingGauge, el, summary, today, whyBlock } from './sheets.js';
+import { clock, crowdingGauge, el, isBus, summary, today, whyBlock } from './sheets.js';
 import { lineColors, theme } from './theme.js';
 
 const REFRESH_MS = 10_000;
@@ -209,10 +209,10 @@ function vehicleTip(id) {
     el('p', { className: 'tip-title' }, dot(line), headsign ?? line.longName),
     ...(why
       ? [el('p', { className: 'estimate' }, 'Affluence estimée', crowdingGauge(crowding)),
-        whyBlock(why, lineId)]
+        whyBlock(why, line.id, isBus(line))]
       : [el('small', {}, line.mode === 'tram'
         ? 'Affluence non estimée pour cette course'
-        : 'Affluence estimée pour les trams seulement')]));
+        : 'Affluence estimée pour les trams et le bustram')]));
 }
 
 async function stopTip(target) {
@@ -222,17 +222,26 @@ async function stopTip(target) {
   const title = el('p', { className: 'tip-title' }, stop.name);
   // Le nom d'abord : l'estimation peut demander une seconde.
   if (!tip.isOpen()) tip.setLngLat([stop.lon, stop.lat]).setDOMContent(el('div', {}, title)).addTo(map);
-  if (!stop.lines.some((id) => state.official.get(id)?.mode === 'tram')) {
-    return el('div', {}, title, el('small', {}, 'Affluence estimée pour les trams seulement'));
+  const tracked = stop.lines.map((id) => state.official.get(id)).filter((l) => l?.mode === 'tram');
+  if (!tracked.length) {
+    return el('div', {}, title, el('small', {}, 'Affluence estimée pour les trams et le bustram'));
   }
+  const noneText = tracked.every(isBus)
+    ? 'Aucun bus annoncé'
+    : tracked.some(isBus)
+      ? 'Aucun départ annoncé'
+      : 'Aucun tram annoncé';
   try {
     const { platforms } = await api(`stops/${encodeURIComponent(target.id)}/departures`);
     return el('div', {}, title,
-      ...platforms.map((p) => el('div', { className: 'tip-platform' },
-        el('div', { className: 'platform' }, dot(state.lines.get(p.line)),
-          el('span', { className: 'label' }, p.headsign), crowdingGauge(p.crowding)),
-        el('small', {}, summary(p.why, p.line)))),
-      !platforms.length && el('small', {}, 'Aucun tram annoncé'));
+      ...platforms.map((p) => {
+        const line = state.lines.get(p.line);
+        return el('div', { className: 'tip-platform' },
+          el('div', { className: 'platform' }, dot(line),
+            el('span', { className: 'label' }, p.headsign), crowdingGauge(p.crowding)),
+          el('small', {}, summary(p.why, p.line, isBus(line))));
+      }),
+      !platforms.length && el('small', {}, noneText));
   } catch {
     return el('div', {}, title, el('small', {}, 'Affluence indisponible pour le moment'));
   }
@@ -562,9 +571,20 @@ function search() {
   results.hidden = !query;
   if (!query) return;
 
+  const kindMatch = (l) => {
+    if (query.length >= 3 && 'bustram'.startsWith(query)) return l.vehicle === 'bustram';
+    const m = query.match(/^(bustram|tram|bus)\s+(.+)$/);
+    if (!m) return false;
+    const [, kind, rest] = m;
+    if (kind === 'bustram' && l.vehicle !== 'bustram') return false;
+    if (kind === 'tram' && (l.mode !== 'tram' || isBus(l))) return false;
+    if (kind === 'bus' && !isBus(l)) return false;
+    return normalize(l.name) === rest || normalize(l.longName).includes(rest);
+  };
   const lines = [...state.lines.values()]
-    .filter((l) => normalize(l.name) === query || normalize(l.longName).includes(query))
-    .sort((a, b) => (normalize(b.name) === query) - (normalize(a.name) === query));
+    .filter((l) => normalize(l.name) === query || normalize(l.longName).includes(query) || kindMatch(l))
+    .sort((a, b) =>
+      ((normalize(b.name) === query) || kindMatch(b)) - ((normalize(a.name) === query) || kindMatch(a)));
   const stops = [...state.stops.values()]
     .filter((s) => normalize(s.name).includes(query))
     .sort((a, b) =>

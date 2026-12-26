@@ -3,13 +3,14 @@
 const STORAGE_KEY = 'mtp-theme';
 const NIGHT_INK = '#07151b';
 
-// Couleurs de référence de nuit pour les cinq lignes de tramway (clé : couleur officielle).
+// Couleurs de référence de nuit pour les lignes de tramway et bustram (clé : couleur officielle).
 const NIGHT_TRAMS = {
   '#005ca9': '#4aa3ff',
   '#ef7d00': '#ff9f3d',
   '#c8d400': '#d9e75a',
   '#4b2a0e': '#dca57a',
   '#287431': '#58c882',
+  '#841932': '#f0648c',
 };
 
 export const PALETTES = {
