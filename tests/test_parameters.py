@@ -758,3 +758,59 @@ def test_collector_reloads_parameters_without_restart_or_external_calls(pg_url, 
             await db.close_pool(pool, timeout=2.0)
 
     run_async(scenario())
+
+
+def test_a_huge_number_falls_back_to_the_default():
+    rows = [
+        {"key": key, "valid_from": datetime(2026, 1, 1, tzinfo=UTC), "value": value}
+        for key, value in (("events.match_min", 10**400), ("events.filling", 0.5), ("events.opening", [1, 10**400]))
+    ]
+    params, warnings = parameters.build_parameters(settings=rows)
+    assert params.events.match_min == parameters.DEFAULTS.events.match_min
+    assert params.events.opening == parameters.DEFAULTS.events.opening
+    assert params.events.filling == 0.5
+    assert {"settings:events.match_min", "settings:events.opening"} <= warnings.keys()
+
+
+def test_a_change_is_read_once_and_survives_a_slow_job(pg_url):
+    """Un changement pendant un téléchargement n'est pas écrasé par les anciens paramètres."""
+
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        lock = db.CollectorLock(pool)
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def handler(request):
+            asked.set()
+            await answer.wait()
+            return httpx.Response(200, content=make_weather_json(int(clock.now), temp=25.0, rain=0.2))
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, lock=lock)
+                await col.wait_for_lock()
+                await col.run_parameters(recompute=False)
+                sched = col.build_scheduler()
+                slow = asyncio.create_task(col.tick_weather())
+                await asyncio.wait_for(asked.wait(), 5)
+
+                await pool.execute(
+                    "INSERT INTO settings (key, valid_from, value) VALUES ('context.rain_mm', $1, '0.1')",
+                    datetime.fromtimestamp(clock.now, UTC),
+                )
+                clock.advance(PARAMETERS_PERIOD_S)
+                assert "parametres" in await sched.run_due()
+                task = next(t for t in sched.tasks if t.name == "parametres")
+                assert task.next_run == clock.now + PARAMETERS_PERIOD_S  # et non une seconde plus tard
+
+                answer.set()
+                await asyncio.wait_for(slow, 5)
+                assert col.context.weather_reason(clock.now) == "Pluie"
+        finally:
+            await lock.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())

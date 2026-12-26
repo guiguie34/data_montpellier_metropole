@@ -2,6 +2,7 @@
 
 import asyncio
 import csv
+import functools
 import io
 import json
 import logging
@@ -183,7 +184,7 @@ class Scheduler:
             except Exception:
                 log.exception("Échec inattendu de la tâche planifiée %s", task.name)
                 continue
-            if isinstance(retry_delay, (int, float)) and retry_delay > 0:
+            if not isinstance(retry_delay, bool) and isinstance(retry_delay, (int, float)) and retry_delay > 0:
                 task.next_run = min(task.next_run, self.clock() + retry_delay)
         return ran
 
@@ -207,6 +208,21 @@ def _network_rows(gtfs_zip: bytes, network: Network) -> tuple[list, list]:
             name = network.stop_names.get(stop_id, station.name)
             stops.append((stop_id, name, station.id, lat, lon))
     return lines, stops
+
+
+def follows_parameters(job):
+    """Refait les calculs d'une tâche dont les paramètres ont changé pendant qu'elle attendait."""
+
+    @functools.wraps(job)
+    async def run(self, *args, **kwargs):
+        before = self.params
+        result = await job(self, *args, **kwargs)
+        async with self._params_lock:
+            if self.params != before:
+                await self._apply_parameters(before, self.params)
+        return result
+
+    return run
 
 
 def _weather_params_changed(old: parameters.ContextParams, new: parameters.ContextParams) -> bool:
@@ -331,6 +347,7 @@ class Collector:
         self._venues_retry_at = float("-inf")
         self._venues_lock = asyncio.Lock()
         self._sncf_lock = asyncio.Lock()
+        self._params_lock = asyncio.Lock()
         self._doc_cache: dict[str, tuple[bytes, float]] = {}
         self._failures: dict[str, int] = {}
         self._trains_delays_day: date | None = None
@@ -730,12 +747,13 @@ class Collector:
         )
         parameters.log_warnings(warnings, self._param_warnings)
 
-        old_params = self.params
-        changed = new_params != old_params
-        if changed and recompute:
-            await self._apply_parameters(old_params, new_params)
-        elif changed:
-            self.params = new_params
+        async with self._params_lock:
+            old_params = self.params
+            changed = new_params != old_params
+            if changed and recompute:
+                await self._apply_parameters(old_params, new_params)
+            elif changed:
+                self.params = new_params
 
         await self._record_status("parametres", started, True, None, continuous=True)
         return changed
@@ -1018,6 +1036,7 @@ class Collector:
         self._merge_events()
         self._context_day = today
 
+    @follows_parameters
     async def refresh_service_day(self, day: date | None = None) -> None:
         """Recalcule trains et marchés au changement de jour de service (5 h), sans téléchargement."""
         today = service_time(self.clock())[0] if day is None else day
@@ -1406,6 +1425,7 @@ class Collector:
         await self._record_status("tam-alertes", started, True, None, continuous=True)
         return float(ALERTS_PERIOD_S)
 
+    @follows_parameters
     async def tick_sncf_delays(self) -> float:
         """Applique les retards SNCF aux horaires prévus du jour."""
         started = self.clock()
@@ -1455,6 +1475,7 @@ class Collector:
             await self._record_status("sncf-retards", started, False, short_error(err), continuous=True)
             return self._fail_delay("sncf-retards", SNCF_DELAYS_PERIOD_S)
 
+    @follows_parameters
     async def tick_weather(self, *, force: bool = False) -> float:
         """Met à jour la météo horaire en mémoire et en base, en respectant sa fraîcheur."""
         started = self.clock()
@@ -1471,8 +1492,6 @@ class Collector:
                 cache=self._doc_cache,
                 params=params,
             )
-            if self.params.context != params.context:
-                weather = ctx.parse_weather(_json_bytes(res.value), params=self.params.context)
             self.context.weather = weather
             self._queue_doc_if_needed("meteo", res)
             if res.error is not None:
@@ -1521,6 +1540,7 @@ class Collector:
             *(self.known_events.get(src, ()) for src in EVENT_SOURCES)
         )
 
+    @follows_parameters
     async def tick_shows(self, *, force: bool = False) -> float:
         """Met à jour les spectacles (OpenAgenda) en respectant leur fraîcheur."""
         started = self.clock()
@@ -1613,6 +1633,7 @@ class Collector:
             log.warning("Mise à jour GTFS TaM impossible (%s), version conservée", short_error(err))
             await self._record_status("tam-gtfs", started, False, short_error(err), continuous=False)
 
+    @follows_parameters
     async def run_sncf_gtfs(self, *, force: bool = True) -> float | None:
         """Met à jour les horaires SNCF du jour."""
         started = self.clock()
@@ -1658,6 +1679,7 @@ class Collector:
             await self._record_status("sncf-gtfs", started, False, short_error(err), continuous=False)
             return self._fail_delay("sncf-gtfs", jobs.SNCF_MAX_AGE_S)
 
+    @follows_parameters
     async def run_matches(self, *, force: bool = True) -> float | None:
         """Met à jour les matchs à domicile."""
         started = self.clock()
@@ -1715,6 +1737,7 @@ class Collector:
             await self._record_status("matchs", started, False, short_error(err), continuous=False)
             return self._fail_delay("matchs", jobs.MATCHES_MAX_AGE_S)
 
+    @follows_parameters
     async def run_fairs(self, *, force: bool = True) -> float | None:
         """Met à jour les marchés et salons."""
         started = self.clock()

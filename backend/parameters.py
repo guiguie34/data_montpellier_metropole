@@ -6,7 +6,6 @@ calculs puis remplacé atomiquement.
 """
 
 import logging
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -15,6 +14,8 @@ from types import MappingProxyType
 from . import fleet as default_fleet
 
 log = logging.getLogger(__name__)
+
+MAX_VALUE = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -223,12 +224,13 @@ def _clean_real(value: float, digits: int = 4, *, prefer_int: bool = False) -> f
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """Nombre utilisable ; au-delà du million, c'est une faute de frappe (NaN est refusé aussi)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= MAX_VALUE
 
 
 def _num(value, *, min_value: float | None = None, max_value: float | None = None, strict_min: bool = False):
     if not _is_number(value):
-        raise ValueError("nombre fini attendu")
+        raise ValueError("nombre d'au plus un million attendu")
     if min_value is not None:
         if (value <= min_value) if strict_min else (value < min_value):
             op = ">" if strict_min else ">="
@@ -254,7 +256,7 @@ def _seq(value, length: int) -> tuple:
     if not isinstance(value, (list, tuple)) or len(value) != length:
         raise ValueError(f"liste de longueur {length} attendue")
     if not all(_is_number(v) for v in value):
-        raise ValueError("nombres finis attendus")
+        raise ValueError("nombres d'au plus un million attendus")
     return tuple(value)
 
 
