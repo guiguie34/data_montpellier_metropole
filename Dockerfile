@@ -14,8 +14,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
 RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin app \
-    && mkdir -p /app/data /app/web/maquette/tiles \
-    && chown app:app /app/data
+    && mkdir -p /app/web/maquette/tiles
 
 COPY backend ./backend
 COPY migrations ./migrations

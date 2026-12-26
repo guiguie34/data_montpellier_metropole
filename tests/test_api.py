@@ -113,7 +113,7 @@ def test_api_all_routes_with_data_and_format_matches_legacy(pg_url, tmp_path):
         col_lock = None
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as ext:
-                col = Collector(pool, r, ext, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, ext, clock=clock, sleep=instant_sleep)
                 col_lock = col.lock
                 await col.wait_for_lock()
                 await col.bootstrap()

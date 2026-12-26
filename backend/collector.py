@@ -14,7 +14,6 @@ import zipfile
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 import asyncpg
 import httpx
@@ -45,6 +44,8 @@ SHOWS_PERIOD_S = 6 * 3600
 GTFS_MAX_AGE_S = 24 * 3600
 TRACKS_MAX_AGE_S = 7 * 86400
 VENUES_PERIOD_S = 30 * 86400
+RETRY_DELAYS_S = (5 * 60, 15 * 60, 60 * 60)
+EVENT_SOURCES = ("matchs", "spectacles", "marches")
 LOCK_RETRY_S = 15
 HEARTBEAT_PERIOD_S = 30
 HEARTBEAT_MAX_AGE_S = 120
@@ -163,6 +164,13 @@ class Scheduler:
         ts = self.clock() if now is None else now
         return [task for task in self.tasks if task.next_run <= ts]
 
+    def reschedule(self, name: str, delay_s: float) -> None:
+        """Rapproche la prochaine exécution d'une tâche (par ex. nouvel essai après échec)."""
+        target = self.clock() + delay_s
+        for task in self.tasks:
+            if task.name == name:
+                task.next_run = min(task.next_run, target)
+
     async def run_due(self) -> list[str]:
         """Exécute toutes les tâches arrivées à échéance et reprogramme chacune."""
         ran = []
@@ -171,9 +179,12 @@ class Scheduler:
             task.next_run = task.compute_next(now)
             ran.append(task.name)
             try:
-                await task.run()
+                retry_delay = await task.run()
             except Exception:
                 log.exception("Échec inattendu de la tâche planifiée %s", task.name)
+                continue
+            if isinstance(retry_delay, (int, float)) and retry_delay > 0:
+                task.next_run = min(task.next_run, self.clock() + retry_delay)
         return ran
 
 
@@ -267,7 +278,6 @@ class Collector:
         *,
         clock=time.time,
         sleep=asyncio.sleep,
-        data_dir: Path = jobs.DATA,
         ridership=None,
         tam: TamClient | None = None,
         lock: db.CollectorLock | None = None,
@@ -277,7 +287,6 @@ class Collector:
         self.client = client
         self.clock = clock
         self.sleep = sleep
-        self.data_dir = data_dir
         self.ridership = ridership if ridership is not None else load_ridership()
         self.context = ctx.Context()
         self.crowding = Crowding(Demand(self.ridership, self.context))
@@ -291,7 +300,16 @@ class Collector:
         self.tracker = history.PassageTracker(self.starts)
         self.trains: dict[date, list] = {}
         self.known_events: dict[str, list] = {}
+        self._venues: list[ev.Venue] = []
+        self._venues_retry_at = float("-inf")
         self._venues_lock = asyncio.Lock()
+        self._sncf_lock = asyncio.Lock()
+        self._doc_cache: dict[str, tuple[bytes, float]] = {}
+        self._failures: dict[str, int] = {}
+        self._trains_delays_day: date | None = None
+        self._fairs_day: date | None = None
+        self._context_day: date | None = None
+        self._scheduler: Scheduler | None = None
 
         # État temps réel en mémoire
         self._vehicles_feed = None
@@ -316,6 +334,11 @@ class Collector:
         self._pending_trips: deque = deque(maxlen=MAX_PENDING_TRIPS)
         self._pending_passages: deque = deque(maxlen=MAX_PENDING_PASSAGES)
         self._pending_positions: deque = deque(maxlen=MAX_PENDING_POSITIONS)
+        self._pending_docs: dict[str, tuple[bytes, float]] = {}
+        self._pending_weather: list | None = None
+        self._pending_trains: dict[date, tuple[list, datetime]] = {}
+        self._pending_venues: list | None = None
+        self._pending_events: dict[str, tuple[list, datetime]] = {}
         self._network_dirty = False
 
     # ---------- Verrou, battement et état ----------
@@ -444,8 +467,9 @@ class Collector:
         error: str | None = None,
         *,
         continuous: bool,
+        at: float | None = None,
     ) -> None:
-        finished_at = self.clock()
+        finished_at = self.clock() if at is None else at
         if self.redis is not None:
             try:
                 await live.set_status(self.redis, job, ok, finished_at, error=error)
@@ -462,6 +486,27 @@ class Collector:
                 )
             except DB_ERRORS as err:
                 log.warning("Écriture job_runs (%s) impossible : %r", job, err)
+
+    def _active_pool(self) -> asyncpg.Pool | None:
+        return self.pool if (self.pool is not None and self._lock_state == "held") else None
+
+    def _fail_delay(self, job: str, normal_period_s: float) -> float:
+        """Attente croissante après échec (5, 15 puis 60 min), bornée par la période normale."""
+        count = self._failures.get(job, 0) + 1
+        self._failures[job] = count
+        step = RETRY_DELAYS_S[min(count - 1, len(RETRY_DELAYS_S) - 1)]
+        return float(min(step, normal_period_s))
+
+    def _reset_failures(self, job: str) -> None:
+        self._failures[job] = 0
+
+    def _remaining_delay(self, fetched_at: float, period_s: float) -> float:
+        remaining = period_s - (self.clock() - fetched_at)
+        return float(max(1.0, min(period_s, remaining)))
+
+    def _queue_doc_if_needed(self, name: str, res: jobs.Stored) -> None:
+        if res.downloaded and not res.persisted and name in self._doc_cache:
+            self._pending_docs[name] = self._doc_cache[name]
 
     # ---------- Réseau, documents et partitions ----------
 
@@ -700,7 +745,102 @@ class Collector:
                 log.warning("Publication initiale du réseau différée : %r", err)
                 self._network_dirty = True
 
+        await self.restore_context()
         return True
+
+    async def restore_context(self) -> None:
+        """Reconstruit le contexte depuis `documents` au démarrage, sans appel externe."""
+        today = service_time(self.clock())[0]
+        pool = self._active_pool()
+        docs: dict[str, bytes] = {}
+        for name in ("meteo", "sncf.zip", "lieux", "spectacles", "matchs", "marches"):
+            entry = await jobs._read_stored(pool, name, self._doc_cache)
+            if entry is not None:
+                docs[name] = entry[0]
+
+        if "meteo" in docs:
+            try:
+                self.context.weather = ctx.parse_weather(docs["meteo"])
+            except Exception as err:
+                log.warning("Document meteo illisible ignoré : %r", err)
+
+        if "sncf.zip" in docs:
+            try:
+                scheduled = (await asyncio.to_thread(ctx.parse_trains, docs["sncf.zip"], [today]))[today]
+                self.trains = {today: scheduled}
+                await asyncio.to_thread(self.context.set_trains, scheduled, today)
+            except Exception as err:
+                log.warning("Document sncf.zip illisible ignoré : %r", err)
+
+        if "lieux" in docs:
+            try:
+                rows = json.loads(docs["lieux"].decode("utf-8"))
+                self._venues = [jobs.load_venue(row) for row in rows]
+            except Exception as err:
+                log.warning("Document lieux illisible ignoré : %r", err)
+
+        stations = self._tram_stations()
+        if "spectacles" in docs and self._venues and self.network is not None:
+            try:
+                self.known_events["spectacles"] = ev.parse_agenda(
+                    docs["spectacles"], self._venues, stations
+                )
+            except Exception as err:
+                log.warning("Document spectacles illisible ignoré : %r", err)
+
+        if "matchs" in docs and self.network is not None:
+            try:
+                rows = json.loads(docs["matchs"].decode("utf-8"))
+                events = [
+                    ev.match_event(r["match"], jobs.load_venue(r["ground"]), self._venues, stations)
+                    for r in rows
+                ]
+                self.known_events["matchs"] = [e for e in events if e]
+            except Exception as err:
+                log.warning("Document matchs illisible ignoré : %r", err)
+
+        if "marches" in docs and self.network is not None:
+            try:
+                rows = json.loads(docs["marches"].decode("utf-8"))
+                self.known_events["marches"] = ev.fairs(rows, stations, today)
+                self._fairs_day = today
+            except Exception as err:
+                log.warning("Document marches illisible ignoré : %r", err)
+
+        self._merge_events()
+        self._context_day = today
+
+    async def refresh_service_day(self, day: date | None = None) -> None:
+        """Recalcule trains et marchés au changement de jour de service (5 h), sans téléchargement."""
+        today = service_time(self.clock())[0] if day is None else day
+        pool = self._active_pool()
+        now_dt = _utc(self.clock())
+
+        if today not in self.trains:
+            sncf = await jobs._read_stored(pool, "sncf.zip", self._doc_cache)
+            if sncf is not None:
+                try:
+                    scheduled = (await asyncio.to_thread(ctx.parse_trains, sncf[0], [today]))[today]
+                    self.trains = {today: scheduled}
+                    await asyncio.to_thread(self.context.set_trains, scheduled, today)
+                    await self._save_trains(today, scheduled, now_dt)
+                except Exception as err:
+                    log.warning("Recalcul trains pour %s impossible : %r", today, err)
+
+        if self._fairs_day != today and self.network is not None:
+            fairs_doc = await jobs._read_stored(pool, "marches", self._doc_cache)
+            if fairs_doc is not None:
+                try:
+                    rows = json.loads(fairs_doc[0].decode("utf-8"))
+                    events = ev.fairs(rows, self._tram_stations(), today)
+                    self.known_events["marches"] = events
+                    self._fairs_day = today
+                    self._merge_events()
+                    await self._save_events("marches", events, now_dt)
+                except Exception as err:
+                    log.warning("Recalcul marchés pour %s impossible : %r", today, err)
+
+        self._context_day = today
 
     # ---------- Écritures PostgreSQL résilientes ----------
 
@@ -722,6 +862,89 @@ class Collector:
             filtered = [row for row in valid if row[2] in self._saved_lines]
             if filtered:
                 await db.save_trips(self.pool, filtered)
+
+    async def _save_weather(self, rows: list) -> None:
+        pool = self._active_pool()
+        if pool is None:
+            self._pending_weather = rows
+            return
+        try:
+            await db.save_weather(pool, rows)
+            self._pending_weather = None
+        except DB_ERRORS as err:
+            log.warning("Écriture weather reportée (%s)", short_error(err))
+            self._pending_weather = rows
+
+    async def _save_trains(self, day: date, trains: list, now_dt: datetime) -> None:
+        pool = self._active_pool()
+        if pool is None:
+            self._pending_trains[day] = (trains, now_dt)
+            return
+        try:
+            await db.save_trains(pool, day, trains, now_dt)
+            self._pending_trains.pop(day, None)
+        except DB_ERRORS as err:
+            log.warning("Écriture trains reportée (%s)", short_error(err))
+            self._pending_trains[day] = (trains, now_dt)
+
+    async def _save_venues(self, venues: list) -> None:
+        pool = self._active_pool()
+        if pool is None:
+            self._pending_venues = venues
+            return
+        try:
+            await db.save_venues(pool, venues)
+            self._pending_venues = None
+        except DB_ERRORS as err:
+            log.warning("Écriture venues reportée (%s)", short_error(err))
+            self._pending_venues = venues
+
+    async def _save_events(self, source: str, events: list, now_dt: datetime) -> None:
+        pool = self._active_pool()
+        if pool is None:
+            self._pending_events[source] = (events, now_dt)
+            return
+        try:
+            await db.save_events(pool, source, events, now_dt)
+            self._pending_events.pop(source, None)
+        except DB_ERRORS as err:
+            log.warning("Écriture events (%s) reportée (%s)", source, short_error(err))
+            self._pending_events[source] = (events, now_dt)
+
+    async def _flush_context_pending(self) -> bool:
+        """Vide les écritures de contexte en attente vers PostgreSQL."""
+        pool = self._active_pool()
+        if pool is None:
+            return False
+        try:
+            for name in list(self._pending_docs):
+                body, ts = self._pending_docs[name]
+                await db.save_document(pool, name, body, None, _utc(ts))
+                self._pending_docs.pop(name, None)
+
+            if self._pending_weather is not None:
+                rows = self._pending_weather
+                await db.save_weather(pool, rows)
+                self._pending_weather = None
+
+            for day in list(self._pending_trains):
+                trains, now_dt = self._pending_trains[day]
+                await db.save_trains(pool, day, trains, now_dt)
+                self._pending_trains.pop(day, None)
+
+            if self._pending_venues is not None:
+                venues = self._pending_venues
+                await db.save_venues(pool, venues)
+                self._pending_venues = None
+
+            for source in list(self._pending_events):
+                events, now_dt = self._pending_events[source]
+                await db.save_events(pool, source, events, now_dt)
+                self._pending_events.pop(source, None)
+            return True
+        except DB_ERRORS as err:
+            log.warning("Écriture contexte PostgreSQL reportée (%s)", short_error(err))
+            return False
 
     async def flush_pending(self) -> bool:
         """Vide les files d'attente PostgreSQL ; conserve tout ce qui échoue."""
@@ -757,7 +980,8 @@ class Collector:
                 await db.save_positions(self.pool, batch)
                 for _ in range(len(batch)):
                     self._pending_positions.popleft()
-            return True
+
+            return await self._flush_context_pending()
         except DB_ERRORS as err:
             log.warning("Écriture PostgreSQL reportée (%s) ; file conservée", short_error(err))
             return False
@@ -773,6 +997,10 @@ class Collector:
             return LOCK_RETRY_S
         if self.network is None:
             return LIVE_PERIOD_S
+
+        today_service = service_time(self.clock())[0]
+        if self._context_day != today_service:
+            await self.refresh_service_day(today_service)
 
         vehicles_ok = False
         tu_ok = False
@@ -964,53 +1192,101 @@ class Collector:
         await self._record_status("tam-alertes", started, True, None, continuous=True)
         return float(ALERTS_PERIOD_S)
 
-    async def tick_sncf_delays(self) -> None:
+    async def tick_sncf_delays(self) -> float:
         """Applique les retards SNCF aux horaires prévus du jour."""
         started = self.clock()
         if await self.check_lock() == "lost":
-            return
+            return float(LOCK_RETRY_S)
+        await self._flush_context_pending()
         today = service_time(self.clock())[0]
         try:
             if today not in self.trains:
-                self.trains = {
-                    today: await jobs.load_sncf_schedule(
-                        self.client, today, data_dir=self.data_dir, clock=self.clock
-                    )
-                }
+                async with self._sncf_lock:
+                    if today not in self.trains:
+                        scheduled, sncf_res = await jobs.load_sncf_schedule(
+                            self._active_pool(),
+                            self.client,
+                            today,
+                            clock=self.clock,
+                            cache=self._doc_cache,
+                        )
+                        self._queue_doc_if_needed("sncf.zip", sncf_res)
+                        self.trains = {today: scheduled}
+                        if sncf_res.error is not None:
+                            await self._record_status(
+                                "sncf-gtfs", started, False, short_error(sncf_res.error), continuous=False
+                            )
             scheduled = self.trains[today]
             try:
                 trains = await jobs.apply_sncf_delays(self.client, scheduled)
             except Exception as err:
                 log.warning("Retards SNCF indisponibles, horaires prévus utilisés : %r", err)
-                await asyncio.to_thread(self.context.set_trains, scheduled, today)
+                if self._trains_delays_day != today:
+                    await asyncio.to_thread(self.context.set_trains, scheduled, today)
                 await self._record_status("sncf-retards", started, False, short_error(err), continuous=True)
-                return
+                return self._fail_delay("sncf-retards", SNCF_DELAYS_PERIOD_S)
             await asyncio.to_thread(self.context.set_trains, trains, today)
+            self._trains_delays_day = today
+            await self._save_trains(today, trains, _utc(self.clock()))
+            self._reset_failures("sncf-retards")
             await self._record_status("sncf-retards", started, True, None, continuous=True)
+            return float(SNCF_DELAYS_PERIOD_S)
         except Exception as err:
             log.warning("Horaires SNCF indisponibles : %r", err)
             await self._record_status("sncf-retards", started, False, short_error(err), continuous=True)
+            return self._fail_delay("sncf-retards", SNCF_DELAYS_PERIOD_S)
 
-    async def tick_weather(self) -> None:
-        """Met à jour la météo horaire en mémoire."""
+    async def tick_weather(self, *, force: bool = False) -> float:
+        """Met à jour la météo horaire en mémoire et en base, en respectant sa fraîcheur."""
         started = self.clock()
         if await self.check_lock() == "lost":
-            return
+            return float(LOCK_RETRY_S)
+        await self._flush_context_pending()
         try:
-            self.context.weather = await jobs.fetch_weather(self.client)
-            await self._record_status("meteo", started, True, None, continuous=True)
+            weather, rows, res = await jobs.load_weather(
+                self._active_pool(),
+                self.client,
+                max_age_s=0 if force else jobs.WEATHER_MAX_AGE_S,
+                clock=self.clock,
+                cache=self._doc_cache,
+            )
+            self.context.weather = weather
+            self._queue_doc_if_needed("meteo", res)
+            if res.error is not None:
+                await self._record_status(
+                    "meteo", started, False, short_error(res.error), continuous=True
+                )
+                return self._fail_delay("meteo", WEATHER_PERIOD_S)
+            if res.downloaded:
+                await self._save_weather(rows)
+            self._reset_failures("meteo")
+            await self._record_status("meteo", started, True, None, continuous=True, at=res.fetched_at)
+            return self._remaining_delay(res.fetched_at, WEATHER_PERIOD_S)
         except Exception as err:
             log.warning("Météo indisponible : %r", err)
             await self._record_status("meteo", started, False, short_error(err), continuous=True)
+            return self._fail_delay("meteo", WEATHER_PERIOD_S)
 
-    async def _get_venues(self, *, force: bool = False) -> list:
+    async def _get_venues(self, *, force: bool = False) -> tuple[list[ev.Venue], jobs.Stored]:
         async with self._venues_lock:
-            return await jobs.load_venues(
+            if not force and self.clock() < self._venues_retry_at and self._venues:
+                cached = self._doc_cache.get("lieux")
+                ts = cached[1] if cached is not None else self.clock()
+                return self._venues, jobs.Stored(self._venues, ts, downloaded=False, error=None)
+            venues, res = await jobs.load_venues(
+                self._active_pool(),
                 self.client,
-                data_dir=self.data_dir,
                 max_age_s=0 if force else jobs.VENUES_MAX_AGE_S,
                 clock=self.clock,
+                cache=self._doc_cache,
             )
+            self._venues = venues
+            self._queue_doc_if_needed("lieux", res)
+            if res.error is None:
+                self._venues_retry_at = float("-inf")
+                if res.downloaded:
+                    await self._save_venues(venues)
+            return venues, res
 
     def _tram_stations(self) -> list:
         if self.network is None:
@@ -1018,23 +1294,63 @@ class Collector:
         return jobs.tram_stations(self.network, self.ridership)
 
     def _merge_events(self) -> None:
-        self.context.events = ev.merge_events(*self.known_events.values())
+        self.context.events = ev.merge_events(
+            *(self.known_events.get(src, ()) for src in EVENT_SOURCES)
+        )
 
-    async def tick_shows(self) -> None:
-        """Met à jour les spectacles (OpenAgenda)."""
+    async def tick_shows(self, *, force: bool = False) -> float:
+        """Met à jour les spectacles (OpenAgenda) en respectant leur fraîcheur."""
         started = self.clock()
-        if await self.check_lock() == "lost" or self.network is None:
-            return
+        if await self.check_lock() == "lost":
+            return float(LOCK_RETRY_S)
+        if self.network is None:
+            return float(SHOWS_PERIOD_S)
+        await self._flush_context_pending()
         try:
-            venues = await self._get_venues(force=False)
-            self.known_events["spectacles"] = await jobs.fetch_shows(
-                self.client, venues, self._tram_stations(), self.clock()
+            try:
+                venues, venues_res = await self._get_venues(force=False)
+                if venues_res.error is not None:
+                    retry = self._fail_delay("lieux", jobs.VENUES_MAX_AGE_S)
+                    self._venues_retry_at = self.clock() + retry
+                    await self._record_status(
+                        "lieux", started, False, short_error(venues_res.error), continuous=False
+                    )
+                    if self._scheduler is not None:
+                        self._scheduler.reschedule("lieux", retry)
+            except Exception as err:
+                retry = self._fail_delay("lieux", jobs.VENUES_MAX_AGE_S)
+                self._venues_retry_at = self.clock() + retry
+                await self._record_status("lieux", started, False, short_error(err), continuous=False)
+                if self._scheduler is not None:
+                    self._scheduler.reschedule("lieux", retry)
+                raise
+
+            events, res = await jobs.load_shows(
+                self._active_pool(),
+                self.client,
+                venues,
+                self._tram_stations(),
+                max_age_s=0 if force else jobs.SHOWS_MAX_AGE_S,
+                clock=self.clock,
+                cache=self._doc_cache,
             )
+            self.known_events["spectacles"] = events
             self._merge_events()
-            await self._record_status("spectacles", started, True, None, continuous=True)
+            self._queue_doc_if_needed("spectacles", res)
+            if res.error is not None:
+                await self._record_status(
+                    "spectacles", started, False, short_error(res.error), continuous=True
+                )
+                return self._fail_delay("spectacles", SHOWS_PERIOD_S)
+            if res.downloaded:
+                await self._save_events("spectacles", events, _utc(self.clock()))
+            self._reset_failures("spectacles")
+            await self._record_status("spectacles", started, True, None, continuous=True, at=res.fetched_at)
+            return self._remaining_delay(res.fetched_at, SHOWS_PERIOD_S)
         except Exception as err:
             log.warning("Spectacles indisponibles : %r", err)
             await self._record_status("spectacles", started, False, short_error(err), continuous=True)
+            return self._fail_delay("spectacles", SHOWS_PERIOD_S)
 
     # ---------- Tâches quotidiennes / hebdomadaires / 30 jours ----------
 
@@ -1073,69 +1389,147 @@ class Collector:
             log.warning("Mise à jour GTFS TaM impossible (%s), version conservée", short_error(err))
             await self._record_status("tam-gtfs", started, False, short_error(err), continuous=False)
 
-    async def run_sncf_gtfs(self, *, force: bool = True) -> None:
+    async def run_sncf_gtfs(self, *, force: bool = True) -> float | None:
         """Met à jour les horaires SNCF du jour."""
         started = self.clock()
         if await self.check_lock() == "lost":
-            return
+            return None
+        await self._flush_context_pending()
         today = service_time(self.clock())[0]
         try:
-            trains = await jobs.load_sncf_schedule(
-                self.client,
-                today,
-                data_dir=self.data_dir,
-                max_age_s=0 if force else jobs.SNCF_MAX_AGE_S,
-                clock=self.clock,
-            )
+            async with self._sncf_lock:
+                trains, res = await jobs.load_sncf_schedule(
+                    self._active_pool(),
+                    self.client,
+                    today,
+                    max_age_s=0 if force else jobs.SNCF_MAX_AGE_S,
+                    clock=self.clock,
+                    cache=self._doc_cache,
+                )
             self.trains = {today: trains}
-            await asyncio.to_thread(self.context.set_trains, trains, today)
-            await self._record_status("sncf-gtfs", started, True, None, continuous=False)
+            if self._trains_delays_day != today:
+                await asyncio.to_thread(self.context.set_trains, trains, today)
+            self._queue_doc_if_needed("sncf.zip", res)
+            if res.error is not None:
+                await self._record_status(
+                    "sncf-gtfs", started, False, short_error(res.error), continuous=False
+                )
+                return self._fail_delay("sncf-gtfs", jobs.SNCF_MAX_AGE_S)
+            if res.downloaded and self._trains_delays_day != today:
+                await self._save_trains(today, trains, _utc(self.clock()))
+            self._reset_failures("sncf-gtfs")
+            await self._record_status(
+                "sncf-gtfs",
+                started,
+                True,
+                None,
+                continuous=not res.downloaded and not force,
+                at=res.fetched_at,
+            )
+            return None
         except Exception as err:
             log.warning("Mise à jour GTFS SNCF impossible : %r", err)
             await self._record_status("sncf-gtfs", started, False, short_error(err), continuous=False)
+            return self._fail_delay("sncf-gtfs", jobs.SNCF_MAX_AGE_S)
 
-    async def run_matches(self, *, force: bool = True) -> None:
+    async def run_matches(self, *, force: bool = True) -> float | None:
         """Met à jour les matchs à domicile."""
         started = self.clock()
         if await self.check_lock() == "lost" or self.network is None:
-            return
+            return None
+        await self._flush_context_pending()
         try:
-            venues = await self._get_venues(force=False)
-            self.known_events["matchs"] = await jobs.load_matches(
+            try:
+                venues, venues_res = await self._get_venues(force=False)
+                if venues_res.error is not None:
+                    retry = self._fail_delay("lieux", jobs.VENUES_MAX_AGE_S)
+                    self._venues_retry_at = self.clock() + retry
+                    await self._record_status(
+                        "lieux", started, False, short_error(venues_res.error), continuous=False
+                    )
+                    if self._scheduler is not None:
+                        self._scheduler.reschedule("lieux", retry)
+            except Exception as err:
+                log.warning("Lieux indisponibles pour les matchs : %r", err)
+                venues = list(self._venues)
+
+            events, res = await jobs.load_matches(
+                self._active_pool(),
                 self.client,
                 venues,
                 self._tram_stations(),
-                data_dir=self.data_dir,
                 max_age_s=0 if force else jobs.MATCHES_MAX_AGE_S,
                 clock=self.clock,
                 sleep=self.sleep,
+                cache=self._doc_cache,
             )
+            self.known_events["matchs"] = events
             self._merge_events()
-            await self._record_status("matchs", started, True, None, continuous=False)
+            self._queue_doc_if_needed("matchs", res)
+            if res.error is not None:
+                await self._record_status(
+                    "matchs", started, False, short_error(res.error), continuous=False
+                )
+                return self._fail_delay("matchs", jobs.MATCHES_MAX_AGE_S)
+            if res.downloaded:
+                await self._save_events("matchs", events, _utc(self.clock()))
+            self._reset_failures("matchs")
+            await self._record_status(
+                "matchs",
+                started,
+                True,
+                None,
+                continuous=not res.downloaded and not force,
+                at=res.fetched_at,
+            )
+            return None
         except Exception as err:
             log.warning("Matchs indisponibles : %r", err)
             await self._record_status("matchs", started, False, short_error(err), continuous=False)
+            return self._fail_delay("matchs", jobs.MATCHES_MAX_AGE_S)
 
-    async def run_fairs(self, *, force: bool = True) -> None:
+    async def run_fairs(self, *, force: bool = True) -> float | None:
         """Met à jour les marchés et salons."""
         started = self.clock()
         if await self.check_lock() == "lost" or self.network is None:
-            return
+            return None
+        await self._flush_context_pending()
         try:
             today = service_time(self.clock())[0]
-            self.known_events["marchés"] = await jobs.load_fairs(
+            events, res = await jobs.load_fairs(
+                self._active_pool(),
                 self.client,
                 self._tram_stations(),
                 today,
-                data_dir=self.data_dir,
                 max_age_s=0 if force else jobs.FAIRS_MAX_AGE_S,
                 clock=self.clock,
+                cache=self._doc_cache,
             )
+            self.known_events["marches"] = events
+            self._fairs_day = today
             self._merge_events()
-            await self._record_status("marches", started, True, None, continuous=False)
+            self._queue_doc_if_needed("marches", res)
+            if res.error is not None:
+                await self._record_status(
+                    "marches", started, False, short_error(res.error), continuous=False
+                )
+                return self._fail_delay("marches", jobs.FAIRS_MAX_AGE_S)
+            if res.downloaded:
+                await self._save_events("marches", events, _utc(self.clock()))
+            self._reset_failures("marches")
+            await self._record_status(
+                "marches",
+                started,
+                True,
+                None,
+                continuous=not res.downloaded and not force,
+                at=res.fetched_at,
+            )
+            return None
         except Exception as err:
             log.warning("Marchés indisponibles : %r", err)
             await self._record_status("marches", started, False, short_error(err), continuous=False)
+            return self._fail_delay("marches", jobs.FAIRS_MAX_AGE_S)
 
     async def run_tracks(self, *, force: bool = True) -> None:
         """Met à jour les tracés de la Métropole et reconstruit le réseau si modifiés."""
@@ -1156,17 +1550,37 @@ class Collector:
             log.warning("Mise à jour tracés impossible : %r", err)
             await self._record_status("traces", started, False, short_error(err), continuous=False)
 
-    async def run_venues(self, *, force: bool = True) -> None:
+    async def run_venues(self, *, force: bool = True) -> float | None:
         """Met à jour les salles et stades (Wikidata + IGN, tous les 30 jours)."""
         started = self.clock()
         if await self.check_lock() == "lost":
-            return
+            return None
+        await self._flush_context_pending()
         try:
-            await self._get_venues(force=force)
-            await self._record_status("lieux", started, True, None, continuous=False)
+            _, res = await self._get_venues(force=force)
+            if res.error is not None:
+                retry = self._fail_delay("lieux", jobs.VENUES_MAX_AGE_S)
+                self._venues_retry_at = self.clock() + retry
+                await self._record_status(
+                    "lieux", started, False, short_error(res.error), continuous=False
+                )
+                return retry
+            self._reset_failures("lieux")
+            await self._record_status(
+                "lieux",
+                started,
+                True,
+                None,
+                continuous=not res.downloaded and not force,
+                at=res.fetched_at,
+            )
+            return None
         except Exception as err:
             log.warning("Mise à jour lieux impossible : %r", err)
+            retry = self._fail_delay("lieux", jobs.VENUES_MAX_AGE_S)
+            self._venues_retry_at = self.clock() + retry
             await self._record_status("lieux", started, False, short_error(err), continuous=False)
+            return retry
 
     # ---------- Boucles et arrêt propre ----------
 
@@ -1175,10 +1589,19 @@ class Collector:
         sched.add_daily("purge", 3, 30, self.run_purge)
         sched.add_daily("tam-gtfs", 4, 0, lambda: self.run_tam_gtfs(force=True))
         sched.add_daily("sncf-gtfs", 4, 15, lambda: self.run_sncf_gtfs(force=True))
+        sched.add_daily("jour-service", 5, 0, self.refresh_service_day)
         sched.add_daily("matchs", 5, 0, lambda: self.run_matches(force=True))
         sched.add_daily("marches", 6, 0, lambda: self.run_fairs(force=True))
         sched.add_weekly("traces", 0, 4, 30, lambda: self.run_tracks(force=True))
-        sched.add_periodic("lieux", VENUES_PERIOD_S, lambda: self.run_venues(force=True))
+        venues_cached = self._doc_cache.get("lieux")
+        first_venues = (
+            max(self.clock() + 1.0, venues_cached[1] + VENUES_PERIOD_S)
+            if venues_cached is not None
+            else None
+        )
+        sched.add_periodic(
+            "lieux", VENUES_PERIOD_S, lambda: self.run_venues(force=True), first_run=first_venues
+        )
         return sched
 
     async def _heartbeat_loop(self) -> None:
@@ -1195,16 +1618,7 @@ class Collector:
                 delay = LIVE_PERIOD_S
             await self._wait(delay)
 
-    async def _loop_fixed(self, name: str, period: float, step) -> None:
-        while not self._shutdown.is_set() and not self._lock_lost.is_set():
-            try:
-                await step()
-            except Exception:
-                log.exception("Erreur non gérée dans %s", name)
-            await self._wait(period)
-
-    async def _scheduler_loop(self) -> None:
-        sched = self.build_scheduler()
+    async def _scheduler_loop(self, sched: Scheduler) -> None:
         while not self._shutdown.is_set() and not self._lock_lost.is_set():
             await sched.run_due()
             deadline = sched.next_deadline()
@@ -1212,10 +1626,17 @@ class Collector:
             await self._wait(wait_s)
 
     async def _startup_context(self) -> None:
-        """Recharge le contexte au démarrage en respectant les copies locales de data/."""
+        """Complète le contexte au démarrage depuis `documents` ou les sources expirées."""
+        async def run_one(name: str, coro):
+            retry = await coro
+            if retry is not None and self._scheduler is not None:
+                self._scheduler.reschedule(name, retry)
+
         await asyncio.gather(
-            self.run_matches(force=False),
-            self.run_fairs(force=False),
+            run_one("lieux", self.run_venues(force=False)),
+            run_one("sncf-gtfs", self.run_sncf_gtfs(force=False)),
+            run_one("matchs", self.run_matches(force=False)),
+            run_one("marches", self.run_fairs(force=False)),
             return_exceptions=True,
         )
 
@@ -1239,15 +1660,15 @@ class Collector:
                 if not ready:
                     continue
 
-                # Charge les caches disque matchs/marchés sans bloquer tam-live.
+                self._scheduler = self.build_scheduler()
                 tasks = [
                     asyncio.create_task(self._loop_dynamic("tam-live", self.tick_live), name="tam-live"),
                     asyncio.create_task(self._loop_dynamic("tam-alertes", self.tick_alerts), name="tam-alertes"),
-                    asyncio.create_task(self._loop_fixed("sncf-retards", SNCF_DELAYS_PERIOD_S, self.tick_sncf_delays), name="sncf-retards"),
-                    asyncio.create_task(self._loop_fixed("meteo", WEATHER_PERIOD_S, self.tick_weather), name="meteo"),
-                    asyncio.create_task(self._loop_fixed("spectacles", SHOWS_PERIOD_S, self.tick_shows), name="spectacles"),
+                    asyncio.create_task(self._loop_dynamic("sncf-retards", self.tick_sncf_delays), name="sncf-retards"),
+                    asyncio.create_task(self._loop_dynamic("meteo", self.tick_weather), name="meteo"),
+                    asyncio.create_task(self._loop_dynamic("spectacles", self.tick_shows), name="spectacles"),
                     asyncio.create_task(self._startup_context(), name="startup-context"),
-                    asyncio.create_task(self._scheduler_loop(), name="scheduler"),
+                    asyncio.create_task(self._scheduler_loop(self._scheduler), name="scheduler"),
                 ]
 
                 stop_wait = asyncio.create_task(self._shutdown.wait())

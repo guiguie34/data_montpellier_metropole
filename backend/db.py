@@ -76,6 +76,14 @@ def _to_date(value: date) -> date:
     return date(value.year, value.month, value.day)
 
 
+def _to_dt(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(value, timezone.utc)
+    return value
+
+
 def _next_month(year: int, month: int) -> date:
     return date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
 
@@ -113,13 +121,15 @@ async def purge(
     today: date,
     positions_days: int = 14,
     runs_days: int = 30,
+    trains_days: int = 90,
 ) -> None:
-    """Supprime les vieilles partitions de positions (DROP) et les anciens job_runs."""
+    """Supprime les vieilles partitions de positions (DROP), anciens job_runs et vieux trains."""
     base = _to_date(today)
     pos_cutoff = base - timedelta(days=positions_days)
     runs_cutoff = datetime.combine(
         base - timedelta(days=runs_days), time.min, tzinfo=timezone.utc
     )
+    trains_cutoff = base - timedelta(days=trains_days)
 
     async with pool.acquire() as conn:
         rows = await conn.fetch(
@@ -142,6 +152,7 @@ async def purge(
             if part_day < pos_cutoff:
                 await conn.execute(f'DROP TABLE IF EXISTS "{name}"')
         await conn.execute("DELETE FROM job_runs WHERE started_at < $1", runs_cutoff)
+        await conn.execute("DELETE FROM trains WHERE service_day < $1", trains_cutoff)
 
 
 async def save_network(pool: asyncpg.Pool, lines, stops) -> None:
@@ -284,6 +295,206 @@ async def save_alerts(pool: asyncpg.Pool, rows, now: datetime) -> None:
                 last_seen = EXCLUDED.last_seen
             """,
             params,
+        )
+
+
+async def save_weather(pool: asyncpg.Pool, rows) -> None:
+    """Enregistre la météo horaire (upsert par heure, sans purge)."""
+    dedup = {}
+    for hour, temperature, precipitation, gusts in rows:
+        dt = _to_dt(hour)
+        dedup[dt] = (dt, temperature, precipitation, gusts)
+    if not dedup:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO weather (hour, temperature, precipitation, gusts)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (hour) DO UPDATE SET
+                temperature = EXCLUDED.temperature,
+                precipitation = EXCLUDED.precipitation,
+                gusts = EXCLUDED.gusts
+            """,
+            list(dedup.values()),
+        )
+
+
+async def save_trains(
+    pool: asyncpg.Pool,
+    day: date,
+    trains,
+    now: datetime | None = None,
+) -> None:
+    """Enregistre les trains du jour (horaires réels) et marque annulés ceux à venir absents."""
+    base = _to_date(day)
+    now_dt = datetime.now(timezone.utc) if now is None else _to_dt(now)
+    dedup = {}
+    for item in trains:
+        if isinstance(item, tuple):
+            trip_id, station, arrival, departure, weight = item
+        else:
+            trip_id, station = item.trip_id, item.station
+            arrival, departure, weight = item.arrival, item.departure, item.weight
+        dedup[(trip_id, station)] = (
+            base,
+            trip_id,
+            station,
+            _to_dt(arrival),
+            _to_dt(departure),
+            float(weight),
+        )
+    rows = list(dedup.values())
+    trip_ids = [r[1] for r in rows]
+    stations = [r[2] for r in rows]
+    async with pool.acquire() as conn, conn.transaction():
+        if rows:
+            await conn.executemany(
+                """
+                INSERT INTO trains (
+                    service_day, trip_id, station, arrival, departure, weight, canceled
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, false)
+                ON CONFLICT (service_day, trip_id, station) DO UPDATE SET
+                    arrival = EXCLUDED.arrival,
+                    departure = EXCLUDED.departure,
+                    weight = EXCLUDED.weight,
+                    canceled = false
+                """,
+                rows,
+            )
+        await conn.execute(
+            """
+            UPDATE trains
+            SET canceled = true
+            WHERE service_day = $1
+              AND GREATEST(arrival, departure) > $2
+              AND NOT canceled
+              AND (trip_id, station) NOT IN (
+                  SELECT * FROM unnest($3::text[], $4::text[])
+              )
+            """,
+            base,
+            now_dt,
+            trip_ids,
+            stations,
+        )
+
+
+async def save_venues(pool: asyncpg.Pool, venues) -> None:
+    """Enregistre les salles et stades (upsert par nom, sans suppression)."""
+    dedup = {}
+    for item in venues:
+        if isinstance(item, tuple):
+            name, lat, lon, capacity, aliases = item
+        else:
+            name, lat, lon = item.name, item.lat, item.lon
+            capacity, aliases = item.capacity, item.aliases
+        alias_list = list(dict.fromkeys(aliases or ()))
+        prev = dedup.get(name)
+        if prev is not None:
+            merged_aliases = list(dict.fromkeys([*prev[4], *alias_list]))
+            if capacity is not None and (prev[3] is None or capacity > prev[3]):
+                dedup[name] = (name, float(lat), float(lon), float(capacity), merged_aliases)
+            else:
+                dedup[name] = (prev[0], prev[1], prev[2], prev[3], merged_aliases)
+        else:
+            cap = None if capacity is None else float(capacity)
+            dedup[name] = (name, float(lat), float(lon), cap, alias_list)
+    if not dedup:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO venues (name, lat, lon, capacity, aliases)
+            VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (name) DO UPDATE SET
+                lat = EXCLUDED.lat,
+                lon = EXCLUDED.lon,
+                capacity = EXCLUDED.capacity,
+                aliases = EXCLUDED.aliases
+            """,
+            list(dedup.values()),
+        )
+
+
+async def save_events(
+    pool: asyncpg.Pool,
+    source: str,
+    events,
+    now: datetime,
+) -> None:
+    """Enregistre les événements d'une source et retire ses seuls futurs disparus."""
+    now_dt = _to_dt(now)
+    dedup = {}
+    for item in events:
+        if isinstance(item, tuple):
+            title, venue, starts_at, ends_at, stops, crowd, lasting = item
+        else:
+            title, venue = item.title, item.venue
+            starts_at, ends_at = item.start, item.end
+            stops, crowd, lasting = item.stops, item.crowd, item.lasting
+        start_dt = _to_dt(starts_at)
+        end_dt = _to_dt(ends_at)
+        stops_list = sorted(set(stops))
+        key = (title, venue, start_dt)
+        prev = dedup.get(key)
+        if prev is not None:
+            dedup[key] = (
+                source,
+                title,
+                venue,
+                start_dt,
+                max(prev[4], end_dt),
+                sorted(set(prev[5]) | set(stops_list)),
+                max(prev[6], float(crowd)),
+                bool(prev[7] or lasting),
+            )
+        else:
+            dedup[key] = (
+                source,
+                title,
+                venue,
+                start_dt,
+                end_dt,
+                stops_list,
+                float(crowd),
+                bool(lasting),
+            )
+    rows = list(dedup.values())
+    titles = [r[1] for r in rows]
+    venues = [r[2] for r in rows]
+    starts = [r[3] for r in rows]
+    async with pool.acquire() as conn, conn.transaction():
+        if rows:
+            await conn.executemany(
+                """
+                INSERT INTO events (
+                    source, title, venue, starts_at, ends_at, stops, crowd, lasting
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                ON CONFLICT (source, title, venue, starts_at) DO UPDATE SET
+                    ends_at = EXCLUDED.ends_at,
+                    stops = EXCLUDED.stops,
+                    crowd = EXCLUDED.crowd,
+                    lasting = EXCLUDED.lasting
+                """,
+                rows,
+            )
+        await conn.execute(
+            """
+            DELETE FROM events
+            WHERE source = $1
+              AND starts_at > $2
+              AND (title, venue, starts_at) NOT IN (
+                  SELECT * FROM unnest($3::text[], $4::text[], $5::timestamptz[])
+              )
+            """,
+            source,
+            now_dt,
+            titles,
+            venues,
+            starts,
         )
 
 

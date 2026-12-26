@@ -14,9 +14,12 @@ import pytest
 from google.transit import gtfs_realtime_pb2 as pb
 
 from backend import context as ctx
-from backend import db, events as ev, live, sources
+from backend import db, events as ev, jobs, live, sources
 from backend.collector import (
     NIGHT_PERIOD_S,
+    SHOWS_PERIOD_S,
+    SNCF_DELAYS_PERIOD_S,
+    WEATHER_PERIOD_S,
     Collector,
     Scheduler,
     check_health,
@@ -249,7 +252,7 @@ def test_full_cycle_redis_and_postgres_and_304_reuse(pg_url, tmp_path):
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col.lock)
                 assert await col.wait_for_lock() is True
                 assert await col.bootstrap() is True
@@ -343,7 +346,7 @@ def test_corrupt_feed_forgets_last_modified_and_stale_expires_and_vehicles_witho
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col.lock)
                 await col.wait_for_lock()
                 await col.bootstrap()
@@ -415,7 +418,7 @@ def test_429_pauses_alerts_and_survives_restart(pg_url, tmp_path):
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col1 = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col1 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col1.lock)
                 await col1.wait_for_lock()
                 await col1.bootstrap()
@@ -434,7 +437,7 @@ def test_429_pauses_alerts_and_survives_restart(pg_url, tmp_path):
 
                 # Redémarrage d'un nouveau collecteur : relit tam:pause et n'appelle rien avant la fin.
                 clock.advance(60)
-                col2 = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col2 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col2.lock)
                 await col2.wait_for_lock()
                 await col2.bootstrap()
@@ -501,7 +504,7 @@ def test_restart_skips_gtfs_download_and_deduplicates_passages_and_ignores_bad_s
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col1 = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col1 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col1.lock)
                 await col1.wait_for_lock()
                 await col1.bootstrap()
@@ -513,7 +516,7 @@ def test_restart_skips_gtfs_download_and_deduplicates_passages_and_ignores_bad_s
 
                 # Redémarrage : GTFS frais -> 0 nouveau téléchargement, s1 déjà émis -> pas de doublon.
                 clock.advance(40)
-                col2 = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col2 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col2.lock)
                 await col2.wait_for_lock()
                 await col2.bootstrap()
@@ -530,7 +533,7 @@ def test_restart_skips_gtfs_download_and_deduplicates_passages_and_ignores_bad_s
 
                 # État corrompu dans Redis : le redémarrage l'ignore sans planter.
                 await r.set("state:crowding", "{invalide")
-                col3 = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col3 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col3.lock)
                 await col3.wait_for_lock()
                 assert await col3.bootstrap() is True
@@ -584,7 +587,7 @@ def test_db_outage_queues_passages_and_flushes_on_recovery(pg_url, tmp_path):
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
                 flaky_lock = FlakyLock(pool)
                 locks.append(flaky_lock)
-                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path, lock=flaky_lock)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, lock=flaky_lock)
                 await col.wait_for_lock()
                 await col.bootstrap()
 
@@ -657,7 +660,7 @@ def test_redis_outage_does_not_stop_postgres_history(pg_url, tmp_path):
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col = Collector(pool, BrokenRedis(), client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, BrokenRedis(), client, clock=clock, sleep=instant_sleep)
                 locks.append(col.lock)
                 await col.wait_for_lock()
                 await col.bootstrap()
@@ -703,7 +706,7 @@ def test_lost_lock_and_second_collector_makes_zero_external_calls(pg_url, tmp_pa
                 httpx.AsyncClient(transport=httpx.MockTransport(make_handler(calls_col1))) as c1,
                 httpx.AsyncClient(transport=httpx.MockTransport(make_handler(calls_col2))) as c2,
             ):
-                col1 = Collector(pool1, r, c1, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col1 = Collector(pool1, r, c1, clock=clock, sleep=instant_sleep)
                 locks.append(col1.lock)
                 await col1.wait_for_lock()
                 await col1.bootstrap()
@@ -720,7 +723,7 @@ def test_lost_lock_and_second_collector_makes_zero_external_calls(pg_url, tmp_pa
                         col2.request_shutdown()
                     await asyncio.sleep(0)
 
-                col2 = Collector(pool2, r, c2, clock=clock, sleep=bounded_sleep, data_dir=tmp_path)
+                col2 = Collector(pool2, r, c2, clock=clock, sleep=bounded_sleep)
                 locks.append(col2.lock)
                 await col2.run()
                 assert calls_col2 == []
@@ -787,7 +790,7 @@ def test_graceful_shutdown_saves_state_releases_lock_and_closes_pool(pg_url, tmp
                 async def slow_sleep(sec):
                     await asyncio.sleep(60)
 
-                col = Collector(pool, r, client, clock=clock, sleep=slow_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, client, clock=clock, sleep=slow_sleep)
                 task = asyncio.create_task(col.run())
                 while await live.get(r, "live:vehicles") is None:
                     await asyncio.sleep(0.02)
@@ -834,7 +837,7 @@ def test_night_mode_long_delay_and_ttl(pg_url, tmp_path):
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col.lock)
                 await col.wait_for_lock()
                 await col.bootstrap()
@@ -868,7 +871,7 @@ def test_unknown_line_in_trips_batch_is_discarded_without_losing_valid_trips(pg_
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col.lock)
                 await col.wait_for_lock()
                 await col.bootstrap()
@@ -942,13 +945,16 @@ def test_context_jobs_respect_stored_cache_and_daily_record_run(pg_url, tmp_path
         hits = []
         locks = []
 
-        # Prépare un cache local lieux.json récent (doit éviter Wikidata/IGN).
-        lieux_path = tmp_path / "lieux.json"
-        lieux_path.write_text(
-            json.dumps([{"name": "Zénith", "lat": 43.61, "lon": 3.92, "capacity": 5000, "aliases": ["zenith"]}]),
-            encoding="utf-8",
+        # Prépare un document `lieux` récent en base (doit éviter Wikidata/IGN).
+        await db.save_document(
+            pool,
+            "lieux",
+            json.dumps(
+                [{"name": "Zénith", "lat": 43.61, "lon": 3.92, "capacity": 5000, "aliases": ["zenith"]}]
+            ).encode("utf-8"),
+            None,
+            datetime.fromtimestamp(clock.now, UTC),
         )
-        os.utime(lieux_path, (clock.now, clock.now))
 
         weather_json = json.dumps(
             {
@@ -976,7 +982,7 @@ def test_context_jobs_respect_stored_cache_and_daily_record_run(pg_url, tmp_path
 
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col.lock)
                 await col.wait_for_lock()
                 await col.bootstrap()
@@ -1040,7 +1046,7 @@ def test_the_heart_keeps_beating_during_a_long_pause_at_startup(tmp_path):
             return httpx.Response(200, content=make_empty_tracks())
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            col = Collector(None, r, client, clock=clock, sleep=sleep, data_dir=tmp_path)
+            col = Collector(None, r, client, clock=clock, sleep=sleep)
             running = asyncio.create_task(col.run())
             await beats.wait()
             assert col.network is None
@@ -1069,8 +1075,606 @@ def test_a_late_publication_never_brings_the_next_call_closer(tmp_path):
             return httpx.Response(200, content=make_empty_tracks())
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            col = Collector(None, None, client, clock=clock, sleep=instant_sleep, data_dir=tmp_path)
+            col = Collector(None, None, client, clock=clock, sleep=instant_sleep)
             assert await col.bootstrap()
             assert await col.tick_live() == 30
+
+    run_async(scenario())
+
+
+# ---------- Helpers contexte ----------
+
+
+def make_sncf_gtfs() -> bytes:
+    """GTFS SNCF minimal avec trains sur les 10 et 11 juin 2026 à Saint-Roch."""
+    files = {
+        "stop_times": (
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type\n"
+            "TR_PAST,10:00:00,10:05:00,StopPoint:OCETGV INOUI-87773002,1,0,0\n"
+            "TR_CANCEL,14:00:00,14:05:00,StopPoint:OCETGV INOUI-87773002,1,0,0\n"
+            "TR_LATE,15:00:00,15:05:00,StopPoint:OCETGV INOUI-87773002,1,0,0\n"
+            "TR_DAY2,09:00:00,09:05:00,StopPoint:OCETGV INOUI-87773002,1,0,0\n"
+        ),
+        "trips": (
+            "route_id,service_id,trip_id\n"
+            "R1,S10,TR_PAST\n"
+            "R1,S10,TR_CANCEL\n"
+            "R1,S10,TR_LATE\n"
+            "R1,S11,TR_DAY2\n"
+        ),
+        "calendar_dates": (
+            "service_id,date,exception_type\n"
+            "S10,20260610,1\n"
+            "S11,20260611,1\n"
+        ),
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(f"{name}.txt", content)
+    return buf.getvalue()
+
+
+def make_sncf_delays_pb(
+    *, canceled_ids: tuple[str, ...] = (), delayed: dict[str, int] | None = None, day_str: str = "20260610"
+) -> bytes:
+    feed = pb.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    feed.header.timestamp = int(BASE)
+    for trip_id in canceled_ids:
+        tu = feed.entity.add(id=trip_id).trip_update
+        tu.trip.trip_id = trip_id
+        tu.trip.start_date = day_str
+        tu.trip.schedule_relationship = pb.TripDescriptor.CANCELED
+    for trip_id, delay_s in (delayed or {}).items():
+        tu = feed.entity.add(id=trip_id).trip_update
+        tu.trip.trip_id = trip_id
+        tu.trip.start_date = day_str
+        stop = tu.stop_time_update.add(stop_id="StopPoint:OCETGV INOUI-87773002")
+        stop.arrival.delay = delay_s
+        stop.departure.delay = delay_s
+    return feed.SerializeToString()
+
+
+def make_weather_json(base_ts: int, *, temp: float = 22.0, rain: float = 5.0, gusts: float = 15.0) -> bytes:
+    h0 = base_ts // 3600 * 3600
+    return json.dumps(
+        {
+            "hourly": {
+                "time": [h0, h0 + 3600],
+                "temperature_2m": [temp, temp + 1.0],
+                "precipitation": [rain, 0.0],
+                "wind_gusts_10m": [gusts, gusts],
+            }
+        }
+    ).encode("utf-8")
+
+
+def make_wikidata_json() -> bytes:
+    return json.dumps(
+        {
+            "results": {
+                "bindings": [
+                    {
+                        "name": {"value": "Opéra Comédie"},
+                        "at": {"value": "Point(3.8795 43.6085)"},
+                        "capacity": {"value": "2000"},
+                        "aliases": {"value": "Grand Théâtre"},
+                    },
+                    {
+                        "name": {"value": "Stade Odysseum"},
+                        "at": {"value": "Point(3.9190 43.6035)"},
+                        "capacity": {"value": "8000"},
+                        "aliases": {"value": "Arène Odysseum"},
+                    },
+                ]
+            }
+        }
+    ).encode("utf-8")
+
+
+def make_ign_footprint_json() -> bytes:
+    side = 50 / 111_200
+    ring = [
+        [3.8795, 43.6085],
+        [3.8795, 43.6085 + side],
+        [3.8795 + side / 0.7242, 43.6085 + side],
+        [3.8795 + side / 0.7242, 43.6085],
+    ]
+    return json.dumps(
+        {"features": [{"geometry": {"type": "Polygon", "coordinates": [[*ring, ring[0]]]}}]}
+    ).encode("utf-8")
+
+
+def make_agenda_json(shows: list[tuple[str, str, str, str]]) -> bytes:
+    results = []
+    for title, place, begin_iso, end_iso in shows:
+        results.append(
+            {
+                "title_fr": title,
+                "location_name": place,
+                "timings": json.dumps([{"begin": begin_iso, "end": end_iso}]),
+            }
+        )
+    return json.dumps({"results": results}).encode("utf-8")
+
+
+def make_tourism_csv(rows: list[tuple[str, str, str, str]]) -> bytes:
+    cols = (
+        "Nom_du_POI",
+        "Categories_de_POI",
+        "Latitude",
+        "Longitude",
+        "Adresse_postale",
+        "Code_postal_et_commune",
+        "Periodes_regroupees",
+        "Description",
+    )
+    quote = lambda v: '"' + v.replace('"', '""') + '"'  # noqa: E731
+    lines = [",".join(cols)]
+    for title, place, periods, desc in rows:
+        lines.append(
+            ",".join(
+                map(
+                    quote,
+                    (title, "schema.org/Event", "43.6085", "3.8795", place, "34000#Montpellier", periods, desc),
+                )
+            )
+        )
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def test_restart_reuses_all_fresh_context_without_calls_and_matches_before(pg_url):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        hits: list[str] = []
+        sleeps: list[float] = []
+        locks = []
+
+        async def track_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            await asyncio.sleep(0)
+
+        sncf_zip = make_sncf_gtfs()
+        sncf_rt = make_sncf_delays_pb(delayed={"TR_LATE": 600})
+        weather = make_weather_json(BASE, temp=23.0, rain=5.0)
+        wikidata = make_wikidata_json()
+        ign = make_ign_footprint_json()
+        agenda = make_agenda_json(
+            [("Concert d'été", "Opéra Comédie", "2026-06-10T20:00:00+02:00", "2026-06-10T22:00:00+02:00")]
+        )
+        tourism = make_tourism_csv(
+            [
+                (
+                    "MARCHÉ COMÉDIE",
+                    "Place de la Comédie",
+                    "2026-06-10<->2026-06-10",
+                    "Venez voir les 80 exposants, de 10h à 19h.",
+                )
+            ]
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            hits.append(url)
+            if url == sources.GTFS_URL:
+                return httpx.Response(200, content=make_gtfs())
+            if url in (sources.TRAM_TRACKS_URL, sources.BUS_TRACKS_URL, sources.BUSTRAM_TRACKS_URL):
+                return httpx.Response(200, content=make_empty_tracks())
+            if url == ctx.SNCF_GTFS_URL:
+                return httpx.Response(200, content=sncf_zip)
+            if url == ctx.SNCF_UPDATES_URL:
+                return httpx.Response(200, content=sncf_rt)
+            if url.startswith(ctx.WEATHER_URL):
+                return httpx.Response(200, content=weather)
+            if url.startswith(ev.WIKIDATA_URL):
+                return httpx.Response(200, content=wikidata)
+            if url.startswith(ev.BUILDINGS_URL):
+                return httpx.Response(200, content=ign)
+            if url.startswith(ev.AGENDA_URL):
+                return httpx.Response(200, content=agenda)
+            if url == ev.TOURISM_URL:
+                return httpx.Response(200, content=tourism)
+            if url.startswith(ev.SPORT_URL + "searchteams.php"):
+                if request.url.params.get("t") == "Montpellier":
+                    return httpx.Response(200, content=json.dumps({"teams": [{"idTeam": "10"}]}).encode())
+                return httpx.Response(200, content=json.dumps({"teams": []}).encode())
+            if url.startswith(ev.SPORT_URL + "eventsnext.php"):
+                return httpx.Response(
+                    200,
+                    content=json.dumps(
+                        {
+                            "events": [
+                                {
+                                    "idEvent": "M1",
+                                    "idVenue": "V1",
+                                    "idHomeTeam": "10",
+                                    "strTimestamp": "2026-06-10T19:00:00",
+                                    "strHomeTeam": "MHSC",
+                                    "strAwayTeam": "Nice",
+                                    "strSport": "Soccer",
+                                }
+                            ]
+                        }
+                    ).encode(),
+                )
+            if url.startswith(ev.SPORT_URL + "lookupvenue.php"):
+                return httpx.Response(
+                    200,
+                    content=json.dumps(
+                        {
+                            "venues": [
+                                {
+                                    "strVenue": "Stade Odysseum",
+                                    "strVenueAlternate": "",
+                                    "intCapacity": "8000",
+                                    "strMap": "43.6035, 3.9190",
+                                }
+                            ]
+                        }
+                    ).encode(),
+                )
+            return httpx.Response(404)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col1 = Collector(pool, r, client, clock=clock, sleep=track_sleep)
+                locks.append(col1.lock)
+                await col1.wait_for_lock()
+                await col1.bootstrap()
+
+                assert await col1.tick_weather() == pytest.approx(WEATHER_PERIOD_S)
+                assert await col1.run_venues(force=False) is None
+                assert await col1.tick_shows() == pytest.approx(SHOWS_PERIOD_S)
+                assert await col1.run_sncf_gtfs(force=False) is None
+                assert await col1.tick_sncf_delays() == pytest.approx(SNCF_DELAYS_PERIOD_S)
+                assert await col1.run_matches(force=False) is None
+                assert await col1.run_fairs(force=False) is None
+
+                # Pauses TheSportsDB conservées (2.5 s).
+                assert jobs.SPORT_PAUSE_S in sleeps
+
+                # Tous les documents de contexte et toutes les nouvelles tables sont remplis.
+                for doc in ("sncf.zip", "lieux", "matchs", "marches", "spectacles", "meteo"):
+                    assert await db.load_document(pool, doc) is not None
+                assert await pool.fetchval("SELECT count(*) FROM weather") == 2
+                assert await pool.fetchval("SELECT count(*) FROM trains") == 3
+                assert await pool.fetchval("SELECT count(*) FROM venues") == 2
+                event_sources = {
+                    row["source"] for row in await pool.fetch("SELECT DISTINCT source FROM events")
+                }
+                assert event_sources == {"spectacles", "matchs", "marches"}
+
+                before_weather = dict(col1.context.weather)
+                before_events = list(col1.context.events)
+                before_trains = list(col1.trains[date(2026, 6, 10)])
+                before_rail = {k: list(v) for k, v in col1.context.rail.items()}
+                before_midnight = col1.context.midnight
+                await col1.lock.release()
+
+                # Redémarrage 10 minutes plus tard : aucun appel de contexte.
+                clock.advance(600)
+                hits.clear()
+                col2 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
+                locks.append(col2.lock)
+                await col2.wait_for_lock()
+                await col2.bootstrap()
+                await col2._startup_context()
+                next_weather_s = await col2.tick_weather()
+                next_shows_s = await col2.tick_shows()
+
+                assert hits == []  # ZÉRO appel externe !
+                # Reprise du rythme selon l'âge réel : 50 min pour la météo, 5 h 50 pour les spectacles.
+                assert next_weather_s == pytest.approx(WEATHER_PERIOD_S - 600)
+                assert next_shows_s == pytest.approx(SHOWS_PERIOD_S - 600)
+
+                # Contexte identique avant et après redémarrage (météo, événements, horaires SNCF).
+                assert col2.context.weather == before_weather
+                assert col2.context.events == before_events
+                assert col2.trains[date(2026, 6, 10)] == before_trains
+
+                # Les retards SNCF (5 min) peuvent être relus aussitôt, sans retélécharger sncf.zip.
+                assert await col2.tick_sncf_delays() == pytest.approx(SNCF_DELAYS_PERIOD_S)
+                assert hits == [ctx.SNCF_UPDATES_URL]
+                assert col2.context.rail == before_rail
+                assert col2.context.midnight == before_midnight
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())
+
+
+def test_failing_source_keeps_old_copy_marks_failure_and_backs_off(pg_url):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        fail = {"weather": False, "agenda": False, "tourism": False, "sncf_rt": False}
+        locks = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url == sources.GTFS_URL:
+                return httpx.Response(200, content=make_gtfs())
+            if url in (sources.TRAM_TRACKS_URL, sources.BUS_TRACKS_URL, sources.BUSTRAM_TRACKS_URL):
+                return httpx.Response(200, content=make_empty_tracks())
+            if url == ctx.SNCF_GTFS_URL:
+                return httpx.Response(200, content=make_sncf_gtfs())
+            if url == ctx.SNCF_UPDATES_URL:
+                return httpx.Response(503) if fail["sncf_rt"] else httpx.Response(200, content=make_sncf_delays_pb())
+            if url.startswith(ctx.WEATHER_URL):
+                return httpx.Response(503) if fail["weather"] else httpx.Response(200, content=make_weather_json(int(clock.now)))
+            if url.startswith(ev.WIKIDATA_URL):
+                return httpx.Response(200, content=make_wikidata_json())
+            if url.startswith(ev.BUILDINGS_URL):
+                return httpx.Response(200, content=make_ign_footprint_json())
+            if url.startswith(ev.AGENDA_URL):
+                if fail["agenda"]:
+                    return httpx.Response(503)
+                return httpx.Response(
+                    200,
+                    content=make_agenda_json(
+                        [("Pièce de théâtre", "Opéra Comédie", "2026-06-10T20:00:00+02:00", "2026-06-10T22:00:00+02:00")]
+                    ),
+                )
+            if url == ev.TOURISM_URL:
+                if fail["tourism"]:
+                    return httpx.Response(503)
+                return httpx.Response(
+                    200,
+                    content=make_tourism_csv(
+                        [("MARCHÉ TEST", "Comédie", "2026-06-10<->2026-06-12", "70 chalets, de 10h à 19h.")]
+                    ),
+                )
+            return httpx.Response(404)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
+                locks.append(col.lock)
+                await col.wait_for_lock()
+                await col.bootstrap()
+
+                # Chargement initial sain.
+                await col.tick_weather()
+                await col.tick_shows()
+                await col.run_fairs(force=False)
+                await col.tick_sncf_delays()
+                assert col.context.weather_reason(clock.now) == "Forte pluie"
+                assert len(col.context.events) == 4  # 1 spectacle + 3 jours de marché
+
+                # Toutes les sources testées expirent et tombent en panne.
+                clock.advance(25 * 3600)
+                fail["weather"] = True
+                fail["agenda"] = True
+                fail["tourism"] = True
+                fail["sncf_rt"] = True
+
+                # Météo en panne : ancienne copie conservée, statut ÉCHEC + attente 5, 15, 60 min.
+                assert await col.tick_weather() == pytest.approx(5 * 60)
+                assert col.context.weather != {}  # l'ancienne copie sert encore
+                st = await live.statuses(r)
+                assert st["meteo"]["error"] == "HTTP 503"
+                assert st["meteo"]["last_error"] == clock.now
+                assert await pool.fetchval("SELECT count(*) FROM job_runs WHERE job = 'meteo' AND ok = false") == 1
+
+                assert await col.tick_weather() == pytest.approx(15 * 60)
+                assert await col.tick_weather() == pytest.approx(60 * 60)
+                assert await col.tick_weather() == pytest.approx(60 * 60)  # plafonné à 60 min (période normale)
+
+                # Retards SNCF : jamais au-delà de la période normale (5 min).
+                assert await col.tick_sncf_delays() == pytest.approx(5 * 60)
+                assert await col.tick_sncf_delays() == pytest.approx(5 * 60)
+
+                # Spectacles en panne : ancienne copie conservée, statut ÉCHEC, attente croissante.
+                assert await col.tick_shows() == pytest.approx(5 * 60)
+                assert any(e.title == "Pièce de théâtre" for e in col.context.events)
+                assert (await live.statuses(r))["spectacles"]["error"] == "HTTP 503"
+
+                # Marchés en panne : ancienne copie conservée, statut ÉCHEC, et fichier temp nettoyé.
+                before_tmp = set(os.listdir(tempfile.gettempdir()))
+                assert await col.run_fairs(force=True) == pytest.approx(5 * 60)
+                after_tmp = set(os.listdir(tempfile.gettempdir()))
+                assert not {f for f in (after_tmp - before_tmp) if f.startswith("tourisme_")}
+                assert (await live.statuses(r))["marches"]["error"] == "HTTP 503"
+                assert await col.run_fairs(force=True) == pytest.approx(15 * 60)
+
+                # Le planificateur respecte l'attente croissante d'une tâche quotidienne en échec.
+                sched = col.build_scheduler()
+                marches_task = next(t for t in sched.tasks if t.name == "marches")
+                marches_task.next_run = clock.now
+                await sched.run_due()
+                assert marches_task.next_run == pytest.approx(clock.now + 60 * 60)
+
+                # Une source qui revient réussit même si les autres sont toujours en panne.
+                fail["agenda"] = False
+                delay = await col.tick_shows()
+                assert delay == pytest.approx(SHOWS_PERIOD_S)
+                assert (await live.statuses(r))["spectacles"]["error"] is None
+                assert (await live.statuses(r))["meteo"]["error"] == "HTTP 503"
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())
+
+
+def test_train_cancellation_and_day_rollover_at_5am_without_download(pg_url):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))  # 10 juin 2026 à 12:00 Paris
+        hits: list[str] = []
+        locks = []
+
+        sncf_zip = make_sncf_gtfs()
+        # À 12:00 : TR_PAST (10h) déjà passé, TR_CANCEL (14h) annulé, TR_LATE (15h) +15 min.
+        sncf_rt = make_sncf_delays_pb(canceled_ids=("TR_CANCEL",), delayed={"TR_LATE": 900})
+        tourism = make_tourism_csv(
+            [
+                ("MARCHÉ JOUR 1", "Comédie", "2026-06-10<->2026-06-10", "80 stands, de 10h à 18h."),
+                ("MARCHÉ JOUR 2", "Comédie", "2026-06-11<->2026-06-11", "90 stands, de 10h à 18h."),
+            ]
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            hits.append(url)
+            if url == sources.GTFS_URL:
+                return httpx.Response(200, content=make_gtfs())
+            if url in (sources.TRAM_TRACKS_URL, sources.BUS_TRACKS_URL, sources.BUSTRAM_TRACKS_URL):
+                return httpx.Response(200, content=make_empty_tracks())
+            if url == ctx.SNCF_GTFS_URL:
+                return httpx.Response(200, content=sncf_zip)
+            if url == ctx.SNCF_UPDATES_URL:
+                return httpx.Response(200, content=sncf_rt)
+            if url == ev.TOURISM_URL:
+                return httpx.Response(200, content=tourism)
+            return httpx.Response(404)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
+                locks.append(col.lock)
+                await col.wait_for_lock()
+                await col.bootstrap()
+
+                # 1. Charge l'horaire complet du 10 juin puis applique les retards/annulations.
+                await col.run_sncf_gtfs(force=False)
+                await col.tick_sncf_delays()
+                await col.run_fairs(force=False)
+
+                day1 = date(2026, 6, 10)
+                rows_day1 = {
+                    row["trip_id"]: (row["canceled"], row["arrival"])
+                    for row in await pool.fetch(
+                        "SELECT trip_id, canceled, arrival FROM trains WHERE service_day = $1", day1
+                    )
+                }
+                assert rows_day1["TR_PAST"][0] is False
+                assert rows_day1["TR_CANCEL"][0] is True  # à venir et annulé -> canceled=true
+                assert rows_day1["TR_LATE"][0] is False
+                assert rows_day1["TR_LATE"][1] == datetime(2026, 6, 10, 15, 15, tzinfo=PARIS).astimezone(UTC)
+
+                # 2. Avance jusqu'au changement de jour de service (11 juin 05:00 Paris).
+                sched = col.build_scheduler()
+                clock.now = datetime(2026, 6, 11, 5, 0, tzinfo=PARIS).timestamp()
+                hits.clear()
+
+                # Exécute la bascule de jour à 5 h (sans lancer matchs/sncf-gtfs).
+                day_task = next(t for t in sched.tasks if t.name == "jour-service")
+                assert day_task.next_run == clock.now
+                await day_task.run()
+
+                # Zéro téléchargement SNCF ou DATAtourisme !
+                assert hits == []
+                day2 = date(2026, 6, 11)
+                assert [t.trip_id for t in col.trains[day2]] == ["TR_DAY2"]
+                assert col.context.midnight == datetime(2026, 6, 11, 0, 0, tzinfo=PARIS).timestamp()
+                assert await pool.fetchval("SELECT count(*) FROM trains WHERE service_day = $1", day2) == 1
+                fair_titles = [e.title for e in col.known_events["marches"]]
+                assert fair_titles == ["Marché jour 2"]
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())
+
+
+def test_db_outage_preserves_memory_context_avoids_refetch_and_flushes_later(pg_url):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        weather_calls = 0
+        temp = {"value": 22.0, "rain": 5.0}
+        locks = []
+
+        class FlakyLock(db.CollectorLock):
+            def __init__(self, p):
+                super().__init__(p)
+                self.db_down = False
+
+            async def verify(self, timeout: float = 3.0) -> str:
+                if self.db_down:
+                    return "db_down"
+                return await super().verify(timeout=timeout)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal weather_calls
+            url = str(request.url)
+            if url == sources.GTFS_URL:
+                return httpx.Response(200, content=make_gtfs())
+            if url in (sources.TRAM_TRACKS_URL, sources.BUS_TRACKS_URL, sources.BUSTRAM_TRACKS_URL):
+                return httpx.Response(200, content=make_empty_tracks())
+            if url.startswith(ctx.WEATHER_URL):
+                weather_calls += 1
+                return httpx.Response(
+                    200, content=make_weather_json(int(clock.now), temp=temp["value"], rain=temp["rain"])
+                )
+            return httpx.Response(404)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                flaky = FlakyLock(pool)
+                locks.append(flaky)
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep, lock=flaky)
+                await col.wait_for_lock()
+                await col.bootstrap()
+
+                # Relevé initial avec PostgreSQL sain.
+                await col.tick_weather()
+                assert weather_calls == 1
+                assert col.context.weather_reason(clock.now) == "Forte pluie"
+
+                # Panne PostgreSQL : la météo encore fraîche (10 min) n'est PAS rappelée.
+                flaky.db_down = True
+                clock.advance(600)
+                delay = await col.tick_weather()
+                assert weather_calls == 1
+                assert delay == pytest.approx(WEATHER_PERIOD_S - 600)
+                assert col.context.weather_reason(clock.now) == "Forte pluie"
+
+                # Panne toujours en cours au bout d'1 h : nouvel appel, mémoire à jour, écriture en file.
+                clock.advance(3100)
+                temp["value"], temp["rain"] = 36.0, 0.0
+                await col.tick_weather()
+                assert weather_calls == 2
+                assert col.context.weather_reason(clock.now) == "Forte chaleur"
+                assert "meteo" in col._pending_docs
+                assert col._pending_weather is not None
+                # Pas encore écrit en base pendant la panne.
+                max_temp = await pool.fetchval("SELECT max(temperature) FROM weather")
+                assert max_temp == pytest.approx(23.0)
+
+                # Toujours en panne 5 min plus tard : âge gardé en mémoire -> aucun nouvel appel.
+                clock.advance(300)
+                await col.tick_weather()
+                assert weather_calls == 2
+
+                # Retour de PostgreSQL : les écritures en attente sont vidées sans rappeler Open-Meteo.
+                flaky.db_down = False
+                await col.tick_weather()
+                assert weather_calls == 2
+                assert col._pending_docs == {}
+                assert col._pending_weather is None
+                max_temp = await pool.fetchval("SELECT max(temperature) FROM weather")
+                assert max_temp == pytest.approx(37.0)
+                doc = await db.load_document_info(pool, "meteo")
+                assert doc is not None and doc[2].timestamp() == pytest.approx(clock.now - 300)
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
 
     run_async(scenario())

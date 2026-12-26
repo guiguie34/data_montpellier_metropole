@@ -51,27 +51,49 @@ visible sur `/api/status` et la santé du processus sur `/api/health`.
 
 ### Fréquences du collecteur
 
+Au démarrage, toute source encore fraîche dans `documents` est rechargée sans appel externe
+(météo 1 h, spectacles 6 h, horaires SNCF / matchs / marchés 24 h, lieux 30 jours) et les boucles
+reprennent selon l'âge réel. En cas d'échec, l'ancienne copie continue de servir, la tâche passe
+en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période normale).
+
 | Tâche | Source | Fréquence |
 | --- | --- | --- |
 | `tam-live` | `VehiclePosition.pb` et `TripUpdate.pb` (TaM) | ~35 s (`next_delay`), 300 s la nuit (0 véhicule) |
 | `tam-alertes` | `Alert.pb` (TaM) | 300 s (5 min) |
-| `sncf-retards` | GTFS-RT SNCF | 300 s (5 min) |
+| `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
 | `meteo` | Open-Meteo | 3600 s (1 h) |
 | `spectacles` | OpenAgenda | 6 h |
-| `purge` | Partitions `positions` (> 14 j) et `job_runs` (> 30 j) | Quotidienne, 03 h 30 (Paris) |
+| `purge` | Partitions `positions` (> 14 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
 | `tam-gtfs` | `GTFS.zip` (TaM, avec `If-Modified-Since`) | Quotidienne, 04 h 00 (Paris) |
 | `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
+| `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
 | `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
 | `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
 | `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
+
+### Où vit chaque donnée
+
+Le collecteur et l'API n'utilisent plus le dossier `data/` (seuls les scripts de `tools/` s'en
+servent encore).
+
+| Donnée | Stockage | Rétention |
+| --- | --- | --- |
+| Direct (`live:vehicles`, `live:departures`, `live:trips`, `live:alerts`) | Redis | 5 min (11 min la nuit, 1 h alertes) |
+| État simulation (`state:crowding`), `tam:pause`, `status:jobs`, `collector:heartbeat` | Redis | 2 h / durée pause / persistant en RAM / 2 min |
+| Sources brutes/filtrées (`gtfs.zip`, `tram.json`, `bus.json`, `bustram.json`, `network`, `relief`, `timetable`, `sncf.zip`, `lieux`, `matchs`, `marches`, `spectacles`, `meteo`) | PostgreSQL (`documents`) | Dernière version (`fetched_at`) |
+| Réseau (`lines`, `stops`) et lieux (`venues`) | PostgreSQL | Sans suppression (upsert) |
+| Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
+| Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
+| Positions (`positions`, partitionnée par jour) | PostgreSQL | 14 jours |
+| Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
 
 ### Fichiers
 
 | Fichier ou dossier | Rôle |
 | --- | --- |
 | `backend/collector.py` | Collecteur unique, planificateur, files de reprise et healthcheck (`check`) |
-| `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) et cache local `data/` |
+| `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) stockées dans `documents` |
 | `backend/tam.py` | Client HTTP unique vers la TaM (304 conditionnel, pause partagée sur 429) |
 | `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |
 | `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, verrou) |
