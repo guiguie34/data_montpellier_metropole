@@ -1,36 +1,5 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-// Tant que le lot D (web/bus.js) n'est pas fusionné, un remplaçant minimal fournit les cotes du contrat.
-const busModulePath = fileURLToPath(new URL('../web/bus.js', import.meta.url));
-if (!fs.existsSync(busModulePath)) {
-  const stub = `data:text/javascript,${encodeURIComponent(`
-    export const BUS = {
-      name: "Lion's City 12 E", length: 12.2, width: 2.55, height: 3.32, floor: 0.3,
-      axles: [2.775, 8.78], wheel: 0.48,
-      doors: [[0.65, 1.85], [5.15, 6.35], [10.0, 11.2]],
-      windows: [[1.95, 5.05], [6.45, 9.9]], glass: [0.95, 2.68], roof: 3.05,
-    };
-    export const knowsBus = (name) => name === BUS.name;
-    export function paintSide() {}
-    export function paintNose() {}
-    export function paintTail() {}
-    export function paintTop() {}
-    export function busDrawing() { return null; }
-  `)}`;
-  const targetUrl = pathToFileURL(busModulePath).href;
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      const resolved = specifier === '../bus.js' && context.parentURL?.endsWith('/web/maquette/bus.js')
-        ? { url: stub, shortCircuit: true }
-        : nextResolve(specifier, context);
-      return resolved.url === targetUrl ? { url: stub, shortCircuit: true } : resolved;
-    },
-  });
-}
 
 const { BUS, buildBusGeometry, busGeometry, knowsBus } = await import('../web/maquette/bus.js');
 
@@ -103,4 +72,14 @@ test('flanc droit et flanc gauche distincts, sans miroir, et normales tournées 
   assert.ok(rearOutward > 0 && rearOutward === rearU.length, 'normales de la face arrière vers +x');
   // Les deux flancs occupent deux bandes verticales distinctes de l'atlas (portes à droite seulement).
   assert.ok(Math.min(...rightV) > Math.max(...leftV) + 0.05, 'les deux flancs doivent avoir des zones UV séparées');
+});
+
+test('arbres sur la chaussée du bus : seuls ceux du passage sont repérés', async () => {
+  const { onRoad } = await import('../web/maquette/trees.js');
+  const roads = [[[0, 0], [100, 0]], [[0, 50], [0, 80]]];
+  assert.equal(onRoad(roads, 50, 1.2), true);
+  assert.equal(onRoad(roads, 50, 3), false);
+  assert.equal(onRoad(roads, 104, 0), false);
+  assert.equal(onRoad(roads, 1, 60), true);
+  assert.equal(onRoad([], 50, 0), false);
 });

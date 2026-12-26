@@ -704,6 +704,8 @@ async function loadNetwork() {
   const { lines, stops } = await api('network');
   for (const line of lines) state.lines.set(line.id, line);
   city.paint(new Map(lines.map((line) => [line.id, line.color])));
+  city.clearRoads(lines.filter((line) => line.vehicle === 'bustram')
+    .flatMap((line) => line.paths.map((path) => path.map(([lon, lat]) => city.place(lon, lat)))));
   const isTram = (id) => state.lines.get(id)?.mode === 'tram';
   for (const stop of stops.filter((s) => s.lines.some(isTram))) {
     const [x, z] = city.place(stop.lon, stop.lat);
@@ -767,6 +769,7 @@ async function start() {
     loadNetwork().then(() => every(REFRESH_MS, refreshTrams)).catch((error) => {
       console.warn(error);
       city.paint(new Map()); // stations sans couleur de ligne plutôt que pas de stations
+      city.clearRoads([]);
       $('day').textContent = 'Trams et Bustram en direct indisponibles.';
     });
     setInterval(() => { if (state.hour === null) renderTime(); }, 20_000);

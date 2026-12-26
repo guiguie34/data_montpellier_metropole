@@ -245,6 +245,19 @@ function habit(kind, height, radius) {
   return [wide, Math.min(height * 0.42, wide * 1.45), 0.08 + height * 0.02];
 }
 
+const ROAD = 1.8; // m ; demi-largeur d'un bus, rétroviseurs et tronc compris
+
+/** Ce point est-il sur le passage d'un bus ? `roads` : tracés en [x, z]. */
+export function onRoad(roads, x, z) {
+  return roads.some((road) => road.some(([bx, bz], i) => {
+    if (!i) return false;
+    const [ax, az] = road[i - 1];
+    const [dx, dz] = [bx - ax, bz - az];
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    return Math.hypot(x - ax - t * dx, z - az - t * dz) < ROAD;
+  }));
+}
+
 export class Forest {
   constructor(small, shared) {
     this.kinds = [0, 1, 2, 3, 4].map((kind) => {
@@ -257,6 +270,7 @@ export class Forest {
 
   /** Plante les arbres d'une tuile. Renvoie les couronnes, groupées par port, et les troncs. */
   plant(data, count, west, south) {
+    const spots = [];
     const groups = new Map();
     const trunks = new THREE.InstancedMesh(this.trunk, this.bark, count);
     const matrix = new THREE.Matrix4();
@@ -285,8 +299,25 @@ export class Forest {
       mesh.setMatrixAt(next, matrix.compose(place, turn, new THREE.Vector3(wide, thick, wide)));
       mesh.setColorAt(next, this.tint(color, paint, kind));
       crowns.get(kind).next = next + 1;
+      spots.push({ x: place.x, z: place.z, crown: mesh, index: next });
     }
+    trunks.userData.spots = spots;
     return { crowns: [...crowns.values()].map((c) => c.mesh), trunks };
+  }
+
+  /** Retire les arbres plantés sur la chaussée d'un bus ; rend leur nombre. */
+  clear(trunks, roads) {
+    let cleared = 0;
+    trunks.userData.spots.forEach(({ x, z, crown, index }, i) => {
+      if (!onRoad(roads, x, z)) return;
+      const gone = new THREE.Matrix4().makeScale(0, 0, 0).setPosition(x, 0, z);
+      trunks.setMatrixAt(i, gone);
+      crown.setMatrixAt(index, gone);
+      trunks.instanceMatrix.needsUpdate = true;
+      crown.instanceMatrix.needsUpdate = true;
+      cleared += 1;
+    });
+    return cleared;
   }
 
   /** Couleur prise sur la photo, ramenée à la clarté d'un feuillage au soleil. */

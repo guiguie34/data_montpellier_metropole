@@ -473,7 +473,7 @@ export function busTextures(small) {
   if (cachedTextures) return cachedTextures;
   const scale = small ? 34 : 66;
   const map = makeSheet(scale, '#121519', (pen, inRegion) => {
-    inRegion(REGIONS.right, 0, 0, (day) => paintSide('right', { day }));
+    inRegion(REGIONS.right, 0, 0, (day) => paintSide('right', { mirrored: true, day }));
     inRegion(REGIONS.left, 0, 0, (day) => paintSide('left', { day }));
     inRegion(REGIONS.top, 0, -HALF, (day) => paintTop({ day }));
     inRegion(REGIONS.nose, -HALF, 0, (day) => paintNose({ day }));
@@ -481,7 +481,7 @@ export function busTextures(small) {
     paintSwatches(pen, scale, SWATCHES);
   });
   const emissiveMap = makeSheet(scale / 2, '#000', (_, inRegion) => {
-    inRegion(REGIONS.right, 0, 0, (night) => paintSide('right', { night }));
+    inRegion(REGIONS.right, 0, 0, (night) => paintSide('right', { mirrored: true, night }));
     inRegion(REGIONS.left, 0, 0, (night) => paintSide('left', { night }));
     inRegion(REGIONS.top, 0, -HALF, (night) => paintTop({ night }));
     inRegion(REGIONS.nose, -HALF, 0, (night) => paintNose({ night }));
@@ -489,7 +489,7 @@ export function busTextures(small) {
   });
   const specularMap = makeSheet(scale / 2, '#000', (pen, inRegion) => {
     const base = (shine, x, y, w, h) => { shine.fillStyle = '#2a2a2a'; shine.fillRect(x, y, w, h); };
-    inRegion(REGIONS.right, 0, 0, (shine) => { base(shine, 0, 0, BUS.length, BUS.height); paintSide('right', { shine }); });
+    inRegion(REGIONS.right, 0, 0, (shine) => { base(shine, 0, 0, BUS.length, BUS.height); paintSide('right', { mirrored: true, shine }); });
     inRegion(REGIONS.left, 0, 0, (shine) => { base(shine, 0, 0, BUS.length, BUS.height); paintSide('left', { shine }); });
     inRegion(REGIONS.top, 0, -HALF, (shine) => { base(shine, 0, -HALF, BUS.length, BUS.width); paintTop({ shine }); });
     inRegion(REGIONS.nose, -HALF, 0, (shine) => { base(shine, -HALF, 0, BUS.width, BUS.height); paintNose({ shine }); });

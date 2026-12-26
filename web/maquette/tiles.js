@@ -188,7 +188,14 @@ class District {
     meshes.push(floor);
 
     const { crowns = [], trunks } = trees ? this.forest.plant(take(Uint16Array, trees * 7), trees, west, south) : {};
-    if (trunks) meshes.push(...crowns, trunks);
+    if (trunks) {
+      meshes.push(...crowns, trunks);
+      // Le relevé des arbres est antérieur au Bustram : certains poussent encore sur sa chaussée.
+      this.city.roads.then((roads) => {
+        const near = roads.filter((road) => road.some(([x, z]) => Math.hypot(x - spot.x, z - spot.z) < 2 * tile));
+        if (!this.gone && near.length && this.forest.clear(trunks, near)) this.city.onChange();
+      });
+    }
     for (const mesh of meshes) {
       mesh.castShadow = mesh !== floor;
       mesh.receiveShadow = true;
@@ -362,6 +369,7 @@ export class City {
     this.maxDistricts = small ? 2 : 6;
     this.thrift = small ? 1.4 : 1; // monte quand l'appareil peine : tout se simplifie de plus près
     this.colors = new Promise((resolve) => { this.paint = resolve; }); // couleur de chaque ligne
+    this.roads = new Promise((resolve) => { this.clearRoads = resolve; }); // chaussées des bus, en [x, z]
     this.onChange = () => {};
     this.shared = {
       night: { value: 0 }, awake: { value: 0 }, open: { value: 0 }, time: { value: 0 },
