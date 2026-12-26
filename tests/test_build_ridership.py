@@ -88,7 +88,9 @@ def test_rebalance_restores_stop_totals_and_keeps_empty_trips_empty():
 def test_line_shares_follow_their_population():
     survey = [(line, f"s{line}", "x", 0, 10, "travail", False) for line in "1234"]
     daily = build.daily_totals(survey, {"s2": 1.5})
-    assert sum(daily.values()) == pytest.approx(build.TRAMS_2026)
+    assert sum(daily[line] for line in build.TRAMS) == pytest.approx(build.TRAMS_2026)
+    assert daily["5"] == build.LINE_5 == 60_000
+    assert daily["A"] == build.LINE_A == 5_220
     assert daily["2"] / daily["1"] == pytest.approx(1.5 * 44_700 / 126_800)
 
 

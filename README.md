@@ -318,10 +318,15 @@ Deux modèles statistiques complètent l'enquête :
 
 - **Où** (`tools/build_ridership.py`) : pour chaque motif (travail, études, achats, loisirs), une
   régression relie les trajets de l'enquête aux lieux réels autour des arrêts (commerces, bureaux,
-  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule à
-  la ligne 5 et aux arrêts plus récents que l'enquête. Ailleurs, elle complète l'enquête, qui date :
-  un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a peu de réponses
-  (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
+  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule aux lignes absentes
+  de l'enquête : la ligne 5 (calée à 60 000 voyageurs/jour dans le total tram) et le Bustram A,
+  ouvert en 2025, calé à 5 220 voyageurs/jour en plus (pointe publiée par la Ville de Montpellier,
+  le quartier Eurêka étant en cours de livraison). À total journalier constant, deux hypothèses
+  explicites complètent le modèle : un poids renforcé du motif travail vers les arrêts d'emploi
+  d'Eurêka/Millénaire sur la ligne A (`LINE_A_WORK_WEIGHT`) et du motif université sur les nouveaux
+  arrêts de campus au nord de la ligne 5 (`LINE_5_UNIVERSITY_WEIGHT`). Ailleurs, le modèle complète
+  l'enquête, qui date : un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a
+  peu de réponses (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
   Le total de chaque arrêt, lui, est recalé sur l'enquête quand elle y a assez de réponses
   (`STOP_ANSWERS`), de même que ses horaires (`SCHEDULE_ANSWERS`), et la part de chaque ligne suit la population le long de son tracé depuis 2018.
   Entre arrêts voisins, habitants et commerces se partagent selon la desserte (`COMPETITION`) :
