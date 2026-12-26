@@ -17,6 +17,7 @@ from . import db
 from . import events as ev
 from . import realtime
 from .crowding import CANCELED
+from .parameters import DEFAULTS, Parameters
 from .ridership import PURPOSES, service_time, station_key
 from .tam import retry_after
 
@@ -193,10 +194,10 @@ async def fetch_shows_raw(client: httpx.AsyncClient, now: float) -> dict:
     return {"results": results}
 
 
-async def fetch_weather_raw(client: httpx.AsyncClient) -> dict:
+async def fetch_weather_raw(client: httpx.AsyncClient, params: Parameters | None = None) -> dict:
     """Réponse JSON Open-Meteo validée avant stockage."""
     content = await fetch(client, ctx.WEATHER_URL, params=ctx.WEATHER_PARAMS)
-    ctx.parse_weather(content)
+    ctx.parse_weather(content, params=(DEFAULTS if params is None else params).context)
     data = json.loads(content)
     return {"hourly": data["hourly"]}
 
@@ -205,6 +206,7 @@ async def fetch_matches(
     client: httpx.AsyncClient,
     previous: list = (),
     *,
+    clubs: tuple[str, ...] | None = None,
     sleep=asyncio.sleep,
     clock=time.time,
 ) -> list:
@@ -225,9 +227,10 @@ async def fetch_matches(
                 wait = retry_after(error.response.headers.get("Retry-After"), clock()) or SPORT_WAIT_S
                 await sleep(min(wait, 2 * SPORT_WAIT_S) + 1)
 
+    club_names = DEFAULTS.clubs if clubs is None else clubs
     teams = {
         team
-        for club in ev.CLUBS
+        for club in club_names
         for team in ev.parse_teams(await ask("searchteams", t=club))
     }
     cutoff = clock() - 12 * 3600
@@ -263,15 +266,16 @@ def tram_stations(network, ridership) -> list:
     ]
 
 
-def conditions(ridership, context, now: float) -> dict:
+def conditions(ridership, context, now: float, params: Parameters | None = None) -> dict:
     """Particularités du moment, pour nommer ce qui modifie l'affluence."""
+    r_params = (DEFAULTS if params is None else params).ridership
     day = service_time(now)[0]
     return {
         "day": ridership.day_name(day),
         # Hausse ou baisse de chaque motif propre à cette date, en pourcentage.
         "season": {
             purpose: round(100 * (factor - 1))
-            for purpose, factor in zip(PURPOSES, ridership.season_factors(day))
+            for purpose, factor in zip(PURPOSES, ridership.season_factors(day, params=r_params))
         },
         "weather": context.weather_reason(now),
     }
@@ -285,6 +289,7 @@ async def load_sncf_schedule(
     max_age_s: float = SNCF_MAX_AGE_S,
     clock=time.time,
     cache: dict[str, tuple[bytes, float]] | None = None,
+    params: Parameters | None = None,
 ) -> tuple[list, Stored]:
     """Horaires SNCF du jour, avec copie dans `documents` (`sncf.zip`)."""
     parsed_new: list | None = None
@@ -292,19 +297,24 @@ async def load_sncf_schedule(
     async def build() -> bytes:
         nonlocal parsed_new
         content = await fetch(client, ctx.SNCF_GTFS_URL)
-        parsed_new = (await asyncio.to_thread(ctx.parse_trains, content, [today]))[today]
+        parsed_new = (await asyncio.to_thread(ctx.parse_trains, content, [today], params))[today]
         return content
 
     res = await stored_bytes(pool, "sncf.zip", max_age_s, build, clock=clock, cache=cache)
     if parsed_new is not None and res.downloaded:
         return parsed_new, res
-    parsed = await asyncio.to_thread(ctx.parse_trains, res.value, [today])
+    parsed = await asyncio.to_thread(ctx.parse_trains, res.value, [today], params)
     return parsed[today], res
+
+
+async def fetch_sncf_delays(client: httpx.AsyncClient):
+    """Télécharge et décode le flux GTFS-RT des retards SNCF."""
+    return realtime.parse_feed(await fetch(client, ctx.SNCF_UPDATES_URL))
 
 
 async def apply_sncf_delays(client: httpx.AsyncClient, scheduled: list) -> list:
     """Applique les retards temps réel SNCF aux trains prévus du jour."""
-    feed = realtime.parse_feed(await fetch(client, ctx.SNCF_UPDATES_URL))
+    feed = await fetch_sncf_delays(client)
     return ctx.apply_delays(scheduled, feed, CANCELED)
 
 
@@ -315,18 +325,20 @@ async def load_weather(
     max_age_s: float = WEATHER_MAX_AGE_S,
     clock=time.time,
     cache: dict[str, tuple[bytes, float]] | None = None,
+    params: Parameters | None = None,
 ) -> tuple[dict, list, Stored]:
     """Prévisions météo horaires pour Montpellier, avec copie dans `documents` (`meteo`)."""
+    active = DEFAULTS if params is None else params
     res = await stored(
         pool,
         "meteo",
         max_age_s,
-        lambda: fetch_weather_raw(client),
+        lambda: fetch_weather_raw(client, params=active),
         clock=clock,
         cache=cache,
     )
     raw = _json_bytes(res.value)
-    return ctx.parse_weather(raw), ctx.weather_rows(raw), res
+    return ctx.parse_weather(raw, params=active.context), ctx.weather_rows(raw), res
 
 
 async def load_venues(
@@ -358,8 +370,10 @@ async def load_shows(
     max_age_s: float = SHOWS_MAX_AGE_S,
     clock=time.time,
     cache: dict[str, tuple[bytes, float]] | None = None,
+    params: Parameters | None = None,
 ) -> tuple[list[ev.Event], Stored]:
     """Spectacles OpenAgenda, avec copie dans `documents` (`spectacles`)."""
+    active = DEFAULTS if params is None else params
     res = await stored(
         pool,
         "spectacles",
@@ -369,7 +383,7 @@ async def load_shows(
         cache=cache,
     )
     raw = _json_bytes(res.value)
-    return ev.parse_agenda(raw, venues, stations), res
+    return ev.parse_agenda(raw, venues, stations, params=active.events), res
 
 
 async def load_matches(
@@ -382,16 +396,21 @@ async def load_matches(
     clock=time.time,
     sleep=asyncio.sleep,
     cache: dict[str, tuple[bytes, float]] | None = None,
+    params: Parameters | None = None,
 ) -> tuple[list[ev.Event], Stored]:
     """Matchs à domicile convertis en événements, avec copie dans `documents` (`matchs`)."""
+    active = DEFAULTS if params is None else params
 
     async def build() -> list:
         prev = await _read_stored(pool, "matchs", cache)
         previous = json.loads(prev[0].decode("utf-8")) if prev is not None else []
-        return await fetch_matches(client, previous, sleep=sleep, clock=clock)
+        return await fetch_matches(client, previous, clubs=active.clubs, sleep=sleep, clock=clock)
 
     res = await stored(pool, "matchs", max_age_s, build, clock=clock, cache=cache)
-    events = [ev.match_event(r["match"], load_venue(r["ground"]), venues, stations) for r in res.value]
+    events = [
+        ev.match_event(r["match"], load_venue(r["ground"]), venues, stations, params=active.events)
+        for r in res.value
+    ]
     return [e for e in events if e], res
 
 
@@ -404,8 +423,10 @@ async def load_fairs(
     max_age_s: float = FAIRS_MAX_AGE_S,
     clock=time.time,
     cache: dict[str, tuple[bytes, float]] | None = None,
+    params: Parameters | None = None,
 ) -> tuple[list[ev.Event], Stored]:
     """Marchés et salons du jour, avec copie dans `documents` (`marches`)."""
+    active = DEFAULTS if params is None else params
     res = await stored(
         pool,
         "marches",
@@ -414,4 +435,4 @@ async def load_fairs(
         clock=clock,
         cache=cache,
     )
-    return ev.fairs(res.value, stations, today), res
+    return ev.fairs(res.value, stations, today, params=active.events), res

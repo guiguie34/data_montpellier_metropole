@@ -14,23 +14,24 @@ from operator import add
 from google.transit import gtfs_realtime_pb2 as pb
 
 from .motion import Route
+from .parameters import DEFAULTS, CrowdingParams, Parameters
 from .ridership import CAUSES, NOBODY, Demand, service_time, station_key
 
-# --- Hypothèses, à ajuster avec des observations. ---
-PASSENGERS_PER_METER = 6.3  # rame chargée, environ 4 personnes debout par m²
-CRUSH = 1.25  # au-delà de la capacité, on se serre jusqu'à ce point puis on reste à quai
-DEFAULT_LENGTH_M = 38  # quand aucune rame de la ligne n'est connue
-LOAD_LEVELS = (0.35, 0.70)  # part de la capacité : faible, moyenne, forte
-PLATFORM_LEVELS = (15, 40)  # voyageurs qui attendent
-BUSY_PLATFORM = 57  # voyageurs pour un indice de 100 : « forte » commence à 70, comme à bord
-MAX_WAIT_S = 1800  # au-delà, on suppose que les voyageurs renoncent
-SHORT_TURN_SHARE = 0.5  # prennent un tram qui ne va pas jusqu'au bout, au lieu d'attendre un direct
+# --- Hypothèses par défaut (modifiables en base dans `settings`, domaine `crowding.*`). ---
+PASSENGERS_PER_METER = DEFAULTS.crowding.passengers_per_meter
+CRUSH = DEFAULTS.crowding.crush
+DEFAULT_LENGTH_M = DEFAULTS.crowding.default_length_m
+LOAD_LEVELS = DEFAULTS.crowding.load_levels
+PLATFORM_LEVELS = DEFAULTS.crowding.platform_levels
+BUSY_PLATFORM = DEFAULTS.crowding.busy_platform
+MAX_WAIT_S = DEFAULTS.crowding.max_wait_s
+SHORT_TURN_SHARE = DEFAULTS.crowding.short_turn_share
 # ---
 
 MAIN_STOPS = 3  # arrêts de montée cités dans l'explication
 
-FIRST_GAP_S = 480  # intervalle supposé avant le premier tram connu à un quai
-RUN_S = 90  # temps entre deux arrêts dont l'heure n'est pas connue
+FIRST_GAP_S = DEFAULTS.crowding.first_gap_s
+RUN_S = DEFAULTS.crowding.run_s
 HISTORY_S = 2 * 3600
 HORIZON_S = 3600
 CANCELED = pb.TripDescriptor.CANCELED
@@ -41,8 +42,9 @@ def level(value: float, thresholds: tuple) -> str:
     return "low" if value < low else "medium" if value < high else "high"
 
 
-def capacity(length: float | None) -> float:
-    return (length or DEFAULT_LENGTH_M) * PASSENGERS_PER_METER
+def capacity(length: float | None, params: CrowdingParams | None = None) -> float:
+    p = DEFAULTS.crowding if params is None else params
+    return (length or p.default_length_m) * p.passengers_per_meter
 
 
 def match_times(route: Route, updates: list) -> dict:
@@ -58,8 +60,9 @@ def match_times(route: Route, updates: list) -> dict:
     return result
 
 
-def complete(times: list) -> list:
+def complete(times: list, params: CrowdingParams | None = None) -> list:
     """Estime les heures manquantes entre deux heures connues, avant et après."""
+    p = DEFAULTS.crowding if params is None else params
     known = [i for i, time in enumerate(times) if time]
     if not known:
         return []
@@ -70,9 +73,9 @@ def complete(times: list) -> list:
         before = max((k for k in known if k < i), default=None)
         after = min((k for k in known if k > i), default=None)
         if before is None:
-            result[i] = times[after] - RUN_S * (after - i)
+            result[i] = times[after] - p.run_s * (after - i)
         elif after is None:
-            result[i] = times[before] + RUN_S * (i - before)
+            result[i] = times[before] + p.run_s * (i - before)
         else:
             share = (i - before) / (after - before)
             result[i] = times[before] + (times[after] - times[before]) * share
@@ -167,7 +170,8 @@ class Lengths:
 class Snapshot:
     """Résultat d'une simulation."""
 
-    def __init__(self):
+    def __init__(self, params: CrowdingParams | None = None):
+        self.params = DEFAULTS.crowding if params is None else params
         self.times = {}  # {course: heures complétées}
         self.loads = {}  # {course: voyageurs à bord en quittant chaque arrêt}
         self.capacities = {}
@@ -181,8 +185,14 @@ class Snapshot:
         self.left_behind = 0.0
 
 
-def change_points(snapshot: Snapshot, targets: dict, network) -> dict:
+def change_points(
+    snapshot: Snapshot,
+    targets: dict,
+    network,
+    params: CrowdingParams | None = None,
+) -> dict:
     """{course: {destination non desservie: rang du dernier arrêt où attendre un tram qui y va}}"""
+    p = DEFAULTS.crowding if params is None else params
     onward = defaultdict(list)  # {(ligne, quai): [(heure, arrêts suivants)]}
     for trip_id, times in snapshot.times.items():
         trip, names = network.trips[trip_id], snapshot.names[trip_id]
@@ -197,14 +207,24 @@ def change_points(snapshot: Snapshot, targets: dict, network) -> dict:
             missing = targets.get(platform, set()) - set(names[i + 1 :]) - exits.keys()
             if missing:
                 for time, following in onward[platform]:
-                    if times[i] <= time <= times[i] + MAX_WAIT_S:
+                    if times[i] <= time <= times[i] + p.max_wait_s:
                         exits.update((name, i) for name in missing.intersection(following))
     return result
 
 
-def simulate(passages: Passages, demand: Demand, network, lengths: Lengths, now: float) -> Snapshot:
-    result = Snapshot()
-    if not demand.prepare(now):
+def simulate(
+    passages: Passages,
+    demand: Demand,
+    network,
+    lengths: Lengths,
+    now: float,
+    params: Parameters | None = None,
+    context=None,
+) -> Snapshot:
+    active = DEFAULTS if params is None else params
+    p = active.crowding
+    result = Snapshot(p)
+    if not demand.prepare(now, params=active, context=context):
         return result
     keys = {}
     events = defaultdict(list)
@@ -224,17 +244,17 @@ def simulate(passages: Passages, demand: Demand, network, lengths: Lengths, now:
         running = times[last] > now
         if last == len(times) - 2:  # sortie du flux juste avant son terminus
             last += 1
-        full = complete(times)
+        full = complete(times, params=p)
         result.times[trip_id] = full
         result.loads[trip_id] = [0.0] * len(full)
         result.names[trip_id] = keys[id(route)]
         result.boardings[trip_id] = [{} for _ in full]
-        result.capacities[trip_id] = capacity(lengths.estimate(trip_id, trip))
+        result.capacities[trip_id] = capacity(lengths.estimate(trip_id, trip), params=p)
         for i, time in enumerate(full):
             if time <= now + HORIZON_S and (running or i <= last):
                 events[trip.line_id].append((time, trip_id, i))
 
-    changes = change_points(result, targets, network)
+    changes = change_points(result, targets, network, params=p)
 
     for line, passing in events.items():
         passing.sort()
@@ -247,8 +267,8 @@ def simulate(passages: Passages, demand: Demand, network, lengths: Lengths, now:
         counted = False
 
         def arrivals(stop_id, origin, target, time):
-            since = served.get((stop_id, target), time - FIRST_GAP_S)
-            since = max(since, time - MAX_WAIT_S)
+            since = served.get((stop_id, target), time - p.first_gap_s)
+            since = max(since, time - p.max_wait_s)
             return demand.between(line, origin, target, since, time)
 
         def queue(stop_id, origin, target, time):
@@ -300,11 +320,11 @@ def simulate(passages: Passages, demand: Demand, network, lengths: Lengths, now:
                 if exits[target] <= i:
                     continue  # c'est ici qu'il faut attendre
                 new = arrivals(stop_id, origin, target, time)
-                wanting[target] = scaled(new, SHORT_TURN_SHARE)
-                join(patient, (stop_id, target), scaled(new, 1 - SHORT_TURN_SHARE))
+                wanting[target] = scaled(new, p.short_turn_share)
+                join(patient, (stop_id, target), scaled(new, 1 - p.short_turn_share))
             counts = {t: sum(causes) for t, causes in wanting.items()}
             total = sum(counts.values())
-            room = max(0.0, result.capacities[trip_id] * CRUSH - sum(on_board.values()))
+            room = max(0.0, result.capacities[trip_id] * p.crush - sum(on_board.values()))
             share = min(1.0, room / total) if total else 1.0
             for target, count in counts.items():
                 if count:
@@ -404,15 +424,32 @@ class Crowding:
                     self.lengths.known = dict(known)
                     self.lengths.typical = dict(typical)
 
-    def refresh(self, trip_updates: dict, network, event_time, lengths: dict, now: float) -> None:
+    def refresh(
+        self,
+        trip_updates: dict,
+        network,
+        event_time,
+        lengths: dict,
+        now: float,
+        params: Parameters | None = None,
+        context=None,
+    ) -> None:
         self.passages.update(trip_updates, network, event_time, now)
         self.lengths.update(lengths, network, now)
-        self.snapshot = simulate(self.passages, self.demand, network, self.lengths, now)
+        self.snapshot = simulate(
+            self.passages,
+            self.demand,
+            network,
+            self.lengths,
+            now,
+            params=params,
+            context=context,
+        )
 
     def _level(self, trip_id: str, departed: int) -> str | None:
         """Niveau à bord après avoir quitté `departed` arrêts."""
         load = self.snapshot.loads[trip_id][departed - 1] if departed else 0.0
-        return level(load / self.snapshot.capacities[trip_id], LOAD_LEVELS)
+        return level(load / self.snapshot.capacities[trip_id], self.snapshot.params.load_levels)
 
     def on_board(self, trip_id: str, now: float) -> str | None:
         times = self.snapshot.times.get(trip_id)
@@ -475,15 +512,16 @@ class Crowding:
                     end = trip.route.stops[-1][0]
                     upcoming = (time, trip.headsign or "")
                     coming[key][end] = min(coming[key].get(end, upcoming), upcoming)
+        p = self.snapshot.params
         result = []
         for (line, stop_id), headsigns in sorted(coming.items()):
             if (line, stop_id) in self.snapshot.waiting:
                 causes, refused, changed, last = self.snapshot.queues[line, stop_id]
-                full = max(BUSY_PLATFORM, sum(causes))
+                full = max(p.busy_platform, sum(causes))
                 following = None  # au-delà de l'horizon de la simulation
                 if (line, stop_id) in self.snapshot.expected:
                     time, expected, dropped = self.snapshot.expected[line, stop_id]
-                    scale = 100 / max(BUSY_PLATFORM, expected)
+                    scale = 100 / max(p.busy_platform, expected)
                     following = {
                         "time": time,
                         "index": round(expected * scale),
@@ -494,7 +532,7 @@ class Crowding:
                         "line": line,
                         "stop": stop_id,
                         "headsign": " / ".join(name for _, name in sorted(headsigns.values())),
-                        "crowding": level(sum(causes), PLATFORM_LEVELS),
+                        "crowding": level(sum(causes), p.platform_levels),
                         # Un soir de match, l'indice plafonne à 100 : seules les parts comptent.
                         "why": {
                             **explanation(causes, refused, full),

@@ -54,7 +54,14 @@ def line_and_headsign(trip, network: Network):
     return (known.line_id, known.headsign) if known else (trip.route_id, None)
 
 
-def vehicles(feed, trip_updates: dict, network: Network, now: float) -> list:
+def vehicles(
+    feed,
+    trip_updates: dict,
+    network: Network,
+    now: float,
+    *,
+    model_of=model_of,
+) -> list:
     result = []
     for entity in feed.entity:
         if not entity.HasField("vehicle"):

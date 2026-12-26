@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date
 
 from .motion import Route
+from .parameters import RidershipParams
 from .ridership import BANDS, Ridership, station_key
 
 
@@ -30,10 +31,19 @@ def geometry(route: Route, start: float, end: float) -> list:
     return [at(start), *inner, at(end)]
 
 
-def relief(network, ridership: Ridership, day: date) -> dict:
+def relief(
+    network,
+    ridership: Ridership,
+    day: date,
+    params: RidershipParams | None = None,
+) -> dict:
     """Indices de 0 à 100, où 100 est le tronçon (ou l'arrêt) le plus chargé de la journée."""
     factors = tuple(
-        a * b for a, b in zip(ridership.day_factors(day), ridership.season_factors(day))
+        a * b
+        for a, b in zip(
+            ridership.day_factors(day, params=params),
+            ridership.season_factors(day, params=params),
+        )
     )
     routes = defaultdict(dict)  # {ligne: {suite d'arrêts: parcours}}
     for trip in network.trips.values():

@@ -1,8 +1,9 @@
-"""Modèle de chaque véhicule, déduit de son numéro de parc.
+"""Modèle de chaque véhicule, déduit de son numéro de parc (valeurs par défaut).
 
 La TaM ne publie pas le modèle en open data. Correspondance relevée le 23/12/2026 dans les
 articles Wikipédia « Tramway de Montpellier » et « Autobus de Montpellier », qui s'appuient
-sur TC Infos (https://tc-infos.fr/reseau/230). À mettre à jour quand le parc évolue.
+sur TC Infos (https://tc-infos.fr/reseau/230). En production, le parc actif est lu dans
+PostgreSQL (`vehicle_models` et `vehicles`) ; ces constantes servent de valeurs de repli.
 """
 
 # (numéros, constructeur, modèle, énergie, longueur en m, période de mise en service)
