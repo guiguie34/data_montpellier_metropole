@@ -1,29 +1,45 @@
 import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
-import { tramDrawing } from './drawings.js';
+import { loadStyle, paintBasemap } from './basemap.js';
+import { buildCorridors } from './corridors.js';
+import {
+  addLayers, drawVehicles, filterLayers, hit, paintLayers, selectStop, stripeWidth,
+} from './layers.js';
 import { follow } from './motion.js';
 import {
-  badge, clock, crowdingGauge, delayText, el, eventNote, explained, meters, note, refill, stopBlocks, summary, today, whyBlock,
-} from './sheets.js';
+  dot, mountPanel, renderAlertsSheet, renderOverview, renderStopSheet, renderVehicleSheet,
+} from './panel.js';
+import { clock, crowdingGauge, el, summary, today, whyBlock } from './sheets.js';
+import { lineColors, theme } from './theme.js';
 
 const REFRESH_MS = 10_000;
 const MOVE_MS = 1_500;
 const LOST_S = 90; // au-delà, le serveur n'extrapole plus : le véhicule est figé et estompé
+const FRAME_FAST_MS = 50;
+const FRAME_SLOW_MS = 100;
 const MONTPELLIER = [3.8767, 43.6109];
+const EARTH_M = 6_378_137;
+const DEG = Math.PI / 180;
+const METERS_PER_PX_Z0 = (2 * Math.PI * EARTH_M) / 512;
 
 const $ = (id) => document.getElementById(id);
-const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const isDesktop = () => matchMedia('(min-width: 720px)').matches;
 
 const state = {
-  lines: new Map(),
+  official: new Map(), // couleurs et tracés officiels, conservés à part pour lineColors et layers
+  lines: new Map(), // couleurs calculées pour l'ambiance en cours
   stops: new Map(),
   vehicles: new Map(),
-  modes: new Set(['tram', 'bus']),
-  line: null, // ligne filtrée
+  modes: new Set(['tram']), // bus masqués au départ
+  line: null, // ligne isolée
   selection: null, // { type: 'vehicle' | 'stop' | 'alerts', id }
   alerts: [],
-  hover: null, // véhicule ou arrêt survolé, comme `selection`
+  hover: null,
 };
+
+let map = null;
+let corridors = null;
+let lastSheet = null; // dernier contenu chargé pour repeindre la fiche sans attendre le réseau
 
 // ---------- Utilitaires ----------
 
@@ -34,205 +50,127 @@ async function api(path) {
 }
 
 const normalize = (text) =>
-  text.normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[-']/g, ' ').toLowerCase();
+  text.normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[-’']/g, ' ').toLowerCase();
 
-const points = (items) => ({
-  type: 'FeatureCollection',
-  features: items.map(({ lon, lat, ...properties }) => ({
-    type: 'Feature',
-    geometry: { type: 'Point', coordinates: [lon, lat] },
-    properties,
-  })),
-});
+function mapPadding() {
+  const rect = map.getContainer().getBoundingClientRect();
+  if (isDesktop()) {
+    const left = Math.min(384, Math.round(rect.width * 0.4));
+    return { top: 40, bottom: 40, left, right: 80 };
+  }
+  const panelHeight = $('panel').getBoundingClientRect().height;
+  const bottom = Math.min(Math.round(rect.height * 0.42), Math.round(panelHeight + 28));
+  return { top: 80, bottom, left: 20, right: 20 };
+}
+
+function flyOffset() {
+  const rect = map.getContainer().getBoundingClientRect();
+  if (isDesktop()) return [168, 0];
+  return [0, -Math.round(rect.height * 0.22)];
+}
+
+/** Déplace un point [lon, lat] selon le faisceau et le zoom, vers la droite du cap. */
+function offsetTram(lineId, shown, bearing, zoom) {
+  const { slot, snap } = corridors.locate(lineId, shown, bearing ?? 0);
+  const cosLat = Math.cos(shown[1] * DEG);
+  const offsetM = slot * stripeWidth(zoom) * ((METERS_PER_PX_Z0 * cosLat) / 2 ** zoom);
+  const rad = (bearing ?? 0) * DEG;
+  const east = snap[0] + offsetM * Math.cos(rad);
+  const north = snap[1] - offsetM * Math.sin(rad);
+  return [
+    shown[0] + east / (EARTH_M * cosLat * DEG),
+    shown[1] + north / (EARTH_M * DEG),
+  ];
+}
+
+// ---------- Ambiance nuit / jour ----------
+
+function syncThemeButton(name) {
+  const button = $('theme-toggle');
+  const label = name === 'night' ? 'Passer en mode jour' : 'Passer en mode nuit';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+function updateLineColors(name) {
+  for (const [id, official] of state.official) {
+    Object.assign(state.lines.get(id), lineColors(official, name));
+  }
+}
+
+const themeControl = {
+  onAdd() {
+    const node = $('theme-ctrl');
+    node.hidden = false;
+    return node;
+  },
+  onRemove() {},
+};
 
 // ---------- Carte ----------
 
-function createMap() {
+function createMap(style) {
   try {
     return new maplibregl.Map({
       container: 'map',
-      style: `https://tiles.openfreemap.org/styles/${dark ? 'dark' : 'positron'}`,
+      style,
       center: MONTPELLIER,
       zoom: 12.5,
       attributionControl: false,
     });
   } catch (error) {
-    $('status').textContent = 'Votre navigateur ne peut pas afficher la carte (WebGL2 requis).';
+    const status = $('status');
+    status.classList.add('error');
+    status.textContent = 'Votre navigateur ne peut pas afficher la carte (WebGL2 requis).';
     throw error;
   }
 }
 
-const map = createMap();
-map.addControl(
-  new maplibregl.AttributionControl({
-    compact: true,
-    customAttribution: 'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
-  }),
-);
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right');
-map.addControl(
-  new maplibregl.GeolocateControl({
-    positionOptions: { enableHighAccuracy: true },
-    trackUserLocation: true,
-  }),
-  'top-right',
-);
-map.touchZoomRotate.disableRotation();
-
-/** Flèche de direction, teintée à la couleur de la ligne (image SDF). */
-function arrowImage() {
-  const size = 64;
-  const context = el('canvas', { width: size, height: size }).getContext('2d');
-  context.beginPath();
-  context.moveTo(size / 2, 2);
-  context.lineTo(size / 2 + 13, 20);
-  context.lineTo(size / 2 - 13, 20);
-  context.fill();
-  return context.getImageData(0, 0, size, size);
+function collapseMobileAttrib() {
+  if (isDesktop()) return;
+  document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
 }
 
-function addLayers() {
-  const halo = dark ? '#1b1e24' : '#ffffff';
-  const ink = dark ? '#eef0f4' : '#1b1e24';
+function setupMapControls() {
+  map.addControl(
+    new maplibregl.AttributionControl({
+      compact: true,
+      customAttribution: 'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+    }),
+  );
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false, visualizePitch: false }), 'top-right');
+  map.addControl(
+    new maplibregl.GeolocateControl({
+      positionOptions: { enableHighAccuracy: true },
+      trackUserLocation: true,
+    }),
+    'top-right',
+  );
+  map.addControl(themeControl, 'top-right');
+  map.touchZoomRotate.disableRotation();
+  map.once('load', collapseMobileAttrib);
+  map.on('resize', collapseMobileAttrib);
+}
 
-  map.addImage('vehicle-arrow', arrowImage(), { sdf: true });
-  map.addSource('lines', {
-    type: 'geojson',
-    data: {
-      type: 'FeatureCollection',
-      features: [...state.lines.values()].map((line) => ({
-        type: 'Feature',
-        geometry: { type: 'MultiLineString', coordinates: line.paths },
-        properties: { line: line.id, mode: line.mode, color: line.color },
-      })),
-    },
-  });
-  map.addSource('stops', {
-    type: 'geojson',
-    data: points(
-      [...state.stops.values()].map((s) => ({
-        ...s,
-        tram: s.lines.some((id) => state.lines.get(id).mode === 'tram'),
-      })),
-    ),
-  });
-  map.addSource('vehicles', { type: 'geojson', data: points([]) });
-
-  map.addLayer({
-    id: 'lines',
-    type: 'line',
-    source: 'lines',
-    layout: { 'line-join': 'round', 'line-cap': 'round' },
-    paint: {
-      'line-color': ['get', 'color'],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2, 16, 5],
-      'line-opacity': 0.7,
-    },
-  });
-  map.addLayer({
-    id: 'stops',
-    type: 'circle',
-    source: 'stops',
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 12, 2.5, 16, 6],
-      'circle-color': halo,
-      'circle-stroke-color': ink,
-      'circle-stroke-width': 1.5,
-    },
-  });
-  map.addLayer({
-    id: 'stop-names',
-    type: 'symbol',
-    source: 'stops',
-    minzoom: 14.5,
-    layout: {
-      'text-field': ['get', 'name'],
-      'text-font': ['Noto Sans Regular'],
-      'text-size': 12,
-      'text-anchor': 'top',
-      'text-offset': [0, 0.8],
-      'text-optional': true,
-    },
-    paint: { 'text-color': ink, 'text-halo-color': halo, 'text-halo-width': 1.5 },
-  });
-  map.addLayer({
-    id: 'vehicle-arrows',
-    type: 'symbol',
-    source: 'vehicles',
-    filter: ['has', 'bearing'],
-    layout: {
-      'icon-image': 'vehicle-arrow',
-      'icon-rotate': ['get', 'bearing'],
-      'icon-rotation-alignment': 'map',
-      'icon-allow-overlap': true,
-      'icon-ignore-placement': true,
-    },
-    paint: {
-      'icon-color': ['get', 'color'],
-      'icon-halo-color': '#ffffff',
-      'icon-halo-width': 1,
-      'icon-opacity': ['get', 'opacity'],
-    },
-  });
-  // Rame noire : pastille noire cerclée de la couleur de la ligne, sur un liseré clair.
-  map.addLayer({
-    id: 'black-rims',
-    type: 'circle',
-    source: 'vehicles',
-    filter: ['get', 'black'],
-    paint: {
-      'circle-radius': ['case', ['get', 'selected'], 21, 16.5],
-      'circle-color': ['case', ['get', 'selected'], ink, '#ffffff'],
-      'circle-opacity': ['get', 'opacity'],
-    },
-  });
-  map.addLayer({
-    id: 'vehicles',
-    type: 'circle',
-    source: 'vehicles',
-    paint: {
-      'circle-radius': ['case', ['get', 'black'], ['case', ['get', 'selected'], 14, 11], ['get', 'selected'], 17, 13],
-      'circle-color': ['case', ['get', 'black'], '#17191d', ['get', 'color']],
-      'circle-opacity': ['get', 'opacity'],
-      'circle-stroke-opacity': ['get', 'opacity'],
-      'circle-stroke-color': [
-        'case', ['get', 'black'], ['get', 'color'], ['get', 'selected'], ink, '#ffffff',
-      ],
-      'circle-stroke-width': ['case', ['get', 'black'], 4, ['get', 'selected'], 3, 2],
-    },
-  });
-  map.addLayer({
-    id: 'vehicle-names',
-    type: 'symbol',
-    source: 'vehicles',
-    layout: {
-      'text-field': ['get', 'name'],
-      'text-font': ['Noto Sans Bold'],
-      'text-size': 13,
-      'text-allow-overlap': true,
-      'text-ignore-placement': true,
-    },
-    paint: { 'text-color': ['get', 'textColor'] },
-  });
-
+function bindMapEvents() {
   map.on('click', (event) => {
-    const around = 8;
-    const { x, y } = event.point;
-    const hits = map.queryRenderedFeatures(
-      [[x - around, y - around], [x + around, y + around]],
-      { layers: ['vehicles', 'stops'] },
-    );
-    const hit = hits.find((f) => f.layer.id === 'vehicles') ?? hits[0];
-    if (!hit) return select(null);
-    select({ type: hit.layer.id === 'vehicles' ? 'vehicle' : 'stop', id: hit.properties.id });
+    const target = hit(map, event.point, 8);
+    if (!target) return select(null);
+    select(target);
   });
+  map.on('zoom', () => {
+    const now = performance.now();
+    const elapsed = lastFrame ? Math.min(0.2, Math.max(0, (now - lastFrame) / 1000)) : 0;
+    lastFrame = now;
+    renderVehicles(now, reducedMotion ? 0 : elapsed);
+  });
+
   // Au doigt, le navigateur simule une souris : pas d'info-bulle, la fiche suffit.
   if (!matchMedia('(hover: hover)').matches) return;
   map.on('mousemove', (event) => {
-    const hits = map.queryRenderedFeatures(event.point, { layers: ['vehicles', 'stops'] });
-    const hit = hits.find((f) => f.layer.id === 'vehicles') ?? hits[0];
-    map.getCanvas().style.cursor = hit ? 'pointer' : '';
-    hover(hit && { type: hit.layer.id === 'vehicles' ? 'vehicle' : 'stop', id: hit.properties.id });
+    const target = hit(map, event.point);
+    map.getCanvas().style.cursor = target ? 'pointer' : '';
+    hover(target);
   });
   map.on('mouseout', () => hover(null));
 }
@@ -254,7 +192,8 @@ function hover(target) {
 
 async function renderTip() {
   const target = state.hover;
-  const place = target.type === 'vehicle' ? state.vehicles.get(target.id)?.shown : null;
+  const vehicle = target.type === 'vehicle' ? state.vehicles.get(target.id) : null;
+  const place = vehicle ? (vehicle.display ?? vehicle.shown) : null;
   if (target.type === 'vehicle' && !place) return hover(null);
   const content = target.type === 'vehicle' ? vehicleTip(target.id) : await stopTip(target);
   if (state.hover !== target || !content) return; // la souris est partie entre-temps
@@ -267,7 +206,7 @@ function vehicleTip(id) {
   const { line: lineId, headsign, crowding, why } = state.vehicles.get(id);
   const line = state.lines.get(lineId);
   return el('div', {},
-    el('p', { className: 'tip-title' }, badge(line), headsign ?? line.longName),
+    el('p', { className: 'tip-title' }, dot(line), headsign ?? line.longName),
     ...(why
       ? [el('p', { className: 'estimate' }, 'Affluence estimée', crowdingGauge(crowding)),
         whyBlock(why, lineId)]
@@ -283,14 +222,14 @@ async function stopTip(target) {
   const title = el('p', { className: 'tip-title' }, stop.name);
   // Le nom d'abord : l'estimation peut demander une seconde.
   if (!tip.isOpen()) tip.setLngLat([stop.lon, stop.lat]).setDOMContent(el('div', {}, title)).addTo(map);
-  if (!stop.lines.some((id) => state.lines.get(id).mode === 'tram')) {
+  if (!stop.lines.some((id) => state.official.get(id)?.mode === 'tram')) {
     return el('div', {}, title, el('small', {}, 'Affluence estimée pour les trams seulement'));
   }
   try {
     const { platforms } = await api(`stops/${encodeURIComponent(target.id)}/departures`);
     return el('div', {}, title,
       ...platforms.map((p) => el('div', { className: 'tip-platform' },
-        el('div', { className: 'platform' }, badge(state.lines.get(p.line)),
+        el('div', { className: 'platform' }, dot(state.lines.get(p.line)),
           el('span', { className: 'label' }, p.headsign), crowdingGauge(p.crowding)),
         el('small', {}, summary(p.why, p.line)))),
       !platforms.length && el('small', {}, 'Aucun tram annoncé'));
@@ -299,64 +238,69 @@ async function stopTip(target) {
   }
 }
 
+// ---------- Filtres et dessin des véhicules ----------
+
 const isVisible = (vehicle) =>
   state.line
     ? vehicle.line === state.line
-    : state.modes.has(state.lines.get(vehicle.line).mode);
+    : state.modes.has(state.official.get(vehicle.line)?.mode);
 
-/** Applique le filtre courant aux lignes, aux arrêts et aux véhicules. */
 function applyFilter() {
-  map.setFilter(
-    'lines',
-    state.line
-      ? ['==', ['get', 'line'], state.line]
-      : ['all', ['==', ['get', 'mode'], 'tram'], state.modes.has('tram')],
-  );
-  // Sans ligne choisie : arrêts de tram d'abord, arrêts de bus en zoomant.
-  const stops = state.line
-    ? ['in', state.line, ['get', 'lines']]
-    : ['step', ['zoom'], ['all', ['get', 'tram'], state.modes.has('tram')], 14, true];
-  map.setFilter('stops', stops);
-  map.setFilter('stop-names', stops);
-
-  for (const chip of document.querySelectorAll('[data-mode]')) {
-    chip.setAttribute('aria-pressed', String(!state.line && state.modes.has(chip.dataset.mode)));
+  filterLayers(map, { line: state.line, modes: state.modes, lines: state.official });
+  for (const button of document.querySelectorAll('[data-mode]')) {
+    button.setAttribute('aria-pressed', String(!state.line && state.modes.has(button.dataset.mode)));
   }
-  const chip = $('line-chip');
-  chip.hidden = !state.line;
-  if (state.line) {
-    const line = state.lines.get(state.line);
-    chip.replaceChildren('Ligne', badge(line), '×');
-    chip.setAttribute('aria-label', `Ne plus filtrer sur la ligne ${line.name}`);
+  if (state.selection?.type === 'vehicle') {
+    const current = state.vehicles.get(state.selection.id);
+    if (!current || !isVisible(current)) {
+      state.selection = null;
+      lastSheet = null;
+    }
   }
-  drawVehicles();
+  scheduleVehicles();
   showStatus();
+  renderPanel({ quiet: true });
 }
 
-const FRAME_MS = 100;
 let animation;
 let lastFrame = 0;
+let lastRaf = 0;
+let slowTab = false;
+let glowMoving = false;
 
-/** Fait avancer les véhicules puis les dessine, tant que la page est visible. */
-function drawVehicles() {
+/** Fait avancer les véhicules et glisser la lueur, tant que la page est visible. */
+function scheduleVehicles() {
   cancelAnimationFrame(animation);
   const frame = (now) => {
-    if (now - lastFrame >= FRAME_MS) {
-      const elapsed = (now - lastFrame) / 1000;
+    if (document.hidden) return;
+    const rafGap = lastRaf ? now - lastRaf : 16;
+    lastRaf = now;
+    const lowZoomIdle = map.getZoom() < 13 && !map.isMoving() && !glowMoving;
+    const interval = (slowTab || lowZoomIdle) ? FRAME_SLOW_MS : FRAME_FAST_MS;
+    if (now - lastFrame >= interval) {
+      const elapsed = lastFrame ? (now - lastFrame) / 1000 : 0;
       lastFrame = now;
+      const start = performance.now();
       renderVehicles(now, elapsed);
+      slowTab = (performance.now() - start) > 18 || rafGap > 45;
     }
     animation = requestAnimationFrame(frame);
   };
   const now = performance.now();
+  lastFrame = now;
+  lastRaf = 0;
   renderVehicles(now, 0);
-  // Sans animation, les positions changent seulement à chaque mise à jour.
-  if (!reducedMotion) animation = requestAnimationFrame(frame);
+  // Sans animation, les positions changent seulement à chaque relevé ou zoom.
+  if (!reducedMotion && !document.hidden) animation = requestAnimationFrame(frame);
 }
 
 function renderVehicles(now, elapsed) {
+  if (!map || !corridors) return;
   const time = serverTime();
+  const zoom = map.getZoom();
   const items = [];
+  let settling = false;
+
   for (const v of state.vehicles.values()) {
     if (v.follower) {
       v.follower.advance(time, elapsed);
@@ -368,25 +312,49 @@ function renderVehicles(now, elapsed) {
         v.from[1] + (v.lat - v.from[1]) * progress,
       ];
     }
+
+    if (v.why?.index != null) {
+      if (reducedMotion || v.loadShown == null) {
+        v.loadShown = v.why.index;
+      } else if (elapsed > 0) {
+        const diff = v.why.index - v.loadShown;
+        if (Math.abs(diff) < 0.1) v.loadShown = v.why.index;
+        else {
+          v.loadShown += diff * (1 - Math.exp(-elapsed * 3));
+          settling = true;
+        }
+      }
+    }
+
     if (!isVisible(v)) continue;
-    const { name, color, textColor } = state.lines.get(v.line);
+    const line = state.lines.get(v.line);
+    const point = line.mode === 'tram'
+      ? offsetTram(v.line, v.shown, v.bearing, zoom)
+      : v.shown;
+    v.display = point;
+
     items.push({
-      lon: v.shown[0],
-      lat: v.shown[1],
       id: v.id,
-      name,
-      color,
-      textColor: v.model?.black ? '#ffffff' : textColor,
+      line: v.line,
+      mode: line.mode,
+      lon: point[0],
+      lat: point[1],
+      name: line.name,
+      color: line.color,
+      textColor: v.model?.black ? '#ffffff' : line.textColor,
       black: v.model?.black ?? false,
       opacity: time - v.time > LOST_S ? 0.45 : 1,
       selected: state.selection?.type === 'vehicle' && state.selection.id === v.id,
       ...(v.bearing != null && { bearing: v.bearing }),
+      ...(v.loadShown != null && { load: v.loadShown }),
     });
   }
-  map.getSource('vehicles').setData(points(items));
+  glowMoving = settling;
+  drawVehicles(map, items);
+
   if (state.hover?.type === 'vehicle' && tip.isOpen()) {
     const hovered = state.vehicles.get(state.hover.id);
-    if (hovered && isVisible(hovered)) tip.setLngLat(hovered.shown);
+    if (hovered && isVisible(hovered)) tip.setLngLat(hovered.display ?? hovered.shown);
     else hover(null);
   }
 }
@@ -408,29 +376,33 @@ async function refresh() {
     clockOffset = now - Date.now() / 1000;
     const next = new Map();
     for (const v of vehicles) {
-      if (!state.lines.has(v.line)) continue;
+      if (!state.official.has(v.line)) continue;
       const previous = state.vehicles.get(v.id);
       const shown = previous?.shown;
       v.follower = v.motion
-        && follow(state.lines.get(v.line), v.motion, previous?.follower, reducedMotion, now);
+        && follow(state.official.get(v.line), v.motion, previous?.follower, reducedMotion, now);
       // Un grand saut est un changement de course ou un trou de données : pas d'animation.
       const animate =
         shown && !reducedMotion && Math.hypot(shown[0] - v.lon, shown[1] - v.lat) < 0.01;
       v.from = animate ? shown : [v.lon, v.lat];
       v.shown = v.from;
       v.movedAt = animate ? performance.now() : -Infinity;
+      const targetLoad = v.why?.index;
+      v.loadShown = targetLoad == null
+        ? undefined
+        : (reducedMotion || previous?.loadShown == null ? targetLoad : previous.loadShown);
       next.set(v.id, v);
     }
     state.vehicles = next;
     lastUpdate = time;
     failing = false;
-    drawVehicles();
+    scheduleVehicles();
   } catch (error) {
     console.error(error);
     failing = true;
   }
   showStatus();
-  if (state.selection && state.selection.type !== 'alerts') renderSheet();
+  if (state.selection?.type !== 'alerts') renderPanel({ quiet: true });
   if (state.hover) renderTip();
 }
 
@@ -454,10 +426,9 @@ async function refreshAlerts() {
     console.error(error);
     return;
   }
-  const button = $('alerts-button');
-  button.hidden = state.alerts.length === 0;
-  button.textContent = `Infos (${state.alerts.length})`;
-  button.setAttribute('aria-label', `Infos trafic : ${state.alerts.length}`);
+  if (!state.selection || state.selection.type === 'alerts') {
+    renderPanel({ quiet: true });
+  }
 }
 
 function every(ms, task) {
@@ -473,111 +444,100 @@ function every(ms, task) {
   return run();
 }
 
-// ---------- Fiche véhicule, arrêt, infos ----------
+// ---------- Panneau et sélection ----------
 
 function select(selection) {
+  const same = selection?.type === state.selection?.type && selection?.id === state.selection?.id;
+  if (same) return;
   state.selection = selection;
+  lastSheet = null;
   today.open.clear();
-  drawVehicles();
-  $('sheet').scrollTop = 0;
-  if (!selection) {
-    $('sheet').hidden = true;
-    return;
-  }
-  renderSheet();
+  selectStop(map, selection?.type === 'stop' ? selection.id : null);
+  renderVehicles(performance.now(), 0);
+  renderPanel({ quiet: false });
 }
 
 function selectLine(id) {
   state.line = id;
-  select(null);
+  state.selection = null;
+  lastSheet = null;
+  today.open.clear();
+  selectStop(map, null);
   applyFilter();
   if (!id) return;
   const bounds = new maplibregl.LngLatBounds();
-  state.lines.get(id).paths.flat().forEach((point) => bounds.extend(point));
-  if (!bounds.isEmpty()) {
-    map.fitBounds(bounds, { padding: { top: 140, bottom: 60, left: 40, right: 60 } });
-  }
+  state.official.get(id).paths.flat().forEach((point) => bounds.extend(point));
+  if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: mapPadding() });
 }
 
-async function renderSheet() {
+async function renderPanel({ quiet = false, useCache = false } = {}) {
+  const panel = $('panel');
   const selection = state.selection;
-  const render = { vehicle: vehicleSheet, stop: stopSheet, alerts: alertsSheet }[selection.type];
-  const content = await render(selection.id);
-  if (state.selection !== selection) return; // l'utilisateur a changé de sélection entre-temps
-  refill($('sheet-content'), ...content);
-  $('sheet').hidden = false;
-}
+  const onClose = () => select(null);
 
-/** Modèle de la rame ou du bus, d'après son numéro de parc. */
-function modelBlock({ id, model }, line) {
-  const number = `${line.mode === 'tram' ? 'Rame' : 'Bus'} n° ${id}`;
-  if (!model) return el('p', { className: 'model' }, number, el('small', {}, 'Modèle non répertorié'));
-  const details = [
-    number,
-    model.energy,
-    model.length && meters(model.length),
-    { black: 'livrée noire', white: 'livrée blanche' }[model.livery],
-    model.years && `série de ${model.years.replace('-', ' à ')}`,
-  ];
-  return el('div', { className: 'model' },
-    tramDrawing(model.name, line, model.livery),
-    `${model.maker} ${model.name}`,
-    el('small', {}, details.filter(Boolean).join(' · ')));
-}
-
-async function vehicleSheet(id) {
-  const vehicle = state.vehicles.get(id);
-  if (!vehicle) return [el('h2', {}, 'Véhicule'), note('Ce véhicule n’est plus en circulation.')];
-  const line = state.lines.get(vehicle.line);
-  const header = [
-    el('h2', {}, badge(line), vehicle.headsign ?? line.longName),
-    el('p', { className: 'sub' }, delayText(vehicle.delay), vehicle.delay == null ? null : ' · ', vehicle.follower ? `Position estimée, signal de ${clock(vehicle.time)}` : `Position de ${clock(vehicle.time)}`),
-    vehicle.why && explained('vehicle', vehicle.why, line.id,
-      'Affluence estimée', crowdingGauge(vehicle.crowding)),
-    ...today.events.filter((e) => e.active && e.lines.includes(line.id)).map(eventNote),
-    modelBlock(vehicle, line),
-  ].filter(Boolean);
-  try {
-    const { stops } = await api(`trips/${encodeURIComponent(vehicle.trip)}`);
-    if (!stops.length) return [...header, note('Fin de parcours.')];
-    return [...header, el('ul', { className: 'rows' }, ...stops.map((stop) =>
-      el('li', {},
-        el('span', { className: 'label' }, stop.name),
-        el('span', { className: 'when' }, clock(stop.time)))))];
-  } catch (error) {
-    return [...header, note(error.status === 404
-      ? 'Pas de prévision pour cette course.'
-      : 'Prochains arrêts indisponibles pour le moment.')];
+  if (!selection) {
+    const content = renderOverview({
+      lines: state.lines,
+      vehicles: state.vehicles,
+      alerts: state.alerts,
+      selectedLine: state.line,
+      onSelectLine: selectLine,
+      onOpenAlerts: () => select({ type: 'alerts' }),
+    });
+    mountPanel(panel, content, { quiet, isSheet: false });
+    return;
   }
-}
 
-async function stopSheet(id) {
-  const stop = state.stops.get(id);
-  const badges = el('div', { className: 'badges' }, ...stop.lines.map((lineId) => {
-    const line = state.lines.get(lineId);
-    const button = badge(line, 'button');
-    button.type = 'button';
-    button.setAttribute('aria-label', `Afficher la ligne ${line.name}`);
-    button.onclick = () => selectLine(lineId);
-    return button;
-  }));
-  const header = [el('h2', {}, stop.name), badges];
-  try {
-    return [...header, ...stopBlocks(await api(`stops/${encodeURIComponent(id)}/departures`), state.lines)];
-  } catch {
-    return [...header, note('Prochains départs indisponibles pour le moment.')];
+  if (selection.type === 'alerts') {
+    const content = renderAlertsSheet({ alerts: state.alerts, lines: state.lines, onClose });
+    mountPanel(panel, content, { quiet, isSheet: true });
+    return;
   }
-}
 
-function alertsSheet() {
-  const day = (s) => new Date(s * 1000).toLocaleString('fr-FR', {
-    day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
-  });
-  return [el('h2', {}, 'Infos trafic'), el('ul', { className: 'rows' }, ...state.alerts.map((a) =>
-    el('li', {},
-      ...a.lines.filter((id) => state.lines.has(id)).map((id) => badge(state.lines.get(id))),
-      el('span', { className: 'label' }, a.text,
-        a.start && a.end ? el('small', {}, `Du ${day(a.start)} au ${day(a.end)}`) : null))))];
+  if (selection.type === 'vehicle') {
+    const vehicle = state.vehicles.get(selection.id);
+    const line = vehicle && state.lines.get(vehicle.line);
+    const officialLine = vehicle && state.official.get(vehicle.line);
+    let stops = null;
+    let stopsError = null;
+    if (vehicle) {
+      if (useCache && lastSheet?.type === 'vehicle' && lastSheet.id === vehicle.trip) {
+        ({ stops, stopsError } = lastSheet);
+      } else {
+        try {
+          ({ stops } = await api(`trips/${encodeURIComponent(vehicle.trip)}`));
+        } catch (error) {
+          stopsError = error;
+        }
+        if (state.selection !== selection) return;
+        lastSheet = { type: 'vehicle', id: vehicle.trip, stops, stopsError };
+      }
+    }
+    const content = renderVehicleSheet({ vehicle, line, officialLine, stops, stopsError, onClose });
+    mountPanel(panel, content, { quiet, isSheet: true });
+    return;
+  }
+
+  if (selection.type === 'stop') {
+    const stop = state.stops.get(selection.id);
+    let data = null;
+    let error = null;
+    if (stop) {
+      if (useCache && lastSheet?.type === 'stop' && lastSheet.id === stop.id) {
+        ({ data, error } = lastSheet);
+      } else {
+        try {
+          data = await api(`stops/${encodeURIComponent(stop.id)}/departures`);
+        } catch (err) {
+          error = err;
+        }
+        if (state.selection !== selection) return;
+        lastSheet = { type: 'stop', id: stop.id, data, error };
+      }
+    }
+    const content = renderStopSheet({ stop, lines: state.lines, data, error, onSelectLine: selectLine, onClose });
+    mountPanel(panel, content, { quiet, isSheet: true });
+  }
 }
 
 // ---------- Recherche ----------
@@ -609,12 +569,14 @@ function search() {
     }, ...content));
 
   results.replaceChildren(
-    ...lines.slice(0, 6).map((l) => item(() => selectLine(l.id), badge(l), l.longName)),
+    ...lines.slice(0, 6).map((l) => item(() => selectLine(l.id), dot(l), l.longName)),
     ...stops.slice(0, 12).map((s) => item(() => {
-      if (state.line && !s.lines.includes(state.line)) selectLine(null);
-      // Sur mobile, la fiche couvre la moitié basse : on place l'arrêt au-dessus.
-      const offset = matchMedia('(min-width: 720px)').matches ? [0, 0] : [0, -innerHeight / 5];
-      map.flyTo({ center: [s.lon, s.lat], zoom: 15.5, offset });
+      if (state.line && !s.lines.includes(state.line)) state.line = null;
+      if (s.lines.every((id) => state.official.get(id)?.mode === 'bus') && !state.modes.has('bus')) {
+        state.modes.add('bus');
+      }
+      applyFilter();
+      map.flyTo({ center: [s.lon, s.lat], zoom: 15.5, offset: flyOffset() });
       select({ type: 'stop', id: s.id });
     }, s.name)),
   );
@@ -629,17 +591,35 @@ function bindControls() {
   $('search').addEventListener('input', search);
   $('search').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') $('results').querySelector('button')?.click();
-    if (event.key === 'Escape') {
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if ($('search').value || !$('results').hidden) {
       $('search').value = '';
       search();
+    } else if (state.selection) {
+      select(null);
     }
   });
-  $('sheet-close').onclick = () => select(null);
-  $('line-chip').onclick = () => selectLine(null);
-  $('alerts-button').onclick = () => select({ type: 'alerts' });
-  for (const chip of document.querySelectorAll('[data-mode]')) {
-    chip.onclick = () => {
-      const { mode } = chip.dataset;
+
+  $('theme-toggle').onclick = () => theme.toggle();
+  syncThemeButton(theme.name);
+  theme.onChange((name) => {
+    syncThemeButton(name);
+    updateLineColors(name);
+    if (map) {
+      paintBasemap(map, name);
+      paintLayers(map, name, state.official);
+      renderVehicles(performance.now(), 0);
+    }
+    renderPanel({ quiet: true, useCache: true });
+    if (!$('results').hidden) search();
+    if (state.hover) renderTip();
+  });
+
+  for (const button of document.querySelectorAll('[data-mode]')) {
+    button.onclick = () => {
+      const { mode } = button.dataset;
       if (state.line) {
         state.line = null;
         state.modes = new Set([mode]);
@@ -648,6 +628,14 @@ function bindControls() {
       }
       applyFilter();
     };
+  }
+
+  // Suit la hauteur du panneau bas sur téléphone pour placer l'état et l'attribution au-dessus.
+  const panel = $('panel');
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--panel-h', `${Math.round(panel.getBoundingClientRect().height)}px`);
+    }).observe(panel);
   }
 }
 
@@ -664,13 +652,40 @@ async function loadNetwork() {
 }
 
 async function start() {
-  const styleReady = new Promise((resolve) => map.once('style.load', resolve));
-  const [network] = await Promise.all([loadNetwork(), styleReady]);
-  state.lines = new Map(network.lines.map((l) => [l.id, l]));
+  const networkPromise = loadNetwork();
+  let style;
+  try {
+    style = await loadStyle(theme.name);
+  } catch (error) {
+    console.error(error);
+    const status = $('status');
+    status.classList.add('error');
+    status.textContent = 'Fond de carte indisponible, rechargez la page.';
+    return;
+  }
+
+  map = createMap(style);
+  setupMapControls();
+  const styleReady = new Promise((resolve) => {
+    if (map.isStyleLoaded()) resolve();
+    else map.once('style.load', resolve);
+  });
+
+  const [network] = await Promise.all([networkPromise, styleReady]);
+  state.official = new Map(network.lines.map((l) => [l.id, l]));
+  state.lines = new Map(network.lines.map((l) => [l.id, { ...l, ...lineColors(l, theme.name) }]));
   state.stops = new Map(network.stops.map((s) => [s.id, s]));
-  addLayers();
+
+  const tramLines = [...state.official.values()].filter((l) => l.mode === 'tram');
+  corridors = buildCorridors(tramLines);
+  addLayers(map, { lines: state.official, stops: state.stops, corridors, theme: theme.name });
+  bindMapEvents();
   bindControls();
   applyFilter();
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) scheduleVehicles();
+  });
   every(REFRESH_MS, refresh);
   every(60_000, refreshAlerts);
 }
