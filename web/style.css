@@ -57,12 +57,6 @@ button { cursor: pointer; }
 .chip[aria-pressed="true"] { color: var(--text); font-weight: 700; box-shadow: inset 0 -3px var(--text); }
 .line-chip { display: flex; align-items: center; gap: 8px; margin-left: auto; color: var(--text); }
 
-.badge {
-  flex: none; display: inline-grid; place-items: center;
-  min-width: 30px; height: 26px; padding: 0 7px; border-radius: 6px;
-  font-weight: 700; font-size: 14px;
-}
-
 .status {
   position: absolute; z-index: 1; left: 12px; bottom: calc(64px + env(safe-area-inset-bottom));
   margin: 0; padding: 4px 10px; border-radius: 8px;
@@ -81,45 +75,8 @@ button { cursor: pointer; }
   border: 0; background: none; font-size: 26px; line-height: 1; color: var(--muted);
 }
 .sheet h2 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 19px; }
-.sheet .sub { margin: 4px 0 0; color: var(--muted); }
-.sheet .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .sheet .badges button { border: 0; }
-.model { margin: 12px 0 0; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--text) 7%, transparent); }
-.model .drawing { display: block; margin: 2px 0 8px; }
-.model small { display: block; color: var(--muted); }
 .estimate { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; }
-.crowding { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; color: var(--muted); }
-.crowding i { width: 6px; height: 12px; border-radius: 2px; background: var(--border); }
-.crowding i:last-of-type { margin-right: 4px; }
-.crowding.low i.on { background: #2e9e5b; }
-.crowding.medium i.on { background: #e39a17; }
-.crowding.high i.on { background: #d5432b; }
-.event { margin: 10px 0 0; padding-left: 10px; border-left: 3px solid var(--accent); }
-.event small { display: block; color: var(--muted); }
-.platform { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.platform .label { flex: 1; min-width: 0; }
-.rows .label .crowding { display: flex; margin-top: 2px; }
-.explained { margin-top: 4px; }
-.explained summary {
-  display: flex; align-items: center; gap: 10px; min-height: 40px;
-  cursor: pointer; list-style: none;
-}
-.explained summary:focus-visible { outline-width: 2px; outline-offset: -2px; border-radius: 6px; }
-.explained summary::-webkit-details-marker { display: none; }
-.explained summary::after {
-  content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 3px 0;
-  border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg);
-}
-.explained[open] summary::after { margin-bottom: -3px; transform: rotate(225deg); }
-.explained .label { flex: 1; min-width: 0; }
-.why { padding-bottom: 8px; font-size: 14px; }
-.why dl { margin: 0; }
-.why dl div { display: flex; justify-content: space-between; gap: 16px; padding: 1px 0; }
-.why dt { min-width: 0; color: var(--muted); }
-.why dd { margin: 0; font-variant-numeric: tabular-nums; }
-.why .total { display: flex; justify-content: space-between; margin: 4px 0; padding-top: 4px; border-top: 1px solid var(--border); font-weight: 600; }
-.why small { display: block; margin-top: 2px; color: var(--muted); }
-
 /* L'info-bulle ne doit pas intercepter la souris, sinon elle clignote. */
 .tip { pointer-events: none; font: 14px/1.4 Archivo, sans-serif; }
 .tip .maplibregl-popup-content {
@@ -138,17 +95,6 @@ button { cursor: pointer; }
 .tip .why { padding: 0; margin-top: 4px; }
 .tip-title { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; font-size: 15px; }
 .tip-platform { margin-top: 8px; }
-
-.rows { margin: 12px 0 0; padding: 0; list-style: none; }
-.rows li {
-  display: flex; align-items: center; gap: 10px; padding: 9px 0;
-  border-top: 1px solid var(--border);
-}
-.rows .label { flex: 1; min-width: 0; }
-.rows .when { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.rows small { display: block; color: var(--muted); }
-small.late, .late { color: var(--late); }
-small.good, .good { color: var(--good); }
 
 /* Laisse les contrôles de la carte et l'attribution visibles. */
 .maplibregl-ctrl-top-right { top: 104px; }
