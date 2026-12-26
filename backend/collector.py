@@ -21,9 +21,8 @@ import redis.asyncio as aioredis
 from google.protobuf.message import DecodeError
 
 from . import context as ctx
-from . import db, events as ev, history, jobs, live, realtime, sources
-from .crowding import Crowding
-from .fleet import model_of
+from . import db, events as ev, history, jobs, live, parameters, realtime, sources
+from .crowding import CANCELED, Crowding
 from .gtfs import Network, load_network
 from .relief import relief
 from .ridership import PARIS, Demand, load_ridership, service_time, station_key
@@ -38,6 +37,7 @@ LIVE_MINIMUM_S = 30  # la TaM publie parfois en retard : ne pas revenir aussitô
 NIGHT_PERIOD_S = 300
 NIGHT_TTL_S = 660
 ALERTS_PERIOD_S = 300
+PARAMETERS_PERIOD_S = 300
 SNCF_DELAYS_PERIOD_S = 300
 WEATHER_PERIOD_S = 3600
 SHOWS_PERIOD_S = 6 * 3600
@@ -209,6 +209,28 @@ def _network_rows(gtfs_zip: bytes, network: Network) -> tuple[list, list]:
     return lines, stops
 
 
+def _weather_params_changed(old: parameters.ContextParams, new: parameters.ContextParams) -> bool:
+    return (
+        old.rain,
+        old.heavy_rain,
+        old.heat,
+        old.storm,
+        old.rain_mm,
+        old.heavy_rain_mm,
+        old.heat_c,
+        old.storm_kmh,
+    ) != (
+        new.rain,
+        new.heavy_rain,
+        new.heat,
+        new.storm,
+        new.rain_mm,
+        new.heavy_rain_mm,
+        new.heat_c,
+        new.storm_kmh,
+    )
+
+
 def _compute_live_payloads(
     crowding: Crowding,
     context: ctx.Context,
@@ -219,20 +241,21 @@ def _compute_live_payloads(
     vehicles_fresh: bool,
     updates_fresh: bool,
     now: float,
+    params: parameters.Parameters = parameters.DEFAULTS,
 ) -> tuple[dict | None, dict | None, dict | None]:
     """Exécute Crowding.refresh puis prépare les structures Redis (thread-safe)."""
     lengths = {
-        e.vehicle.trip.trip_id: (model_of(e.vehicle.vehicle.id) or {}).get("length")
+        e.vehicle.trip.trip_id: (params.model_of(e.vehicle.vehicle.id) or {}).get("length")
         for e in (feed.entity if feed else ())
         if e.HasField("vehicle")
     }
-    crowding.refresh(updates, network, realtime.event_time, lengths, now)
+    crowding.refresh(updates, network, realtime.event_time, lengths, now, params=params, context=context)
     ridership = crowding.demand.ridership
-    events_now = context.current_events(ridership, now)
+    events_now = context.current_events(ridership, now, params=params)
 
     vehicles_payload = None
     if vehicles_fresh and feed is not None:
-        v_list = realtime.vehicles(feed, updates, network, now)
+        v_list = realtime.vehicles(feed, updates, network, now, model_of=params.model_of)
         for vehicle in v_list:
             vehicle["crowding"] = crowding.on_board(vehicle["trip"], now)
             vehicle["why"] = crowding.why_on_board(vehicle["trip"], network, now)
@@ -240,7 +263,7 @@ def _compute_live_payloads(
             "time": feed.header.timestamp,
             "vehicles": v_list,
             "events": events_now,
-            "conditions": jobs.conditions(ridership, context, now),
+            "conditions": jobs.conditions(ridership, context, now, params=params),
         }
 
     departures_map = None
@@ -288,6 +311,8 @@ class Collector:
         self.clock = clock
         self.sleep = sleep
         self.ridership = ridership if ridership is not None else load_ridership()
+        self.params: parameters.Parameters = parameters.DEFAULTS
+        self._param_warnings: dict[str, str] = {}
         self.context = ctx.Context()
         self.crowding = Crowding(Demand(self.ridership, self.context))
         self.tam = tam if tam is not None else TamClient(client, clock=clock)
@@ -299,6 +324,8 @@ class Collector:
         self.starts: dict[str, int] = {}
         self.tracker = history.PassageTracker(self.starts)
         self.trains: dict[date, list] = {}
+        self._sncf_feed = None
+        self._sncf_feed_day: date | None = None
         self.known_events: dict[str, list] = {}
         self._venues: list[ev.Venue] = []
         self._venues_retry_at = float("-inf")
@@ -645,10 +672,13 @@ class Collector:
             return
 
         now = self.clock()
+        params = self.params
         lines, stops = await asyncio.to_thread(_network_rows, self.gtfs_zip, self.network)
         planned = await asyncio.to_thread(history.planned_trips, self.gtfs_zip, self.network, day)
         network_doc = _json_bytes(self.network.to_json())
-        relief_doc = _json_bytes(await asyncio.to_thread(relief, self.network, self.ridership, day))
+        relief_doc = _json_bytes(
+            await asyncio.to_thread(relief, self.network, self.ridership, day, params.ridership)
+        )
         timetable_doc = _json_bytes(
             await asyncio.to_thread(timetable, self.gtfs_zip, self.network, day)
         )
@@ -665,8 +695,180 @@ class Collector:
         self._published_network = self.network
         self._network_dirty = False
 
+    async def run_parameters(self, *, recompute: bool = True) -> bool:
+        """Relit les paramètres en base ; recalcule sans appel externe si quelque chose change."""
+        started = self.clock()
+        if await self.check_lock() == "lost":
+            return False
+        if self.pool is None:
+            return False
+        if self._lock_state != "held":
+            await self._record_status(
+                "parametres", started, False, "PostgreSQL indisponible", continuous=True
+            )
+            return False
+
+        try:
+            now_dt = _utc(self.clock())
+            rows = await db.load_parameters(self.pool, now_dt)
+        except DB_ERRORS as err:
+            log.warning(
+                "Lecture des paramètres impossible (%s), dernier instantané conservé",
+                short_error(err),
+            )
+            await self._record_status(
+                "parametres", started, False, short_error(err), continuous=True
+            )
+            return False
+
+        new_params, warnings = parameters.build_parameters(
+            vehicles=rows["vehicles"],
+            rail_stations=rows["rail_stations"],
+            clubs=rows["clubs"],
+            settings=rows["settings"],
+            now=now_dt,
+        )
+        parameters.log_warnings(warnings, self._param_warnings)
+
+        old_params = self.params
+        changed = new_params != old_params
+        if changed and recompute:
+            await self._apply_parameters(old_params, new_params)
+        elif changed:
+            self.params = new_params
+
+        await self._record_status("parametres", started, True, None, continuous=True)
+        return changed
+
+    async def _apply_parameters(
+        self,
+        old: parameters.Parameters,
+        new: parameters.Parameters,
+    ) -> None:
+        """Recalcule localement (sans appel externe) ce qui dépend des paramètres modifiés."""
+        today = service_time(self.clock())[0]
+        pool = self._active_pool()
+        now_dt = _utc(self.clock())
+
+        new_weather = None
+        if _weather_params_changed(old.context, new.context):
+            meteo = await jobs._read_stored(pool, "meteo", self._doc_cache)
+            if meteo is not None:
+                try:
+                    new_weather = ctx.parse_weather(meteo[0], params=new.context)
+                except Exception as err:
+                    log.warning("Recalcul météo impossible : %r", err)
+
+        rail_source_changed = (
+            old.rail_stops != new.rail_stops
+            or old.context.train_weights != new.context.train_weights
+        )
+        rail_timing_changed = (
+            old.context.before_train_min != new.context.before_train_min
+            or old.context.after_train_min != new.context.after_train_min
+        )
+        new_scheduled = None
+        new_trains = None
+        new_rail_state = None
+        if rail_source_changed or rail_timing_changed:
+            try:
+                if rail_source_changed or today not in self.trains:
+                    sncf = await jobs._read_stored(pool, "sncf.zip", self._doc_cache)
+                    if sncf is not None:
+                        new_scheduled = (
+                            await asyncio.to_thread(ctx.parse_trains, sncf[0], [today], new)
+                        )[today]
+                else:
+                    new_scheduled = self.trains[today]
+                if new_scheduled is not None:
+                    if self._sncf_feed is not None and self._sncf_feed_day == today:
+                        new_trains = ctx.apply_delays(new_scheduled, self._sncf_feed, CANCELED)
+                    else:
+                        new_trains = new_scheduled
+                    new_rail_state = await asyncio.to_thread(ctx.build_rail, new_trains, today, new)
+            except Exception as err:
+                log.warning("Recalcul trains impossible : %r", err)
+
+        new_events: dict[str, list] = {}
+        loaded_venues: list[ev.Venue] | None = None
+        if old.events != new.events and self.network is not None:
+            stations = self._tram_stations()
+            venues = self._venues
+            if not venues:
+                lieux_doc = await jobs._read_stored(pool, "lieux", self._doc_cache)
+                if lieux_doc is not None:
+                    try:
+                        loaded_venues = [
+                            jobs.load_venue(row)
+                            for row in json.loads(lieux_doc[0].decode("utf-8"))
+                        ]
+                        venues = loaded_venues
+                    except Exception as err:
+                        log.warning("Lecture lieux pour recalcul événements impossible : %r", err)
+
+            shows_doc = await jobs._read_stored(pool, "spectacles", self._doc_cache)
+            if shows_doc is not None and venues:
+                try:
+                    new_events["spectacles"] = ev.parse_agenda(
+                        shows_doc[0], venues, stations, params=new.events
+                    )
+                except Exception as err:
+                    log.warning("Recalcul spectacles impossible : %r", err)
+
+            matches_doc = await jobs._read_stored(pool, "matchs", self._doc_cache)
+            if matches_doc is not None:
+                try:
+                    rows = json.loads(matches_doc[0].decode("utf-8"))
+                    events = [
+                        ev.match_event(
+                            r["match"], jobs.load_venue(r["ground"]), venues, stations, params=new.events
+                        )
+                        for r in rows
+                    ]
+                    new_events["matchs"] = [e for e in events if e]
+                except Exception as err:
+                    log.warning("Recalcul matchs impossible : %r", err)
+
+            fairs_doc = await jobs._read_stored(pool, "marches", self._doc_cache)
+            if fairs_doc is not None:
+                try:
+                    rows = json.loads(fairs_doc[0].decode("utf-8"))
+                    new_events["marches"] = ev.fairs(rows, stations, today, params=new.events)
+                except Exception as err:
+                    log.warning("Recalcul marchés impossible : %r", err)
+
+        # Bascule atomique en mémoire (aucun await ici) : paramètres et contexte restent cohérents.
+        self.params = new
+        if loaded_venues is not None and not self._venues:
+            self._venues = loaded_venues
+        if new_weather is not None:
+            self.context.weather = new_weather
+        if new_scheduled is not None and new_rail_state is not None:
+            self.trains = {today: new_scheduled}
+            self.context.set_rail(*new_rail_state)
+        if new_events:
+            for src, items in new_events.items():
+                self.known_events[src] = items
+                if src == "marches":
+                    self._fairs_day = today
+            self._merge_events()
+
+        if rail_source_changed and new_trains is not None:
+            await self._save_trains(today, new_trains, now_dt)
+        for src, items in new_events.items():
+            await self._save_events(src, items, now_dt)
+        if old.ridership != new.ridership and self.network is not None and pool is not None:
+            try:
+                relief_doc = _json_bytes(
+                    await asyncio.to_thread(relief, self.network, self.ridership, today, new.ridership)
+                )
+                await db.save_document(pool, "relief", relief_doc, None, now_dt)
+            except DB_ERRORS as err:
+                log.warning("Mise à jour document relief reportée (%s)", short_error(err))
+                self._network_dirty = True
+
     async def bootstrap(self) -> bool:
-        """Initialise l'état au démarrage : partitions, pause, crowding, réseau (sans appel inutile)."""
+        """Initialise l'état au démarrage : paramètres, partitions, pause, crowding, réseau."""
         if self.pool is not None:
             try:
                 await self._ensure_day_partitions(_utc(self.clock()).date())
@@ -674,6 +876,7 @@ class Collector:
             except DB_ERRORS as err:
                 log.warning("Initialisation PostgreSQL différée : %r", err)
 
+        await self.run_parameters(recompute=False)
         await self._restore_pause()
         await self._restore_state()
         await self._load_tracks(force=False)
@@ -751,6 +954,7 @@ class Collector:
     async def restore_context(self) -> None:
         """Reconstruit le contexte depuis `documents` au démarrage, sans appel externe."""
         today = service_time(self.clock())[0]
+        params = self.params
         pool = self._active_pool()
         docs: dict[str, bytes] = {}
         for name in ("meteo", "sncf.zip", "lieux", "spectacles", "matchs", "marches"):
@@ -760,15 +964,17 @@ class Collector:
 
         if "meteo" in docs:
             try:
-                self.context.weather = ctx.parse_weather(docs["meteo"])
+                self.context.weather = ctx.parse_weather(docs["meteo"], params=params.context)
             except Exception as err:
                 log.warning("Document meteo illisible ignoré : %r", err)
 
         if "sncf.zip" in docs:
             try:
-                scheduled = (await asyncio.to_thread(ctx.parse_trains, docs["sncf.zip"], [today]))[today]
+                scheduled = (
+                    await asyncio.to_thread(ctx.parse_trains, docs["sncf.zip"], [today], params)
+                )[today]
                 self.trains = {today: scheduled}
-                await asyncio.to_thread(self.context.set_trains, scheduled, today)
+                await asyncio.to_thread(self.context.set_trains, scheduled, today, params)
             except Exception as err:
                 log.warning("Document sncf.zip illisible ignoré : %r", err)
 
@@ -783,7 +989,7 @@ class Collector:
         if "spectacles" in docs and self._venues and self.network is not None:
             try:
                 self.known_events["spectacles"] = ev.parse_agenda(
-                    docs["spectacles"], self._venues, stations
+                    docs["spectacles"], self._venues, stations, params=params.events
                 )
             except Exception as err:
                 log.warning("Document spectacles illisible ignoré : %r", err)
@@ -792,7 +998,9 @@ class Collector:
             try:
                 rows = json.loads(docs["matchs"].decode("utf-8"))
                 events = [
-                    ev.match_event(r["match"], jobs.load_venue(r["ground"]), self._venues, stations)
+                    ev.match_event(
+                        r["match"], jobs.load_venue(r["ground"]), self._venues, stations, params=params.events
+                    )
                     for r in rows
                 ]
                 self.known_events["matchs"] = [e for e in events if e]
@@ -802,7 +1010,7 @@ class Collector:
         if "marches" in docs and self.network is not None:
             try:
                 rows = json.loads(docs["marches"].decode("utf-8"))
-                self.known_events["marches"] = ev.fairs(rows, stations, today)
+                self.known_events["marches"] = ev.fairs(rows, stations, today, params=params.events)
                 self._fairs_day = today
             except Exception as err:
                 log.warning("Document marches illisible ignoré : %r", err)
@@ -813,6 +1021,7 @@ class Collector:
     async def refresh_service_day(self, day: date | None = None) -> None:
         """Recalcule trains et marchés au changement de jour de service (5 h), sans téléchargement."""
         today = service_time(self.clock())[0] if day is None else day
+        params = self.params
         pool = self._active_pool()
         now_dt = _utc(self.clock())
 
@@ -820,9 +1029,11 @@ class Collector:
             sncf = await jobs._read_stored(pool, "sncf.zip", self._doc_cache)
             if sncf is not None:
                 try:
-                    scheduled = (await asyncio.to_thread(ctx.parse_trains, sncf[0], [today]))[today]
+                    scheduled = (
+                        await asyncio.to_thread(ctx.parse_trains, sncf[0], [today], params)
+                    )[today]
                     self.trains = {today: scheduled}
-                    await asyncio.to_thread(self.context.set_trains, scheduled, today)
+                    await asyncio.to_thread(self.context.set_trains, scheduled, today, params)
                     await self._save_trains(today, scheduled, now_dt)
                 except Exception as err:
                     log.warning("Recalcul trains pour %s impossible : %r", today, err)
@@ -832,7 +1043,7 @@ class Collector:
             if fairs_doc is not None:
                 try:
                     rows = json.loads(fairs_doc[0].decode("utf-8"))
-                    events = ev.fairs(rows, self._tram_stations(), today)
+                    events = ev.fairs(rows, self._tram_stations(), today, params=params.events)
                     self.known_events["marches"] = events
                     self._fairs_day = today
                     self._merge_events()
@@ -1071,17 +1282,20 @@ class Collector:
         if vehicles_fresh or updates_fresh:
             feed_for_sim = self._vehicles_feed if vehicles_fresh else None
             updates_for_sim = self._trip_updates if updates_fresh else {}
+            params_snap = self.params
+            ctx_snap = self.context.snapshot()
 
             vehicles_payload, departures_map, trips_map = await asyncio.to_thread(
                 _compute_live_payloads,
                 self.crowding,
-                self.context,
+                ctx_snap,
                 self.network,
                 feed_for_sim,
                 updates_for_sim,
                 vehicles_fresh=vehicles_fresh,
                 updates_fresh=updates_fresh,
                 now=now,
+                params=params_snap,
             )
 
             # Mode nuit : aucun véhicule dans le flux.
@@ -1209,6 +1423,7 @@ class Collector:
                             today,
                             clock=self.clock,
                             cache=self._doc_cache,
+                            params=self.params,
                         )
                         self._queue_doc_if_needed("sncf.zip", sncf_res)
                         self.trains = {today: scheduled}
@@ -1218,14 +1433,18 @@ class Collector:
                             )
             scheduled = self.trains[today]
             try:
-                trains = await jobs.apply_sncf_delays(self.client, scheduled)
+                feed = await jobs.fetch_sncf_delays(self.client)
+                self._sncf_feed = feed
+                self._sncf_feed_day = today
+                scheduled = self.trains.get(today, scheduled)
+                trains = ctx.apply_delays(scheduled, feed, CANCELED)
             except Exception as err:
                 log.warning("Retards SNCF indisponibles, horaires prévus utilisés : %r", err)
                 if self._trains_delays_day != today:
-                    await asyncio.to_thread(self.context.set_trains, scheduled, today)
+                    await asyncio.to_thread(self.context.set_trains, scheduled, today, self.params)
                 await self._record_status("sncf-retards", started, False, short_error(err), continuous=True)
                 return self._fail_delay("sncf-retards", SNCF_DELAYS_PERIOD_S)
-            await asyncio.to_thread(self.context.set_trains, trains, today)
+            await asyncio.to_thread(self.context.set_trains, trains, today, self.params)
             self._trains_delays_day = today
             await self._save_trains(today, trains, _utc(self.clock()))
             self._reset_failures("sncf-retards")
@@ -1243,13 +1462,17 @@ class Collector:
             return float(LOCK_RETRY_S)
         await self._flush_context_pending()
         try:
+            params = self.params
             weather, rows, res = await jobs.load_weather(
                 self._active_pool(),
                 self.client,
                 max_age_s=0 if force else jobs.WEATHER_MAX_AGE_S,
                 clock=self.clock,
                 cache=self._doc_cache,
+                params=params,
             )
+            if self.params.context != params.context:
+                weather = ctx.parse_weather(_json_bytes(res.value), params=self.params.context)
             self.context.weather = weather
             self._queue_doc_if_needed("meteo", res)
             if res.error is not None:
@@ -1333,6 +1556,7 @@ class Collector:
                 max_age_s=0 if force else jobs.SHOWS_MAX_AGE_S,
                 clock=self.clock,
                 cache=self._doc_cache,
+                params=self.params,
             )
             self.known_events["spectacles"] = events
             self._merge_events()
@@ -1398,6 +1622,7 @@ class Collector:
         today = service_time(self.clock())[0]
         try:
             async with self._sncf_lock:
+                params = self.params
                 trains, res = await jobs.load_sncf_schedule(
                     self._active_pool(),
                     self.client,
@@ -1405,10 +1630,11 @@ class Collector:
                     max_age_s=0 if force else jobs.SNCF_MAX_AGE_S,
                     clock=self.clock,
                     cache=self._doc_cache,
+                    params=params,
                 )
             self.trains = {today: trains}
             if self._trains_delays_day != today:
-                await asyncio.to_thread(self.context.set_trains, trains, today)
+                await asyncio.to_thread(self.context.set_trains, trains, today, params)
             self._queue_doc_if_needed("sncf.zip", res)
             if res.error is not None:
                 await self._record_status(
@@ -1462,6 +1688,7 @@ class Collector:
                 clock=self.clock,
                 sleep=self.sleep,
                 cache=self._doc_cache,
+                params=self.params,
             )
             self.known_events["matchs"] = events
             self._merge_events()
@@ -1504,6 +1731,7 @@ class Collector:
                 max_age_s=0 if force else jobs.FAIRS_MAX_AGE_S,
                 clock=self.clock,
                 cache=self._doc_cache,
+                params=self.params,
             )
             self.known_events["marches"] = events
             self._fairs_day = today
@@ -1586,6 +1814,7 @@ class Collector:
 
     def build_scheduler(self) -> Scheduler:
         sched = Scheduler(clock=self.clock)
+        sched.add_periodic("parametres", PARAMETERS_PERIOD_S, self.run_parameters)
         sched.add_daily("purge", 3, 30, self.run_purge)
         sched.add_daily("tam-gtfs", 4, 0, lambda: self.run_tam_gtfs(force=True))
         sched.add_daily("sncf-gtfs", 4, 15, lambda: self.run_sncf_gtfs(force=True))

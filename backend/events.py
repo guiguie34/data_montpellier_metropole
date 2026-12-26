@@ -5,7 +5,7 @@
 - matchs : TheSportsDB ;
 - lieux : Wikidata (position, capacité) ; à défaut, la capacité est déduite de l'emprise du bâtiment (IGN).
 
-Les nombres ci-dessous sont des hypothèses générales, jamais propres à un événement.
+Les nombres ci-dessous sont des hypothèses par défaut, modifiables en base (`clubs` et `settings`).
 """
 
 import csv
@@ -18,12 +18,13 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
+from .parameters import DEFAULTS, EventsParams
 from .ridership import PARIS
 
 CENTRE = (43.6, 3.88)
 RADIUS_KM = 12
 CITY = "Montpellier"
-CLUBS = (CITY, *(f"{CITY} {sport}" for sport in ("Rugby", "Handball", "Volley")))
+CLUBS = DEFAULTS.clubs
 
 AGENDA_URL = (
     "https://public.opendatasoft.com/api/explore/v2.1/catalog/datasets/"
@@ -35,18 +36,17 @@ SPORT_URL = "https://www.thesportsdb.com/api/v1/json/123/"  # clé publique de d
 WIKIDATA_URL = "https://query.wikidata.org/sparql"
 BUILDINGS_URL = "https://data.geopf.fr/wfs/ows"
 
-# --- Hypothèses, à ajuster avec des observations. ---
-FILLING = 0.6  # remplissage d'une salle ou d'un stade
-TRAM_SHARE, TRAM_REACH_M = 0.42, 1400  # part venant en tram au pied de l'arrêt, puis son recul
-MAX_WALK_M = 2000
-NEAR_STOP_M = 150  # les arrêts à peine plus loin que le plus proche se partagent le public
-# 500 000 visiteurs, 94 chalets et 33 jours au marché de Noël 2025 (dossier de la Ville).
-VISITORS_PER_STAND = 160
-WEEKEND = 1.6  # affluence d'un samedi ou dimanche par rapport à la semaine
-OPENING = (10.5, 21.5)  # heures d'un marché quand la source ne les donne pas
-MATCH_MIN = 115
-MAX_SHOW_HOURS = 5  # au-delà, c'est une exposition ou un salon : pas de pic
-MIN_CROWD = 40  # voyageurs ; en dessous, l'effet est invisible
+# --- Hypothèses par défaut (modifiables en base dans `settings`, domaine `events.*`). ---
+FILLING = DEFAULTS.events.filling
+TRAM_SHARE, TRAM_REACH_M = DEFAULTS.events.tram_share, DEFAULTS.events.tram_reach_m
+MAX_WALK_M = DEFAULTS.events.max_walk_m
+NEAR_STOP_M = DEFAULTS.events.near_stop_m
+VISITORS_PER_STAND = DEFAULTS.events.visitors_per_stand
+WEEKEND = DEFAULTS.events.weekend
+OPENING = DEFAULTS.events.opening
+MATCH_MIN = DEFAULTS.events.match_min
+MAX_SHOW_HOURS = DEFAULTS.events.max_show_hours
+MIN_CROWD = DEFAULTS.events.min_crowd
 # ---
 
 NOT_A_SHOW = re.compile(r"don du sang|exposition|visite|stage|atelier|salon|congr[eè]s", re.I)
@@ -179,20 +179,32 @@ def find_venue(name: str, venues: list) -> Venue | None:
 # ---------- Public ----------
 
 
-def reach(lat: float, lon: float, stations: list) -> tuple:
+def reach(lat: float, lon: float, stations: list, params: EventsParams | None = None) -> tuple:
     """Arrêts de tram où descend le public, et part de ce public qui vient en tram."""
+    p = DEFAULTS.events if params is None else params
     near = sorted((meters(lat, lon, y, x), key) for key, y, x in stations)
-    if not near or near[0][0] > MAX_WALK_M:
+    if not near or near[0][0] > p.max_walk_m:
         return (), 0.0
     closest = near[0][0]
-    stops = tuple(sorted({key for far, key in near if far <= closest + NEAR_STOP_M}))
-    return stops, TRAM_SHARE * math.exp(-closest / TRAM_REACH_M)
+    stops = tuple(sorted({key for far, key in near if far <= closest + p.near_stop_m}))
+    return stops, p.tram_share * math.exp(-closest / p.tram_reach_m)
 
 
-def gathering(title, venue, capacity, lat, lon, start, end, stations) -> Event | None:
-    stops, share = reach(lat, lon, stations)
-    crowd = (capacity or 0) * FILLING * share
-    return Event(title, venue, stops, crowd, start, end) if crowd >= MIN_CROWD else None
+def gathering(
+    title,
+    venue,
+    capacity,
+    lat,
+    lon,
+    start,
+    end,
+    stations,
+    params: EventsParams | None = None,
+) -> Event | None:
+    p = DEFAULTS.events if params is None else params
+    stops, share = reach(lat, lon, stations, params=p)
+    crowd = (capacity or 0) * p.filling * share
+    return Event(title, venue, stops, crowd, start, end) if crowd >= p.min_crowd else None
 
 
 # ---------- Spectacles ----------
@@ -209,7 +221,13 @@ def agenda_params(now: float) -> dict:
     }
 
 
-def parse_agenda(content: bytes, venues: list, stations: list) -> list:
+def parse_agenda(
+    content: bytes,
+    venues: list,
+    stations: list,
+    params: EventsParams | None = None,
+) -> list:
+    p = DEFAULTS.events if params is None else params
     events = []
     for record in json.loads(content)["results"]:
         title = (record["title_fr"] or "").strip()
@@ -218,22 +236,32 @@ def parse_agenda(content: bytes, venues: list, stations: list) -> list:
             continue
         for timing in json.loads(record["timings"] or "[]"):
             start, end = (datetime.fromisoformat(timing[k]).timestamp() for k in ("begin", "end"))
-            if 0 < end - start <= MAX_SHOW_HOURS * 3600:
-                events.append(gathering(title, venue.name, venue.capacity, venue.lat, venue.lon, start, end, stations))
+            if 0 < end - start <= p.max_show_hours * 3600:
+                events.append(
+                    gathering(title, venue.name, venue.capacity, venue.lat, venue.lon, start, end, stations, params=p)
+                )
     return [e for e in events if e]
 
 
 # ---------- Marchés, foires, salons ----------
 
 
-def opening(description: str) -> tuple:
-    """Heures données dans le texte s'il n'y en a qu'une plage, sinon des heures habituelles."""
+def opening(description: str, default: tuple | None = OPENING) -> tuple | None:
+    """Heures données dans le texte s'il n'y en a qu'une plage, sinon `default`."""
     found = {tuple(int(v or 0) for v in m) for m in HOURS.findall(description)}
     if len(found) == 1:
         h1, m1, h2, m2 = found.pop()
         if 0 <= h1 < h2 <= 23 and m1 < 60 and m2 < 60:
             return h1 + m1 / 60, h2 + m2 / 60
-    return OPENING
+    return default
+
+
+def _day_hour_timestamp(day: date, hour: float) -> float:
+    total_min = round(hour * 60)
+    h, m = divmod(total_min, 60)
+    if h >= 24:
+        return datetime.combine(day + timedelta(days=1), time(0, 0), PARIS).timestamp()
+    return datetime.combine(day, time(h, m), PARIS).timestamp()
 
 
 def parse_tourism(lines) -> list:
@@ -250,28 +278,33 @@ def parse_tourism(lines) -> list:
         found.append({
             "title": re.sub(r"\s+", " ", row["Nom_du_POI"]).strip(' "'),
             "place": row["Adresse_postale"] or row["Code_postal_et_commune"].split("#")[-1],
-            "lat": lat, "lon": lon, "stands": int(stands[1]), "hours": opening(row["Description"]),
+            "lat": lat, "lon": lon, "stands": int(stands[1]), "hours": opening(row["Description"], default=None),
             "periods": [p.split("<->") for p in row["Periodes_regroupees"].split("|") if "<->" in p],
         })
     return found
 
 
-def fairs(records: list, stations: list, first: date, days: int = 3) -> list:
+def fairs(
+    records: list,
+    stations: list,
+    first: date,
+    days: int = 3,
+    params: EventsParams | None = None,
+) -> list:
     """Une occurrence par jour d'ouverture ; les jours de fermeture sont absents de la source."""
+    p = DEFAULTS.events if params is None else params
     events = []
-    week = 5 + 2 * WEEKEND
+    week = 5 + 2 * p.weekend
     for record in records:
-        stops, share = reach(record["lat"], record["lon"], stations)
+        stops, share = reach(record["lat"], record["lon"], stations, params=p)
+        hours = record["hours"] or p.opening
         for day in (first + timedelta(n) for n in range(days)):
             if not any(a <= day.isoformat() <= b for a, b in record["periods"]):
                 continue
-            weight = 7 / week * (WEEKEND if day.weekday() >= 5 else 1)
-            crowd = record["stands"] * VISITORS_PER_STAND * weight * share
-            midnight = datetime.combine(day, time(), PARIS)
-            start, end = (
-                midnight.replace(hour=int(h), minute=round(h % 1 * 60)).timestamp() for h in record["hours"]
-            )
-            if crowd >= MIN_CROWD:
+            weight = 7 / week * (p.weekend if day.weekday() >= 5 else 1)
+            crowd = record["stands"] * p.visitors_per_stand * weight * share
+            start, end = (_day_hour_timestamp(day, h) for h in hours)
+            if crowd >= p.min_crowd:
                 events.append(Event(tidy(record["title"]), tidy(record["place"]), stops, crowd, start, end, True))
     return events
 
@@ -330,14 +363,21 @@ MATCH_FIELDS = ("idEvent", "idVenue", "strTimestamp", "strHomeTeam", "strAwayTea
 SPORTS = {"Soccer": "Football", "Rugby": "Rugby", "Handball": "Handball", "Volleyball": "Volley"}
 
 
-def match_event(match: dict, ground: Venue, venues: list, stations: list) -> Event | None:
+def match_event(
+    match: dict,
+    ground: Venue,
+    venues: list,
+    stations: list,
+    params: EventsParams | None = None,
+) -> Event | None:
+    p = DEFAULTS.events if params is None else params
     known = next((v for name in (ground.name, *ground.aliases) if (v := find_venue(name, venues))), ground)
     lat, lon = (known.lat, known.lon) if known.lat else (ground.lat, ground.lon)
     start = kickoff(match)
     sport = SPORTS.get(match["strSport"], match["strSport"])
     title = f"{sport} : {match['strHomeTeam']} - {match['strAwayTeam']}"
     capacity = ground.capacity or known.capacity
-    return gathering(title, known.name, capacity, lat, lon, start, start + MATCH_MIN * 60, stations)
+    return gathering(title, known.name, capacity, lat, lon, start, start + p.match_min * 60, stations, params=p)
 
 
 # ---------- Ensemble ----------

@@ -1,6 +1,7 @@
 """Accès PostgreSQL : migrations, partitions, historique et verrou du collecteur."""
 
 import asyncio
+import json
 import os
 import re
 import sys
@@ -550,6 +551,51 @@ async def load_line_ids(pool: asyncpg.Pool) -> set[str]:
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT id FROM lines")
     return {row["id"] for row in rows}
+
+
+async def load_parameters(pool: asyncpg.Pool, now: datetime) -> dict:
+    """Lit les cinq tables de paramétrage dans une transaction répétable en lecture seule."""
+    now_dt = _to_dt(now)
+    async with pool.acquire() as conn:
+        async with conn.transaction(isolation="repeatable_read", readonly=True):
+            vehicles = await conn.fetch(
+                """
+                SELECT v.id, v.livery, m.maker, m.name, m.energy, m.length, m.years
+                FROM vehicles v
+                JOIN vehicle_models m ON m.id = v.model_id
+                ORDER BY v.id
+                """
+            )
+            rail_stations = await conn.fetch(
+                """
+                SELECT id, stop_key, boarding_share, alighting_share
+                FROM rail_stations
+                ORDER BY id, stop_key
+                """
+            )
+            clubs = await conn.fetch("SELECT name FROM clubs ORDER BY name")
+            settings = await conn.fetch(
+                """
+                SELECT DISTINCT ON (key) key, valid_from, value
+                FROM settings
+                WHERE valid_from <= $1
+                ORDER BY key, valid_from DESC
+                """,
+                now_dt,
+            )
+    return {
+        "vehicles": [dict(row) for row in vehicles],
+        "rail_stations": [dict(row) for row in rail_stations],
+        "clubs": [row["name"] for row in clubs],
+        "settings": [
+            {
+                "key": row["key"],
+                "valid_from": row["valid_from"],
+                "value": json.loads(row["value"]) if isinstance(row["value"], str) else row["value"],
+            }
+            for row in settings
+        ],
+    }
 
 
 async def record_run(

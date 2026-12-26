@@ -60,6 +60,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | --- | --- | --- |
 | `tam-live` | `VehiclePosition.pb` et `TripUpdate.pb` (TaM) | ~35 s (`next_delay`), 300 s la nuit (0 véhicule) |
 | `tam-alertes` | `Alert.pb` (TaM) | 300 s (5 min) |
+| `parametres` | PostgreSQL (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | 300 s (5 min, relu dès le démarrage) |
 | `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
 | `meteo` | Open-Meteo | 3600 s (1 h) |
 | `spectacles` | OpenAgenda | 6 h |
@@ -87,6 +88,48 @@ servent encore).
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
 | Positions (`positions`, partitionnée par jour) | PostgreSQL | 14 jours |
 | Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
+| Paramètres (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | PostgreSQL | Sans purge (`settings` horodaté par `valid_from`) |
+
+### Modifier un paramètre
+
+Le parc de véhicules, les gares SNCF, les clubs suivis et toutes les hypothèses chiffrées sont
+stockés dans PostgreSQL et relus par le collecteur toutes les **5 minutes** (tâche `parametres`),
+sans redémarrage ni redéploiement.
+
+- **Ajouter un véhicule** (par exemple une nouvelle rame sur un modèle existant) :
+  ```sql
+  INSERT INTO vehicles (id, model_id, livery)
+  SELECT '2131', id, 'foliage'
+  FROM vehicle_models
+  WHERE maker = 'CAF' AND name = 'Urbos 100X';
+  ```
+- **Changer un coefficient tout de suite** (chaque clé retient la ligne au plus grand `valid_from <= now()`) :
+  ```sql
+  INSERT INTO settings (key, valid_from, value, note)
+  VALUES ('ridership.saturday', now(), '0.82'::jsonb, 'Ajustement après comptages du samedi');
+  ```
+- **Programmer un changement à une date future** (il s'appliquera seul à l'heure dite) :
+  ```sql
+  INSERT INTO settings (key, valid_from, value, note)
+  VALUES ('crowding.crush', '2027-09-01 00:00:00+02', '1.3'::jsonb, 'Nouveau seuil à la rentrée');
+  ```
+- **Revenir en arrière** (supprimer la ligne récente pour restaurer l'entrée précédente, ou en insérer une nouvelle) :
+  ```sql
+  DELETE FROM settings
+  WHERE key = 'ridership.saturday' AND valid_from > '2000-01-01 00:00:00+00';
+  ```
+
+**Délai de prise en compte** : 5 min au plus pour que le collecteur relise la base. Dès qu'une
+valeur change, il recalcule localement (sans appel externe) la météo, les trains, les événements et
+le document `relief` si besoin ; le direct et l'affluence l'appliquent au relevé suivant (~35 s),
+l'API relit `relief` sous 60 s, et `clubs` prend effet au prochain relevé des matchs.
+
+**Valeur invalide ou panne** : une clé absente, une table vide ou une valeur invalide (mauvais
+type, `NaN`, part hors de `[0, 1]`, bornes non croissantes, diviseur nul ou négatif) retombe sur
+la valeur par défaut du code pour **cette clé uniquement**, avec un avertissement journalisé une
+seule fois tant que l'erreur ne change pas ; les autres clés continuent de s'appliquer et une clé
+inconnue est ignorée avec avertissement. Si PostgreSQL est injoignable, le collecteur garde le
+dernier instantané connu.
 
 ### Fichiers
 
@@ -96,7 +139,8 @@ servent encore).
 | `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) stockées dans `documents` |
 | `backend/tam.py` | Client HTTP unique vers la TaM (304 conditionnel, pause partagée sur 429) |
 | `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |
-| `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, verrou) |
+| `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, paramètres, verrou) |
+| `backend/parameters.py` | Instantané immuable des paramètres en base, valeurs par défaut et validation |
 | `backend/history.py` | Suivi des passages, courses prévues/observées et positions à archiver |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
@@ -106,7 +150,7 @@ servent encore).
 | `backend/crowding.py` | Simulation des trams et des quais, y compris les rames pleines |
 | `backend/season.json` | Effet de chaque jour du calendrier sur les trajets (généré) |
 | `backend/events.py` | Spectacles, marchés, salons et matchs, tirés de sources publiques |
-| `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (table à tenir à jour) |
+| `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (valeurs par défaut ; parc actif en base) |
 | `backend/sources.py` | URLs des flux et fichiers open data |
 | `backend/main.py` | API HTTP (documentation sur `/docs`) et fichiers web, sans appel externe |
 | `migrations/` | Schéma SQL PostgreSQL (tables et partitions) |
@@ -172,7 +216,8 @@ jour choisis. Un champ de recherche mène à un arrêt de tram ou à une des 31 
   les rez-de-chaussée trop encombrés gardent leur version dessinée.
 - **Rames** (`web/drawings.js`, `web/maquette/rames.js`) : les quatre modèles sont mesurés sur des profils à l'échelle. Les
   livrées sont des dessins originaux inspirés des vraies. Leur répartition par numéro de rame
-  (`backend/fleet.py`) vient d'une liste du parc du 24/12/2026, à tenir à jour.
+  (valeurs initiales dans `backend/fleet.py` et `migrations/003_parameters.sql`, puis modifiables en
+  base) vient d'une liste du parc du 24/12/2026.
 - **Arbres** : l'espèce des arbres publics vient de l'inventaire de la Ville de Montpellier ; ailleurs, le port est
   supposé d'après la silhouette. Les arbres caducs perdent leurs feuilles en hiver, à des dates approchées.
 - **Lumière** (`tools/model_light.py`) : la part de ciel visible est calculée partout pour assombrir rues
@@ -275,8 +320,9 @@ moitié des voyageurs qui vont ailleurs le prennent quand même, par hypothèse,
 dernier arrêt commun). Chaque facteur est donné en points d'un indice (100 = rame pleine ou
 quai très chargé), et leur somme fait l'indice, car la simulation suit chaque cause.
 
-Les seuils, remplissages et coefficients sont des hypothèses, regroupées en tête de `ridership.py`,
-`context.py` et `crowding.py`. Le résultat n'a pas pu être comparé à une occupation réelle.
+Les seuils, remplissages et coefficients sont des hypothèses par défaut (`backend/parameters.py`,
+reprises en tête de `ridership.py`, `context.py`, `events.py` et `crowding.py`), modifiables en base
+dans `settings`. Le résultat n'a pas pu être comparé à une occupation réelle.
 
 Aucun événement n'est saisi à la main (`backend/events.py`) :
 
