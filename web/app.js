@@ -454,7 +454,21 @@ function select(selection) {
   today.open.clear();
   selectStop(map, selection?.type === 'stop' ? selection.id : null);
   renderVehicles(performance.now(), 0);
-  renderPanel({ quiet: false });
+  renderPanel({ quiet: false }).then(() => {
+    if (selection && state.selection === selection) keepInView(selection);
+  });
+}
+
+/** Sur téléphone, la fiche monte du bas : la carte glisse si elle cache ce qui vient d'être touché. */
+function keepInView({ type, id }) {
+  if (isDesktop()) return;
+  const vehicle = type === 'vehicle' ? state.vehicles.get(id) : null;
+  const stop = type === 'stop' ? state.stops.get(id) : null;
+  const place = vehicle ? (vehicle.display ?? vehicle.shown) : stop && [stop.lon, stop.lat];
+  if (!place) return;
+  const top = $('panel').getBoundingClientRect().top - map.getContainer().getBoundingClientRect().top;
+  const hidden = map.project(place).y - (top - 70);
+  if (hidden > 0) map.panBy([0, hidden], { duration: reducedMotion ? 0 : 350 });
 }
 
 function selectLine(id) {
@@ -639,30 +653,22 @@ function bindControls() {
   }
 }
 
-async function loadNetwork() {
+/** Répète un chargement indispensable jusqu'à ce qu'il réussisse. */
+async function persist(load, message) {
   for (;;) {
     try {
-      return await api('network');
+      return await load();
     } catch (error) {
       console.error(error);
-      $('status').textContent = 'Serveur injoignable, nouvel essai en cours…';
+      $('status').textContent = message;
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
   }
 }
 
 async function start() {
-  const networkPromise = loadNetwork();
-  let style;
-  try {
-    style = await loadStyle(theme.name);
-  } catch (error) {
-    console.error(error);
-    const status = $('status');
-    status.classList.add('error');
-    status.textContent = 'Fond de carte indisponible, rechargez la page.';
-    return;
-  }
+  const networkPromise = persist(() => api('network'), 'Serveur injoignable, nouvel essai en cours…');
+  const style = await persist(() => loadStyle(theme.name), 'Fond de carte indisponible, nouvel essai en cours…');
 
   map = createMap(style);
   setupMapControls();

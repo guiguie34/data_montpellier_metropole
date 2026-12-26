@@ -223,6 +223,8 @@ async function fetchRawStyle() {
       if (!response.ok) throw new Error(`Style Positron indisponible (${response.status})`);
       return response.json();
     });
+    // Un échec ne reste pas en mémoire : l'appel suivant redemande le style.
+    rawStylePromise.catch(() => { rawStylePromise = null; });
   }
   return structuredClone(await rawStylePromise);
 }

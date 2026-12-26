@@ -238,8 +238,8 @@ const SELECTED_RING_EXPR = [
 ];
 const GLOW_RADIUS_EXPR = [
   'interpolate', ['linear'], ['zoom'],
-  11, ['*', 8.6, ['+', 1.3, ['*', 2.95, ['get', 'e']]]],
-  16, ['*', 12.6, ['+', 1.3, ['*', 2.95, ['get', 'e']]]],
+  11, ['*', 8.6, ['+', 1.4, ['*', 3.4, ['get', 'e']]]],
+  16, ['*', 12.6, ['+', 1.4, ['*', 3.4, ['get', 'e']]]],
 ];
 
 // ---------- Construction des sources ----------
@@ -816,8 +816,8 @@ export function drawVehicles(map, items) {
     const hasLoad = v.load != null;
     let e = 0;
     if (hasLoad) {
-      const ld = Math.max(0, Math.min(1, (v.load - 12) / 88));
-      e = ld * ld * (3 - 2 * ld);
+      // Croissance régulière : une affluence moyenne doit déjà dépasser nettement de la pastille.
+      e = Math.max(0, Math.min(1, (v.load - 8) / 77));
     }
     const isTram = v.mode === 'tram';
     const badge = isTram
