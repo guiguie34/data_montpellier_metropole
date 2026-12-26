@@ -944,9 +944,12 @@ class Collector:
         if self.pool is not None and self._lock_state == "held":
             try:
                 need_docs = False
+                current = _json_bytes(self.network.to_json())
                 for doc_name in ("network", "relief", "timetable"):
                     info = await db.load_document_info(self.pool, doc_name)
-                    if info is None:
+                    # Un réseau différent vient d'une autre version du code : le navigateur doit
+                    # placer les rames sur les mêmes tracés que le serveur.
+                    if info is None or (doc_name == "network" and info[0] != current):
                         need_docs = True
                         break
                     if doc_name in ("relief", "timetable"):

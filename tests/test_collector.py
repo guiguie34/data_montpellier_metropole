@@ -515,12 +515,16 @@ def test_restart_skips_gtfs_download_and_deduplicates_passages_and_ignores_bad_s
                 await col1.lock.release()
 
                 # Redémarrage : GTFS frais -> 0 nouveau téléchargement, s1 déjà émis -> pas de doublon.
+                # Le réseau publié par une ancienne version du code est remplacé.
                 clock.advance(40)
+                published, *_ = await db.load_document_info(pool, "network")
+                await pool.execute("UPDATE documents SET body = 'ancien' WHERE name = 'network'")
                 col2 = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
                 locks.append(col2.lock)
                 await col2.wait_for_lock()
                 await col2.bootstrap()
                 assert gtfs_downloads == 1
+                assert (await db.load_document_info(pool, "network"))[0] == published
                 assert col2.tam.last_modified(sources.GTFS_URL) == lm
                 assert list(col2._pending_passages) == []
                 await col2.tick_live()

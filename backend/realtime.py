@@ -4,7 +4,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from .fleet import model_of
 from .gtfs import Network
-from .motion import estimate
+from .motion import Move, foresee, take_turns
 
 # Au-delà, la position est trop ancienne pour être affichée.
 MAX_POSITION_AGE_S = 600
@@ -62,7 +62,7 @@ def vehicles(
     *,
     model_of=model_of,
 ) -> list:
-    result = []
+    result, moves = [], []
     for entity in feed.entity:
         if not entity.HasField("vehicle"):
             continue
@@ -74,6 +74,7 @@ def vehicles(
             continue
         trip_update = trip_updates.get(v.trip.trip_id)
         following = next(upcoming(trip_update, now), None) if trip_update else None
+        moves.append(movement(v, trip_update, network))
         result.append(
             {
                 "id": v.vehicle.id or entity.id,
@@ -86,14 +87,16 @@ def vehicles(
                 "bearing": round(v.position.bearing) if v.position.HasField("bearing") else None,
                 "delay": event_delay(following[0]) if following else None,
                 "time": v.timestamp or feed.header.timestamp,
-                "motion": motion(v, trip_update, network, now),
             }
         )
+    take_turns([move for move in moves if move], now)
+    for vehicle, move in zip(result, moves):
+        vehicle["motion"] = move and move.sample(now)
     return result
 
 
-def motion(v, trip_update, network: Network, now: float) -> dict | None:
-    """Trajectoire estimée, pour les courses dont on connaît la voie et les prévisions."""
+def movement(v, trip_update, network: Network) -> Move | None:
+    """Mouvement prévu, pour les courses dont on connaît la voie et les prévisions."""
     trip = network.trips.get(v.trip.trip_id)
     if trip is None or trip.route is None or trip_update is None or not v.timestamp:
         return None
@@ -107,7 +110,7 @@ def motion(v, trip_update, network: Network, now: float) -> dict | None:
         if update.schedule_relationship != SKIPPED
     ]
     position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
-    return estimate(trip.route, position, predictions, now)
+    return foresee(trip.route, position, predictions)
 
 
 def next_stops(trip_update, network: Network, now: float) -> list:
