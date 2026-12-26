@@ -33,7 +33,7 @@ def _parse_http_date(value: str) -> float | None:
     return moment.timestamp()
 
 
-def _retry_after(header: str | None, now: float) -> float | None:
+def retry_after(header: str | None, now: float) -> float | None:
     """Durée demandée par Retry-After (secondes ou date HTTP), bornée à MAX_PAUSE_S."""
     if not header:
         return None
@@ -77,7 +77,7 @@ class TamClient:
             if response.status_code == 429:
                 self._streak += 1
                 now = self.clock()
-                delay = _retry_after(response.headers.get("retry-after"), now)
+                delay = retry_after(response.headers.get("retry-after"), now)
                 if delay is None:
                     delay = float(BACKOFF_S[min(self._streak - 1, len(BACKOFF_S) - 1)])
                 self.paused_until = now + delay

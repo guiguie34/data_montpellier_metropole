@@ -18,6 +18,7 @@ from . import events as ev
 from . import realtime
 from .crowding import CANCELED
 from .ridership import PURPOSES, service_time, station_key
+from .tam import retry_after
 
 AGENT = {"User-Agent": "transit-research/1.0"}  # Wikidata refuse les clients sans nom
 
@@ -27,6 +28,8 @@ FAIRS_MAX_AGE_S = 24 * 3600
 MATCHES_MAX_AGE_S = 24 * 3600
 SNCF_MAX_AGE_S = 24 * 3600
 SPORT_PAUSE_S = 2.5  # l'accès gratuit est limité à 30 demandes par minute
+SPORT_WAIT_S = 60  # sans Retry-After ; au plus le double
+SPORT_WAITS = 5  # attentes acceptées pour un même relevé
 VENUES_MAX_AGE_S = 30 * 86400  # salles et stades changent rarement
 
 log = logging.getLogger(__name__)
@@ -207,9 +210,20 @@ async def fetch_matches(
 ) -> list:
     """Prochains matchs à domicile, avec leur stade ; ceux du jour restent jusqu'au lendemain."""
 
+    waits = 0
+
     async def ask(page, **params):
+        nonlocal waits
         await sleep(SPORT_PAUSE_S)
-        return await fetch(client, f"{ev.SPORT_URL}{page}.php", params=params)
+        while True:
+            try:
+                return await fetch(client, f"{ev.SPORT_URL}{page}.php", params=params)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 429 or waits == SPORT_WAITS:
+                    raise
+                waits += 1
+                wait = retry_after(error.response.headers.get("Retry-After"), clock()) or SPORT_WAIT_S
+                await sleep(min(wait, 2 * SPORT_WAIT_S) + 1)
 
     teams = {
         team
