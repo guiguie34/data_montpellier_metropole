@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import logging
 import os
 import tempfile
 import zipfile
@@ -1682,3 +1683,39 @@ def test_db_outage_preserves_memory_context_avoids_refetch_and_flushes_later(pg_
             await db.close_pool(pool, timeout=2.0)
 
     run_async(scenario())
+
+
+def test_log_reports_changes_and_a_live_summary_but_not_every_run(caplog):
+    clock = FakeClock(1_000_000.0)
+
+    async def scenario():
+        async with httpx.AsyncClient() as client:
+            col = Collector(None, None, client, clock=clock)
+
+            async def run(job, ok, error=None, continuous=True):
+                caplog.clear()
+                started = clock()
+                clock.now += 2
+                await col._record_status(job, started, ok, error, continuous=continuous)
+                return [r.getMessage() for r in caplog.records]
+
+            assert await run("meteo", True) == ["meteo : réussie en 2.0 s"]
+            assert await run("meteo", True) == []  # rien de neuf
+            assert await run("meteo", False, "HTTP 503") == ["meteo : en échec (HTTP 503)"]
+            assert await run("meteo", False, "HTTP 503") == []  # panne déjà signalée
+            assert await run("meteo", True) == ["meteo : rétablie"]
+            assert await run("purge", True, continuous=False) == ["purge : réussie en 2.0 s"]
+            assert await run("purge", True, continuous=False) == ["purge : réussie en 2.0 s"]
+
+            await run("tam-live", True)
+            await run("tam-live", False, "HTTP 503")
+            col._live_vehicles = 133
+            clock.now += 300
+            assert await run("tam-live", True) == [
+                "tam-live : rétablie",
+                "tam-live : 2 réussies, 1 en échec en 5 min, 133 véhicules en circulation",
+            ]
+            assert await run("tam-live", True) == []
+
+    with caplog.at_level(logging.INFO, logger="backend.collector"):
+        run_async(scenario())

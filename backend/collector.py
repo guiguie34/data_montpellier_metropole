@@ -40,6 +40,7 @@ NIGHT_TTL_S = 660
 ALERTS_PERIOD_S = 300
 PARAMETERS_PERIOD_S = 300
 SNCF_DELAYS_PERIOD_S = 300
+LIVE_SUMMARY_S = 300  # résumé de tam-live dans le journal
 WEATHER_PERIOD_S = 3600
 SHOWS_PERIOD_S = 6 * 3600
 GTFS_MAX_AGE_S = 24 * 3600
@@ -369,6 +370,9 @@ class Collector:
         self._published_network: Network | None = None
         self._ensured_days: set[date] = set()
         self._job_ok: dict[str, bool] = {}
+        self._live_since = clock()  # début de la période du prochain résumé
+        self._live_runs = {True: 0, False: 0}  # collectes réussies et en échec depuis ce début
+        self._live_vehicles = 0
         self._lock_state = "none"
         self._lock_check_mutex = asyncio.Lock()
         self._lock_lost = asyncio.Event()
@@ -476,6 +480,8 @@ class Collector:
                 if await self.lock.acquire():
                     self._lock_state = "held"
                     self._lock_lost.clear()
+                    self._live_since = self.clock()  # sans compter l'attente du verrou
+                    log.info("Verrou obtenu, la collecte commence")
                     return True
                 log.info("Un autre collecteur tient le verrou, nouvel essai dans %d s", LOCK_RETRY_S)
             except DB_ERRORS as error:
@@ -522,6 +528,7 @@ class Collector:
 
         prev = self._job_ok.get(job)
         self._job_ok[job] = ok
+        self._log_run(job, prev, ok, error, self.clock() - started_at, continuous)
         should_log_db = (not continuous) or (prev is not None and prev != ok) or (prev is None and not ok)
         if should_log_db and self.pool is not None and self._lock_state == "held":
             try:
@@ -530,6 +537,33 @@ class Collector:
                 )
             except DB_ERRORS as err:
                 log.warning("Écriture job_runs (%s) impossible : %r", job, err)
+
+    def _log_run(
+        self, job: str, prev: bool | None, ok: bool, error: str | None, took_s: float, continuous: bool
+    ) -> None:
+        """Journalise les changements d'état et les tâches ponctuelles, pas chaque collecte réussie."""
+        if not ok:
+            if prev is not False:
+                log.warning("%s : en échec (%s)", job, error or "cause inconnue")
+        elif prev is False:
+            log.info("%s : rétablie", job)
+        elif prev is None or not continuous:
+            log.info("%s : réussie en %.1f s", job, took_s)
+        if job == "tam-live":
+            self._live_runs[ok] += 1
+            self._summarize_live()
+
+    def _summarize_live(self) -> None:
+        """Un résumé toutes les 5 min : un journal muet signale alors un vrai blocage."""
+        elapsed = self.clock() - self._live_since
+        if elapsed < LIVE_SUMMARY_S:
+            return
+        log.info(
+            "tam-live : %d réussies, %d en échec en %d min, %d véhicules en circulation",
+            self._live_runs[True], self._live_runs[False], round(elapsed / 60), self._live_vehicles,
+        )
+        self._live_since = self.clock()
+        self._live_runs = {True: 0, False: 0}
 
     def _active_pool(self) -> asyncpg.Pool | None:
         return self.pool if (self.pool is not None and self._lock_state == "held") else None
@@ -1320,6 +1354,8 @@ class Collector:
                 params=params_snap,
             )
 
+            self._live_vehicles = len(vehicles_payload["vehicles"]) if vehicles_payload is not None else 0
+
             # Mode nuit : aucun véhicule dans le flux.
             if vehicles_payload is not None and not vehicles_payload["vehicles"]:
                 night = True
@@ -1990,6 +2026,7 @@ async def _run_cli() -> None:
     redis = live.connect(redis_url, socket_connect_timeout=3.0, socket_timeout=3.0)
     async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=jobs.AGENT) as client:
         collector = Collector(pool, redis, client)
+        log.info("Collecteur démarré, en attente du verrou")
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
@@ -2003,6 +2040,7 @@ async def _run_cli() -> None:
                 await collector.lock.release()
             await redis.aclose()
             await db.close_pool(pool)
+            log.info("Collecteur arrêté")
 
 
 def _check_cli() -> None:
