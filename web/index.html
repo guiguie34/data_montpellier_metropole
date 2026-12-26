@@ -5,8 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Transports Montpellier en direct</title>
   <meta name="description" content="Position en temps réel des trams et bus de Montpellier.">
-  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1b1e24" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#101e2b">
+  <script>
+    (() => {
+      let saved;
+      try { saved = localStorage.getItem('mtp-theme'); } catch {}
+      const dark = saved === 'night' || (saved !== 'day' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'night' : 'day';
+      document.querySelector('meta[name="theme-color"]').content = dark ? '#101e2b' : '#ffffff';
+    })();
+  </script>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -26,26 +34,30 @@
   </nav>
   <div id="map" aria-label="Carte des véhicules"></div>
 
-  <header class="top">
+  <aside class="side" aria-label="Recherche et informations">
     <div class="search">
       <input id="search" type="search" placeholder="Ligne ou arrêt" aria-label="Rechercher une ligne ou un arrêt"
              autocomplete="off" enterkeyhint="search">
-      <button id="alerts-button" type="button" hidden></button>
+      <button type="button" class="mode-btn" data-mode="tram" aria-pressed="true">Trams</button>
+      <button type="button" class="mode-btn" data-mode="bus" aria-pressed="false">Bus</button>
     </div>
     <ul id="results" class="results" hidden></ul>
-    <div class="chips" role="group" aria-label="Filtrer les véhicules">
-      <button type="button" class="chip" data-mode="tram" aria-pressed="true">Trams</button>
-      <button type="button" class="chip" data-mode="bus" aria-pressed="true">Bus</button>
-      <button type="button" id="line-chip" class="chip line-chip" hidden></button>
-    </div>
-  </header>
+    <section id="panel" class="panel" aria-live="polite"></section>
+  </aside>
+
+  <div id="theme-ctrl" class="maplibregl-ctrl maplibregl-ctrl-group" hidden>
+    <button id="theme-toggle" type="button" aria-label="Passer en mode jour">
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"/>
+        <path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3 7 7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7"/>
+      </svg>
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 14.6A8.3 8.3 0 0 1 9.4 4 8.3 8.3 0 1 0 20 14.6Z"/>
+      </svg>
+    </button>
+  </div>
 
   <p id="status" class="status" role="status">Chargement…</p>
-
-  <section id="sheet" class="sheet" hidden aria-live="polite">
-    <button id="sheet-close" class="close" type="button" aria-label="Fermer">×</button>
-    <div id="sheet-content"></div>
-  </section>
 
   <!-- Après le premier affichage : sinon le navigateur renonce au fondu entre deux vues. -->
   <script>
