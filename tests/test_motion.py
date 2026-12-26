@@ -99,20 +99,32 @@ def test_vehicle_off_the_track_is_not_estimated():
 
 
 # Deux voies aux extrémités (stations de croisement), une seule entre 3,81 et 3,83.
-def pair():
-    def lane(lat):
-        return [[lon, 43.6 if 3.81 <= round(lon, 3) <= 3.83 else lat] for lon, _ in LINE]
+def lane(lat):
+    return [[lon, 43.6 if 3.81 <= round(lon, 3) <= 3.83 else lat] for lon, _ in LINE]
 
-    paths = [lane(43.59998), lane(43.60002)]
+
+def pair(reverse=False):
+    paths = [lane(43.59998), lane(43.60002)[:: -1 if reverse else 1]]
     return route(("A", "C"), paths), route(("C", "A"), paths)
 
 
-def test_single_track_is_found_in_both_directions():
-    east, west = pair()
+@pytest.mark.parametrize("reverse", [False, True])  # sens dans lequel la seconde voie est numérisée
+def test_single_track_is_found_in_both_directions(reverse):
+    east, west = pair(reverse)
     assert (east.path_index, west.path_index) == (0, 1)
     [there], [back] = east.track.singles, west.track.singles
     assert there.ends == back.ends and there.entry != back.entry
     assert there.end - there.start == pytest.approx(1610, abs=5)
+
+
+def test_branches_running_the_same_way_are_not_a_single_track():
+    """Deux branches partagent leur tronc commun dans le même sens : elles s'y suivent."""
+    trunk, back = lane(43.59998), lane(43.60002)
+    branch = [*trunk[:36], *([lon, 43.599] for lon, _ in LINE[36:])]
+    alone = {t[0]: t[2].singles for t in orient([trunk, back]) if t[2].singles}
+    found = {t[0]: t[2].singles for t in orient([trunk, back, branch]) if t[2].singles}
+    assert found[0] == alone[0] and found[1] == alone[1]
+    assert [s.ends for s in found[2]] == [s.ends for s in alone[0]]
 
 
 def test_opposite_trams_never_meet_on_a_single_track():

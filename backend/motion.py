@@ -123,17 +123,18 @@ def twin_side(track: Track, others: list) -> int:
     return side
 
 
-def single_sections(track: Track, opposite: list) -> list:
-    """Portions où un tracé de l'autre sens passe exactement par les mêmes points."""
+def single_sections(track: Track, others: list) -> list:
+    """Portions où un autre tracé passe exactement par les mêmes points, dans l'ordre inverse."""
     found = {}
-    for other in opposite:
-        shared = set(map(tuple, other.points))
+    for other in others:
+        shared = {tuple(point): i for i, point in enumerate(other.points)}
         runs = groupby(range(len(track.points)), key=lambda i: tuple(track.points[i]) in shared)
         for is_shared, run in runs:
             run = list(run)
             start, end = track.starts[run[0]], track.starts[run[-1]]
-            if is_shared and end - start > MIN_SINGLE_M:
-                entry, leaving = (tuple(track.points[i]) for i in (run[0], run[-1]))
+            entry, leaving = (tuple(track.points[i]) for i in (run[0], run[-1]))
+            # Dans le même ordre, c'est une autre branche de la ligne qui roule dans ce sens.
+            if is_shared and end - start > MIN_SINGLE_M and shared[entry] > shared[leaving]:
                 found[start, end] = Single(start, end, entry, frozenset((entry, leaving)))
     return [found[key] for key in sorted(found)]
 
@@ -153,9 +154,9 @@ def orient(paths: list) -> list:
             track.wrong_way = side > 0 if backwards else side < 0
             result.append((index, backwards, track))
             if side and not track.wrong_way:
-                running.append((backwards, track))
-    for backwards, track in running:
-        track.singles = single_sections(track, [t for way, t in running if way != backwards])
+                running.append(track)
+    for track in running:
+        track.singles = single_sections(track, [t for t in running if t is not track])
     return result
 
 
