@@ -90,8 +90,8 @@ def test_migrate_003_on_existing_001_002_and_replayed_twice(pg_url, tmp_path):
             await db.save_positions(pool, [(now, "INCONNU_1", "T1", "1", 43.6, 3.88, 90, 5.0)])
             await db.save_weather(pool, [(now, 25.0, 0.0, 15.0)])
 
-            # Applique 003 puis rejoue une seconde fois.
-            assert await db.migrate(pool) == ["003_parameters.sql"]
+            # Applique 003 et 004 puis rejoue une seconde fois.
+            assert await db.migrate(pool) == ["003_parameters.sql", "004_bustram.sql"]
             assert await db.migrate(pool) == []
 
             # Données 001/002 intactes, et un véhicule absent du parc reste enregistrable dans positions.
@@ -100,6 +100,56 @@ def test_migrate_003_on_existing_001_002_and_replayed_twice(pg_url, tmp_path):
                 pool, [(now + timedelta(seconds=30), "INCONNU_2", "T1", "1", 43.61, 3.89, 90, 6.0)]
             )
             assert await pool.fetchval("SELECT count(*) FROM positions") == 2
+        finally:
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())
+
+
+def test_migrate_004_updates_existing_003_database_to_match_defaults(pg_url, tmp_path):
+    """004_bustram.sql met à jour une base existante en 003 (parc 701-712 et setting) et reste idempotente."""
+
+    async def scenario():
+        pool = await _reset_schema(pg_url)
+        try:
+            mig_dir = tmp_path / "mig001_003"
+            mig_dir.mkdir()
+            for name in ("001_initial.sql", "002_context.sql", "003_parameters.sql"):
+                (mig_dir / name).write_text(
+                    (db.MIGRATIONS_DIR / name).read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
+            assert await db.migrate(pool, migrations_dir=mig_dir) == [
+                "001_initial.sql",
+                "002_context.sql",
+                "003_parameters.sql",
+            ]
+
+            # Avant 004 : les bustrams 701-712 n'ont ni longueur ni livrée.
+            before = await pool.fetchrow(
+                """
+                SELECT v.livery, m.length
+                FROM vehicles v JOIN vehicle_models m ON m.id = v.model_id
+                WHERE v.id = '705'
+                """
+            )
+            assert before["length"] is None and before["livery"] is None
+
+            # Applique 004 sur la base existante, puis rejoue une seconde fois.
+            assert await db.migrate(pool) == ["004_bustram.sql"]
+            assert await db.migrate(pool) == []
+
+            now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+            rows = await db.load_parameters(pool, now)
+            loaded, warnings = parameters.build_parameters(**rows, now=now)
+            assert warnings == {}
+            assert loaded == parameters.DEFAULTS
+            for n in range(701, 713):
+                model = loaded.model_of(str(n))
+                assert model["length"] == 12.2
+                assert str(model["length"]) == "12.2"
+                assert model["livery"] == "ribbons"
+            assert loaded.crowding.default_bustram_length_m == 12.2
         finally:
             await db.close_pool(pool, timeout=2.0)
 
@@ -138,6 +188,9 @@ def test_migration_values_strictly_match_code_defaults_and_fleet_models(pg_url):
             assert type(loaded.model_of("2070")["length"]) is int
             assert loaded.model_of("2101")["length"] == 43.7
             assert str(loaded.model_of("2101")["length"]) == "43.7"
+            assert loaded.model_of("701")["length"] == 12.2
+            assert str(loaded.model_of("701")["length"]) == "12.2"
+            assert loaded.model_of("701")["livery"] == "ribbons"
             assert loaded.model_of("99999") is None
 
             # 2. Gares SNCF : exactitude des parts (`real` arrondi).
@@ -232,6 +285,7 @@ def test_invalid_values_empty_tables_unknown_keys_and_warning_dedup(caplog):
     overrides = {
         "ridership.saturday": 0.88,  # valide : ne doit pas être bloqué par les erreurs voisines
         "crowding.crush": -1,  # diviseur/coeff négatif
+        "crowding.default_bustram_length_m": 0,  # longueur nulle refusée
         "crowding.passengers_per_meter": 0,  # diviseur nul
         "crowding.load_levels": [0.7, 0.35],  # bornes non croissantes
         "crowding.platform_levels": [15, 40, 60],  # mauvaise longueur
@@ -269,6 +323,7 @@ def test_invalid_values_empty_tables_unknown_keys_and_warning_dedup(caplog):
     assert p.ridership.saturday == 0.88
     assert p.ridership.sunday == parameters.DEFAULTS.ridership.sunday
     assert p.crowding.crush == parameters.DEFAULTS.crowding.crush
+    assert p.crowding.default_bustram_length_m == parameters.DEFAULTS.crowding.default_bustram_length_m
     assert p.crowding.passengers_per_meter == parameters.DEFAULTS.crowding.passengers_per_meter
     assert p.crowding.load_levels == parameters.DEFAULTS.crowding.load_levels
     assert p.crowding.platform_levels == parameters.DEFAULTS.crowding.platform_levels

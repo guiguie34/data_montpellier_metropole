@@ -330,7 +330,9 @@ const busiestHour = (series) => {
 };
 
 const served = (lines) => {
-  const names = Object.keys(lines).map((id) => state.lines.get(id).name);
+  const names = Object.keys(lines)
+    .sort((a, b) => a.localeCompare(b, 'fr', { numeric: true }))
+    .map((id) => state.lines.get(id).name);
   return `${names.length > 1 ? 'Lignes' : 'Ligne'} ${names.join(', ')}`;
 };
 
@@ -340,11 +342,13 @@ function focusNote() {
   if (focus.vehicle) {
     const vehicle = state.vehicles.get(focus.vehicle);
     if (!vehicle?.place) return null;
+    const line = state.lines.get(vehicle.line);
     const index = vehicle.why?.index;
+    const full = line.vehicle === 'bustram' ? 'bus plein' : 'rame pleine';
     return {
       place: vehicle.place, height: vehicle.z ?? 0, value: index ?? null, focus: true,
-      title: `Ligne ${state.lines.get(vehicle.line).name} vers ${vehicle.headsign ?? '…'}`,
-      detail: [vehicle.model?.name, index != null && 'à bord, 100 = rame pleine'].filter(Boolean).join(', '),
+      title: `Ligne ${line.name} vers ${vehicle.headsign ?? '…'}`,
+      detail: [vehicle.model?.name, index != null && `à bord, 100 = ${full}`].filter(Boolean).join(', '),
     };
   }
   if (focus.stop !== undefined) {
@@ -504,7 +508,7 @@ async function refresh() {
     say(null);
   } catch (error) {
     console.error(error);
-    say('Positions des trams indisponibles. Le relief, lui, reste valable.');
+    say('Positions en direct indisponibles. Le relief, lui, reste valable.');
   }
 }
 
@@ -522,8 +526,9 @@ function moveTrams(elapsed) {
     v.z = ridges.heightAt(...v.place);
     if (state.line && v.line !== state.line) { v.place = null; continue; }
     const [x, y] = v.place;
+    const line = state.lines.get(v.line);
     ridges.trams.push({
-      x, y, z: v.z, color: v.color, length: v.model?.length ?? 38,
+      x, y, z: v.z, color: v.color, length: v.model?.length ?? (line?.vehicle === 'bustram' ? 12.2 : 38),
       angle: (((bearing ?? 0) - 90) * Math.PI) / 180,
     });
   }
@@ -607,8 +612,10 @@ function bindControls() {
   for (const button of document.querySelectorAll('[data-mode]')) {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   }
-  for (const line of state.lines.values()) {
-    if (line.mode !== 'tram') continue;
+  const trams = [...state.lines.values()]
+    .filter((l) => l.mode === 'tram')
+    .sort((a, b) => a.id.localeCompare(b.id, 'fr', { numeric: true }));
+  for (const line of trams) {
     const button = el('button', { type: 'button', title: line.longName }, line.name);
     button.dataset.line = line.id;
     button.setAttribute('aria-label', `Isoler la ligne ${line.name}`);

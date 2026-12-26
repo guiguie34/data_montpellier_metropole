@@ -1,7 +1,7 @@
 // Panneau latéral (et tiroir sur téléphone) : résumé du réseau, fiches véhicule, arrêt et infos trafic.
 import { tramDrawing } from './drawings.js';
 import {
-  clock, delayText, el, eventNote, meters, note, refill, stopBlocks, today, whyBlock,
+  clock, delayText, el, eventNote, isBus, meters, note, refill, stopBlocks, today, whyBlock,
 } from './sheets.js';
 
 const LEVEL = { low: 'faible', medium: 'moyenne', high: 'forte' };
@@ -56,8 +56,9 @@ function legendBlock(sampleLine) {
 
 /** Bandeau affiché lorsqu'une ligne (tram ou bus) est isolée. */
 function isolatedBlock(line, count, onRelease) {
-  const noun = line.mode === 'tram' ? 'tram' : 'bus';
-  const plural = count > 1 && noun === 'tram' ? 'trams' : noun;
+  const bus = isBus(line);
+  const noun = bus ? 'bus' : 'tram';
+  const plural = count > 1 && !bus ? 'trams' : noun;
   const text = count
     ? `${count} ${plural} en direct`
     : `Aucun ${noun} en circulation`;
@@ -69,7 +70,7 @@ function isolatedBlock(line, count, onRelease) {
     closeButton(onRelease, `Ne plus filtrer sur la ligne ${line.name}`));
 }
 
-/** Vue sans sélection : les cinq lignes de tram, légende et accès discret aux infos trafic. */
+/** Vue sans sélection : les lignes de tram et bustram, légende et accès discret aux infos trafic. */
 export function renderOverview({ lines, vehicles, alerts, selectedLine, onSelectLine, onOpenAlerts }) {
   const trams = [...lines.values()]
     .filter((l) => l.mode === 'tram')
@@ -127,7 +128,7 @@ export function renderOverview({ lines, vehicles, alerts, selectedLine, onSelect
 
 /** Modèle de la rame ou du bus, d'après son numéro de parc. */
 function modelBlock({ id, model }, officialLine) {
-  const number = `${officialLine.mode === 'tram' ? 'Rame' : 'Bus'} n° ${id}`;
+  const number = `${isBus(officialLine) ? 'Bus' : 'Rame'} n° ${id}`;
   if (!model) return el('p', { className: 'model' }, number, el('small', {}, 'Modèle non répertorié'));
   const details = [
     number,
@@ -171,7 +172,7 @@ export function renderVehicleSheet({ vehicle, line, officialLine, stops, stopsEr
         el('strong', {}, `Affluence ${LEVEL[vehicle.crowding] ?? 'inconnue'}`),
         el('small', {}, indexText)),
       bar(line.color, vehicle.why.index),
-      detailsBlock('vehicle', 'Pourquoi ?', whyBlock(vehicle.why, line.id)),
+      detailsBlock('vehicle', 'Pourquoi ?', whyBlock(vehicle.why, line.id, isBus(officialLine))),
     );
   }
 
@@ -197,7 +198,7 @@ export function renderVehicleSheet({ vehicle, line, officialLine, stops, stopsEr
     : `Position de ${clock(vehicle.time)}`;
   blocks.push(detailsBlock(
     'vehicle-info',
-    line.mode === 'tram' ? 'La rame' : 'Le bus',
+    isBus(officialLine) ? 'Le bus' : 'La rame',
     modelBlock(vehicle, officialLine),
     el('p', { className: 'signal-time' }, signal),
   ));

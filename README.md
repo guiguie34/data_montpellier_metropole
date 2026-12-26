@@ -2,6 +2,7 @@
 
 Position en temps réel des trams et bus de la métropole de Montpellier, sur une carte.
 Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
+La ligne A (Bustram) y est traitée au même rang que les cinq lignes de tramway : affichée dès l'ouverture, suivie en continu et dotée d'une estimation d'affluence.
 
 - Véhicules en direct (relevés environ toutes les 35 s par le collecteur, trajectoires lissées dans le navigateur), lignes de tram côte à côte sur les troncs communs, affluence par lueur autour des rames, destination, retard, prochains arrêts et modèle du véhicule
 - Prochains départs à chaque arrêt et affluence estimée des quais
@@ -49,8 +50,10 @@ les documents dérivés et l'historique dans **PostgreSQL**. L'API HTTP (`backen
 appel externe : elle sert les pages web et lit uniquement Redis et PostgreSQL. L'état des tâches est
 visible sur `/api/status` et la santé du processus sur `/api/health`.
 
-Chaque tram est placé sur la voie de son sens (`backend/motion.py`). La Métropole publie un tracé par
-sens, mais leurs noms ne sont pas fiables : on retient celui qui fait rouler à droite. Là où les deux
+Chaque tram et bustram est placé sur la voie de son sens (`backend/motion.py`). La Métropole publie un
+tracé par sens, mais leurs noms ne sont pas fiables : on retient celui qui fait rouler à droite. Les lignes
+décrites par le fichier Bustram (`bustram.json`) sont exposées comme `mode: "tram"` et `vehicle: "bustram"`
+(avec la précision de tracé des trams, mais sans attente sur voie unique). Pour les trams, là où les deux
 tracés se confondent (voie unique vers Jacou, Saint-Jean-de-Védas, Juvignac, Lattes et Pérols), deux rames
 opposées passent à tour de rôle : la seconde attend à l'entrée, comme l'impose la signalisation.
 
@@ -318,10 +321,15 @@ Deux modèles statistiques complètent l'enquête :
 
 - **Où** (`tools/build_ridership.py`) : pour chaque motif (travail, études, achats, loisirs), une
   régression relie les trajets de l'enquête aux lieux réels autour des arrêts (commerces, bureaux,
-  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule à
-  la ligne 5 et aux arrêts plus récents que l'enquête. Ailleurs, elle complète l'enquête, qui date :
-  un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a peu de réponses
-  (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
+  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule aux lignes absentes
+  de l'enquête : la ligne 5 (calée à 60 000 voyageurs/jour dans le total tram) et le Bustram A,
+  ouvert en 2025, calé à 5 220 voyageurs/jour en plus (pointe publiée par la Ville de Montpellier,
+  le quartier Eurêka étant en cours de livraison). À total journalier constant, deux hypothèses
+  explicites complètent le modèle : un poids renforcé du motif travail vers les arrêts d'emploi
+  d'Eurêka/Millénaire sur la ligne A (`LINE_A_WORK_WEIGHT`) et du motif université sur les nouveaux
+  arrêts de campus au nord de la ligne 5 (`LINE_5_UNIVERSITY_WEIGHT`). Ailleurs, le modèle complète
+  l'enquête, qui date : un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a
+  peu de réponses (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
   Le total de chaque arrêt, lui, est recalé sur l'enquête quand elle y a assez de réponses
   (`STOP_ANSWERS`), de même que ses horaires (`SCHEDULE_ANSWERS`), et la part de chaque ligne suit la population le long de son tracé depuis 2018.
   Entre arrêts voisins, habitants et commerces se partagent selon la desserte (`COMPETITION`) :

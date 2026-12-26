@@ -1719,3 +1719,165 @@ def test_log_reports_changes_and_a_live_summary_but_not_every_run(caplog):
 
     with caplog.at_level(logging.INFO, logger="backend.collector"):
         run_async(scenario())
+
+
+def test_bustram_promoted_and_stale_network_rebuilt_on_restart(pg_url):
+    """Au redémarrage après mise à jour, l'ancien `network` (sans `vehicle`, A en bus) est remplacé."""
+    gtfs_files = {
+        "routes": (
+            "route_id,route_short_name,route_long_name,route_type,route_color,route_text_color\n"
+            "1,1,Mosson - Odysseum,0,005CA9,FFFFFF\n"
+            "A,A,Sablassou - Europe,3,841932,FFFFFF\n"
+            "6,6,Six,3,E94190,FFFFFF\n"
+        ),
+        "trips": (
+            "route_id,service_id,trip_id,trip_headsign,direction_id,block_id\n"
+            "1,S1,T1,Odysseum,0,B1\n"
+            "A,S1,TA1,Sablassou,0,BA1\n"
+            "6,S1,T6,Six,0,B6\n"
+        ),
+        "stops": (
+            "stop_id,stop_name,stop_lat,stop_lon\n"
+            "s1,Mosson,43.6160,3.8200\n"
+            "s2,Place de l'Europe,43.6070166,3.8927384\n"
+            "s3,Sablassou,43.6270166,3.9227384\n"
+        ),
+        "stop_times": (
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+            "T1,12:00:00,12:00:00,s1,1\nT1,12:10:00,12:10:00,s2,2\n"
+            "TA1,12:00:00,12:00:00,s2,1\nTA1,12:10:00,12:10:00,s3,2\n"
+            "T6,12:00:00,12:00:00,s1,1\nT6,12:10:00,12:10:00,s2,2\n"
+        ),
+        "calendar_dates": "service_id,date,exception_type\nS1,20260610,1\n",
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, content in gtfs_files.items():
+            archive.writestr(f"{name}.txt", content)
+    gtfs_bytes = buf.getvalue()
+    bustram_bytes = json.dumps(
+        {
+            "features": [
+                {
+                    "properties": {"nom_ligne": "Bustram A Place de l'Europe > Sablassou"},
+                    "geometry": {
+                        "type": "LineString",
+                        "coordinates": [
+                            [3.8927384, 43.6070166],
+                            [3.9077384, 43.6170166],
+                            [3.9227384, 43.6270166],
+                        ],
+                    },
+                }
+            ]
+        }
+    ).encode("utf-8")
+
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        now_dt = datetime.fromtimestamp(clock.now, UTC)
+        locks = []
+
+        # Simule une base existante d'avant mise à jour : sources fraîches, mais ancien `network` sans `vehicle`.
+        await db.save_network(
+            pool,
+            [
+                ("1", "1", "Mosson - Odysseum", "tram", "#005CA9", "#FFFFFF"),
+                ("A", "A", "Sablassou - Europe", "bus", "#841932", "#FFFFFF"),
+                ("6", "6", "Six", "bus", "#E94190", "#FFFFFF"),
+            ],
+            [],
+        )
+        await db.save_document(pool, "gtfs.zip", gtfs_bytes, None, now_dt)
+        await db.save_document(pool, "tram.json", make_tram_track(), None, now_dt)
+        await db.save_document(pool, "bus.json", make_empty_tracks(), None, now_dt)
+        await db.save_document(pool, "bustram.json", bustram_bytes, None, now_dt)
+        old_network = json.dumps(
+            {
+                "lines": [
+                    {"id": "1", "name": "1", "mode": "tram"},
+                    {"id": "6", "name": "6", "mode": "bus"},
+                    {"id": "A", "name": "A", "mode": "bus"},
+                ],
+                "stops": [],
+            }
+        ).encode("utf-8")
+        await db.save_document(pool, "network", old_network, None, now_dt)
+        await db.save_document(pool, "relief", json.dumps({"date": "2026-06-10"}).encode(), None, now_dt)
+        await db.save_document(pool, "timetable", json.dumps({"date": "2026-06-10"}).encode(), None, now_dt)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if url == sources.VEHICLES_URL:
+                return httpx.Response(
+                    200,
+                    content=make_vehicle_pb(
+                        clock.now,
+                        [
+                            {
+                                "id": "705",
+                                "trip_id": "TA1",
+                                "route_id": "A",
+                                "lat": 43.6070166,
+                                "lon": 3.8927384,
+                                "ts": clock.now - 5,
+                            }
+                        ],
+                    ),
+                )
+            if url == sources.TRIP_UPDATES_URL:
+                return httpx.Response(
+                    200,
+                    content=make_trip_update_pb(
+                        clock.now,
+                        [
+                            {
+                                "trip_id": "TA1",
+                                "route_id": "A",
+                                "stops": [
+                                    {"stop_id": "s2", "dep": BASE - 10, "delay": 0},
+                                    {"stop_id": "s3", "arr": BASE + 300, "delay": 0},
+                                ],
+                            }
+                        ],
+                    ),
+                )
+            raise AssertionError(f"Téléchargement inattendu : {url}")
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
+                locks.append(col.lock)
+                await col.wait_for_lock()
+                assert await col.bootstrap() is True
+
+                # Le document `network` est reconstruit sans retélécharger GTFS ni tracés.
+                net_doc = json.loads((await db.load_document(pool, "network"))[0])
+                assert [(l["name"], l["mode"], l["vehicle"]) for l in net_doc["lines"]] == [
+                    ("1", "tram", "tram"),
+                    ("A", "tram", "bustram"),
+                    ("6", "bus", "bus"),
+                ]
+                assert await pool.fetchval("SELECT mode FROM lines WHERE id = 'A'") == "tram"
+                relief_doc = json.loads((await db.load_document(pool, "relief"))[0])
+                assert any("A" in s["lines"] for s in relief_doc["sections"])
+
+                # Un cycle temps réel place le bus sur sa ligne et estime son affluence, comme un tram.
+                await col.tick_live()
+                veh = (await live.get(r, "live:vehicles"))["vehicles"][0]
+                assert veh["id"] == "705"
+                assert veh["line"] == "A"
+                assert veh["model"]["length"] == 12.2
+                assert veh["model"]["livery"] == "ribbons"
+                assert veh["motion"] is not None
+                assert veh["crowding"] in ("low", "medium", "high")
+                assert veh["why"]["index"] >= 0
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())

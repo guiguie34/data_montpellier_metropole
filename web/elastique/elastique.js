@@ -348,8 +348,8 @@ function showNote() {
   if (i === null) { state.route = null; state.street = []; sendRoute(); return; }
   const legs = journeys.path(state.origin.x, state.origin.y, state.hour, state.tramOnly, state.wait, i, state.minutes[i]);
   const rides = legs.filter((leg) => leg.line).map(({ line }) => {
-    const { mode, name } = lines.get(line);
-    return mode === 'tram' ? `tram ${name}` : `bus ${name}`;
+    const { mode, vehicle, name } = lines.get(line);
+    return mode === 'tram' && vehicle !== 'bustram' ? `tram ${name}` : `bus ${name}`;
   }).filter((ride, k, all) => ride !== all[k - 1]);
   const [value, name, detail] = note.children;
   value.textContent = `${Math.round(state.minutes[i])} min`;
