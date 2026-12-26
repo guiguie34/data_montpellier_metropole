@@ -216,3 +216,33 @@ def test_only_buildings_missing_from_the_city_are_added(monkeypatch, tmp_path):
     added = build.newer(city)
     assert len(added) == 1
     assert added[0][0][1][0][:, 0].min() == west + 200
+
+
+def test_bustram_lines_get_no_rails(monkeypatch):
+    class FakeNetwork:
+        def to_json(self):
+            return {
+                "lines": [
+                    {"id": "1", "mode": "tram", "vehicle": "tram", "paths": []},
+                    {"id": "A", "mode": "tram", "vehicle": "bustram", "paths": [[[3.89, 43.60], [3.92, 43.63]]]},
+                    {"id": "6", "mode": "bus", "vehicle": "bus", "paths": []},
+                    {"id": "2", "mode": "tram", "paths": []},  # sans champ vehicle (ancien format)
+                ],
+            }
+
+    build.tram_paths.cache_clear()
+    monkeypatch.setattr(build, "source", lambda *_: b"")
+    monkeypatch.setattr(build, "load_network", lambda *_: FakeNetwork())
+    try:
+        kept = build.tram_paths()
+        assert [line["id"] for line in kept] == ["1", "2"]
+    finally:
+        build.tram_paths.cache_clear()
+
+    # Même si tram_paths renvoyait un bustram, rails() ne lui crée ni profil ni remblai.
+    monkeypatch.setattr(build, "tram_paths", lambda: [{"id": "A", "mode": "tram", "vehicle": "bustram", "paths": [[[3.89, 43.60], [3.90, 43.61]]]}])
+    bare = np.full((100, 100), 20.0)
+    surface = np.full((100, 100), 25.0)
+    profiles, raised = build.rails(bare, surface)
+    assert profiles == {}
+    assert np.array_equal(raised, bare)

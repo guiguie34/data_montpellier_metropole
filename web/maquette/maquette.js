@@ -298,7 +298,8 @@ async function refreshTrams() {
     }
     tram.follower = follow(line, vehicle.motion, tram.follower, calm, serverTime());
     tram.vehicle = vehicle;
-    tram.label.setAttribute('aria-label', `Tram ${line.name} vers ${vehicle.headsign}`);
+    const kind = line.vehicle === 'bustram' ? 'Bus' : 'Tram';
+    tram.label.setAttribute('aria-label', `${kind} ${line.name} vers ${vehicle.headsign}`);
   }
   for (const id of [...state.trams.keys()]) if (!seen.has(id)) remove(id);
   lightTrams(city.shared.night.value);
@@ -460,8 +461,9 @@ function renderCard() {
   const drawing = model && tramDrawing(model.name, line, model.livery);
   $('card-drawing').replaceChildren(...(drawing ? [drawing] : []));
   const late = Math.round((vehicle.delay ?? 0) / 60);
+  const kind = line.vehicle === 'bustram' ? 'Bus' : 'Rame';
   const facts = [
-    ['Rame', model && `${model.maker} ${model.name}${model.length ? `, ${Math.round(model.length)} m` : ''}`],
+    [kind, model && `${model.maker} ${model.name}${model.length ? `, ${Math.round(model.length)} m` : ''}`],
     ['Horaire', vehicle.delay == null ? null : late > 0 ? `${late} min de retard` : late < 0 ? `${-late} min d’avance` : 'À l’heure'],
     ['Affluence', !vehicle.why && 'Non estimée'],
   ];
@@ -494,7 +496,7 @@ function renderTime() {
   $('clock').textContent = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
   const isNow = state.day === null && state.hour === null;
   const date = dayName.format(Date.UTC(year, 0, 1 + day));
-  $('day').textContent = isNow ? `${date}, trams en direct` : `Lumière du ${date}. Les trams restent en direct.`;
+  $('day').textContent = isNow ? `${date}, trams et Bustram en direct` : `Lumière du ${date}. Trams et Bustram restent en direct.`;
   $('live').hidden = isNow;
   $('needle').style.left = `${(hour / 24) * 100}%`;
   $('hour').value = minutes;
@@ -702,6 +704,8 @@ async function loadNetwork() {
   const { lines, stops } = await api('network');
   for (const line of lines) state.lines.set(line.id, line);
   city.paint(new Map(lines.map((line) => [line.id, line.color])));
+  city.clearRoads(lines.filter((line) => line.vehicle === 'bustram')
+    .flatMap((line) => line.paths.map((path) => path.map(([lon, lat]) => city.place(lon, lat)))));
   const isTram = (id) => state.lines.get(id)?.mode === 'tram';
   for (const stop of stops.filter((s) => s.lines.some(isTram))) {
     const [x, z] = city.place(stop.lon, stop.lat);
@@ -745,7 +749,7 @@ function search(text) {
   const known = [...state.spots.keys()];
   const found = known.find((k) => k === wanted) ?? known.find((k) => k.startsWith(wanted)) ?? known.find((k) => k.includes(wanted));
   const view = wanted && (placeNamed(text) ?? state.spots.get(found));
-  $('where').setCustomValidity(view ? '' : 'Lieu introuvable : essayez un arrêt de tram ou une commune.');
+  $('where').setCustomValidity(view ? '' : 'Lieu introuvable : essayez un arrêt ou une commune.');
   if (view) flyTo(viewOf(view));
   else $('where').reportValidity();
 }
@@ -765,7 +769,8 @@ async function start() {
     loadNetwork().then(() => every(REFRESH_MS, refreshTrams)).catch((error) => {
       console.warn(error);
       city.paint(new Map()); // stations sans couleur de ligne plutôt que pas de stations
-      $('day').textContent = 'Trams en direct indisponibles.';
+      city.clearRoads([]);
+      $('day').textContent = 'Trams et Bustram en direct indisponibles.';
     });
     setInterval(() => { if (state.hour === null) renderTime(); }, 20_000);
   } catch (error) {

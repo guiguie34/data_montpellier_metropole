@@ -258,6 +258,7 @@ function paintWordBand(pen, xFrom, xTo, yBase, seed) {
   ];
   pen.save();
   pen.lineCap = 'square';
+  pen.lineJoin = 'round';
   for (const row of rows) {
     let x = xFrom + 0.06;
     while (x < xTo - 0.14) {
@@ -462,9 +463,22 @@ function paintLedStrip(pen, x, y, w, h, color, seed, density = 0.62) {
 
 // ---------- API publique : faces et toit ----------
 
-/** Peint un flanc : side = 'right' (trois portes) | 'left' (sans porte). Zone [0..length] × [0..height]. */
+/** Retourne un motif sur sa propre largeur, pour qu'il se lise à l'endroit sur un flanc plaqué en miroir. */
+function flipped(pen, from, to, draw) {
+  pen.save();
+  pen.translate(from + to, 0);
+  pen.scale(-1, 1);
+  draw();
+  pen.restore();
+}
+
+/**
+ * Peint un flanc : side = 'right' (trois portes) | 'left' (sans porte). Zone [0..length] × [0..height].
+ * `mirrored` : le flanc sera vu avec l'avant à droite (côté droit en 3D) ; ses écritures sont retournées.
+ */
 export function paintSide(side, pens = {}) {
-  const { day, night, shine } = pens ?? {};
+  const { day, night, shine, mirrored = false } = pens ?? {};
+  const written = (pen, from, to, draw) => (mirrored ? flipped(pen, from, to, draw) : draw());
   const isRight = side === 'right';
   const [gLow, gHigh] = BUS.glass;
   const xGlassStart = PILLAR_X + 0.04;
@@ -495,7 +509,7 @@ export function paintSide(side, pens = {}) {
     day.fillRect(xGlassStart, SKIRT_TOP, xGlassEnd - xGlassStart, gHigh - SKIRT_TOP);
 
     // 4. Lignes de petits mots colorés suggérés sous les vitres.
-    paintWordBand(day, xGlassStart, xGlassEnd, SKIRT_TOP, isRight ? 313 : 577);
+    written(day, xGlassStart, xGlassEnd, () => paintWordBand(day, xGlassStart, xGlassEnd, SKIRT_TOP, isRight ? 313 : 577));
 
     // 5. Légère remontée noire devant l'essieu avant côté conducteur (comme sur la photo).
     if (!isRight) {
@@ -577,12 +591,12 @@ export function paintSide(side, pens = {}) {
     if (day) {
       day.fillStyle = '#080a0d';
       day.fillRect(2.04, gHigh - 0.28, 0.88, 0.2);
-      paintLedStrip(day, 2.08, gHigh - 0.25, 0.8, 0.14, '#e8eef5', 701, 0.55);
+      written(day, 2.08, 2.88, () => paintLedStrip(day, 2.08, gHigh - 0.25, 0.8, 0.14, '#e8eef5', 701, 0.55));
     }
     if (night) {
       night.fillStyle = '#000';
       night.fillRect(2.04, gHigh - 0.28, 0.88, 0.2);
-      paintLedStrip(night, 2.08, gHigh - 0.25, 0.8, 0.14, '#ffffff', 701, 0.55);
+      written(night, 2.08, 2.88, () => paintLedStrip(night, 2.08, gHigh - 0.25, 0.8, 0.14, '#ffffff', 701, 0.55));
     }
   }
 

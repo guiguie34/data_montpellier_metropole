@@ -602,7 +602,10 @@ def source(name: str, url: str) -> bytes:
 @functools.cache
 def tram_paths():
     network = load_network(source("gtfs.zip", GTFS_URL), source("tram.json", TRAM_TRACKS_URL))
-    return [line for line in network.to_json()["lines"] if line["mode"] == "tram"]
+    return [
+        line for line in network.to_json()["lines"]
+        if line["mode"] == "tram" and line.get("vehicle") != "bustram"
+    ]
 
 
 def rails(bare, surface):
@@ -611,6 +614,8 @@ def rails(bare, surface):
     v, u = np.mgrid[-4:5, -4:5]
     near = u * u + v * v <= 17
     for line in tram_paths():
+        if line.get("vehicle") == "bustram":
+            continue
         for path in line["paths"]:
             for x, y, level in rail_heights(path, bare, surface):
                 profile = profiles.setdefault(line["id"], [])
