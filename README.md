@@ -234,10 +234,11 @@ jour choisis. Un champ de recherche mène à un arrêt de tram ou à une des 31 
 - **Place de la Comédie** : les façades visibles de la rue viennent de photos de 2021
   (`tools/build_facades.py`). Le soleil du matin et les obstacles sont atténués, pas toujours effacés ;
   les rez-de-chaussée trop encombrés gardent leur version dessinée.
-- **Rames** (`web/drawings.js`, `web/maquette/rames.js`) : les quatre modèles sont mesurés sur des profils à l'échelle. Les
-  livrées sont des dessins originaux inspirés des vraies. Leur répartition par numéro de rame
-  (valeurs initiales dans `backend/fleet.py` et `migrations/003_parameters.sql`, puis modifiables en
-  base) vient d'une liste du parc du 24/12/2026.
+- **Rames et Bustram** (`web/drawings.js`, `web/maquette/rames.js`, `web/bus.js`, `web/maquette/bus.js`) : les
+  quatre modèles de tram et le MAN Lion's City 12 E de la ligne A sont mesurés sur des profils à l'échelle.
+  Les livrées sont des dessins originaux inspirés des vraies ; les bus suivent la route sur leurs deux
+  essieux, sans rails. Leur répartition par numéro de parc (valeurs initiales dans `backend/fleet.py` et
+  `migrations/003_parameters.sql`, puis modifiables en base) vient d'une liste du parc du 24/12/2026.
 - **Affluence** : cliquer sur une rame ou sur un arrêt (son nom ou ses quais) ouvre sa fiche, avec la même
   affluence estimée et la même explication dépliable que sur la carte.
 - **Arbres** : l'espèce des arbres publics vient de l'inventaire de la Ville de Montpellier ; ailleurs, le port est
