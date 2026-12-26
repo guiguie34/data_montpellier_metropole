@@ -5,12 +5,19 @@ on prolonge le mouvement jusqu'à maintenant grâce à la vitesse et aux heures 
 """
 
 import math
+from bisect import bisect_right
 from dataclasses import dataclass
+from itertools import groupby
 
 EARTH_M = 6_371_000
 MAX_STOP_OFFSET_M = 80  # quai trop loin de la voie : le tracé ne correspond pas à la course
 MAX_VEHICLE_OFFSET_M = 60  # véhicule hors de la voie : dépôt, déviation
 AT_STOP_M = 30
+TWIN_M = (1.5, 12)  # écart entre la voie d'un sens et celle de l'autre
+SIDE_SAMPLES = 30
+MIN_SINGLE_M = 30  # en dessous, les deux voies ne font que se croiser
+CLEARANCE_M = 20  # demi-longueur d'une rame
+MAX_TURNS = 30  # attentes calculées au plus pour un même relevé
 
 MAX_SPEED = 19.0  # m/s, environ 70 km/h
 CRUISE_SPEED = 8.0  # vitesse supposée quand la prévision est inutilisable
@@ -22,8 +29,21 @@ STEP_S = 5
 HORIZON_S = 90
 
 
+@dataclass(frozen=True)
+class Single:
+    """Portion de voie unique, parcourue tour à tour dans les deux sens."""
+
+    start: float
+    end: float
+    entry: tuple  # point d'entrée dans ce sens
+    ends: frozenset  # ses deux extrémités, communes aux deux sens
+
+
 class Track:
     """Une voie ; les positions y sont repérées par la distance depuis son début."""
+
+    wrong_way = False  # l'autre voie est à droite : ce sens-là roule sur l'autre
+    singles = ()  # voies uniques, dans l'ordre du parcours
 
     def __init__(self, points: list, closed: bool = False):
         # Sur une boucle, la voie est doublée pour qu'une course puisse passer le raccord.
@@ -34,6 +54,13 @@ class Track:
             dx, dy = _meters(lon1, lat1, lon2, lat2)
             self.starts.append(self.starts[-1] + math.hypot(dx, dy))
         self.length = self.starts[-1]
+
+    def point(self, distance: float) -> tuple:
+        """Longitude et latitude à une distance donnée."""
+        i = min(max(bisect_right(self.starts, distance) - 1, 0), len(self.points) - 2)
+        length = self.starts[i + 1] - self.starts[i]
+        share = min(1.0, max(0.0, (distance - self.starts[i]) / length)) if length else 0.0
+        return tuple(a + (b - a) * share for a, b in zip(self.points[i], self.points[i + 1]))
 
     def project(self, lat: float, lon: float, max_offset: float) -> list:
         """Passages de la voie près du point : [(distance sur la voie, écart)]."""
@@ -79,20 +106,61 @@ class Route:
     stops: list  # [(stop_id, distance)]
 
 
+def twin_side(track: Track, others: list) -> int:
+    """Côté de la voie de l'autre sens : positif à gauche, négatif à droite, 0 si voie unique."""
+    side = 0
+    step = max(1, (len(track.points) - 1) // SIDE_SAMPLES)
+    for (lon1, lat1), (lon2, lat2) in list(zip(track.points, track.points[1:]))[::step]:
+        lon, lat = (lon1 + lon2) / 2, (lat1 + lat2) / 2
+        ahead = _meters(lon1, lat1, lon2, lat2)
+        for other in others:
+            passes = other.project(lat, lon, TWIN_M[1])
+            if passes:
+                distance, offset = min(passes, key=lambda p: p[1])
+                if offset >= TWIN_M[0]:
+                    x, y = _meters(lon, lat, *other.point(distance))
+                    side += 1 if ahead[0] * y > ahead[1] * x else -1
+    return side
+
+
+def single_sections(track: Track, opposite: list) -> list:
+    """Portions où un tracé de l'autre sens passe exactement par les mêmes points."""
+    found = {}
+    for other in opposite:
+        shared = set(map(tuple, other.points))
+        runs = groupby(range(len(track.points)), key=lambda i: tuple(track.points[i]) in shared)
+        for is_shared, run in runs:
+            run = list(run)
+            start, end = track.starts[run[0]], track.starts[run[-1]]
+            if is_shared and end - start > MIN_SINGLE_M:
+                entry, leaving = (tuple(track.points[i]) for i in (run[0], run[-1]))
+                found[start, end] = Single(start, end, entry, frozenset((entry, leaving)))
+    return [found[key] for key in sorted(found)]
+
+
 def orient(paths: list) -> list:
     """Voies d'une ligne dans les deux sens : [(indice, à rebours, voie)].
 
-    Les tracés aller et retour publiés sont souvent numérisés dans le même sens.
+    Les tracés aller et retour publiés sont souvent numérisés dans le même sens, et leurs noms
+    ne sont pas fiables. On roule à droite : la voie de l'autre sens doit être à gauche.
     """
-    return [
-        (index, backwards, Track(points[::-1] if backwards else points, is_closed(points)))
-        for index, points in enumerate(paths)
-        for backwards in (False, True)
-    ]
+    tracks = [Track(points) for points in paths]
+    result, running = [], []
+    for index, points in enumerate(paths):
+        side = twin_side(tracks[index], tracks[:index] + tracks[index + 1 :])
+        for backwards in (False, True):
+            track = Track(points[::-1] if backwards else points, is_closed(points))
+            track.wrong_way = side > 0 if backwards else side < 0
+            result.append((index, backwards, track))
+            if side and not track.wrong_way:
+                running.append((backwards, track))
+    for backwards, track in running:
+        track.singles = single_sections(track, [t for way, t in running if way != backwards])
+    return result
 
 
 def match_route(pattern: tuple, tracks: list, project) -> Route | None:
-    """Voie la plus proche de tous les arrêts, parcourus dans l'ordre.
+    """Voie la plus proche de tous les arrêts, parcourus dans l'ordre, et si possible la bonne pour ce sens.
 
     `tracks` vient de `orient` ; `project(voie, stop_id)` donne ses passages près d'un arrêt.
     """
@@ -109,9 +177,9 @@ def match_route(pattern: tuple, tracks: list, project) -> Route | None:
             options = extended
             if not options:
                 break
-        if options and (best is None or min(options)[0] < best[0]):
+        if options and (best is None or (track.wrong_way, min(options)[0]) < best[0]):
             cost, distances = min(options)
-            best = (cost, Route(index, backwards, track, list(zip(pattern, distances))))
+            best = ((track.wrong_way, cost), Route(index, backwards, track, list(zip(pattern, distances))))
     return best[1] if best else None
 
 
@@ -210,27 +278,90 @@ def distance_at(legs: list, initial: float, time: float) -> float:
     return current
 
 
-def estimate(route: Route, vehicle, predictions: list, now: float) -> dict | None:
-    """Distances prévues sur la voie toutes les STEP_S secondes, à partir de maintenant.
+class Move:
+    """Mouvement prévu d'un véhicule, depuis sa dernière position connue."""
 
-    `vehicle` : (lat, lon, vitesse en m/s, heure de la position).
-    """
+    def __init__(self, route: Route, distance: float, time: float, legs: list):
+        self.route, self.distance, self.time, self.legs = route, distance, time, legs
+        self.waits = []  # [(début, durée)], du plus ancien au plus récent
+
+    def at(self, time: float) -> float:
+        for start, duration in reversed(self.waits):
+            if time > start:
+                time = max(start, time - duration)
+        return distance_at(self.legs, self.distance, min(time, self.time + MAX_EXTRAPOLATION_S))
+
+    def sample(self, now: float) -> dict:
+        """Distances prévues sur la voie toutes les STEP_S secondes, à partir de maintenant."""
+        start = int(now) - STEP_S
+        times = range(start, start + STEP_S + HORIZON_S + 1, STEP_S)
+        return {
+            "path": self.route.path_index,
+            "backwards": self.route.backwards,
+            "start": start,
+            "step": STEP_S,
+            "distances": [round(self.at(t)) for t in times],
+        }
+
+
+def foresee(route: Route, vehicle, predictions: list) -> Move | None:
+    """`vehicle` : (lat, lon, vitesse en m/s, heure de la position) ; None s'il n'est pas sur la voie."""
     lat, lon, speed, time = vehicle
     stops = upcoming_stops(route, predictions)
     distance = locate(route, lat, lon, stops, time)
     if distance is None:
         return None
-    legs = plan(distance, speed, time, stops)
-    frozen = time + MAX_EXTRAPOLATION_S
-    start = int(now) - STEP_S
-    samples = [
-        round(distance_at(legs, distance, min(t, frozen)))
-        for t in range(start, start + STEP_S + HORIZON_S + 1, STEP_S)
-    ]
-    return {
-        "path": route.path_index,
-        "backwards": route.backwards,
-        "start": start,
-        "step": STEP_S,
-        "distances": samples,
-    }
+    return Move(route, distance, time, plan(distance, speed, time, stops))
+
+
+def occupations(move: Move, end: int) -> list:
+    """Voies uniques empruntées avant `end` : [(entrée ou -inf s'il y est déjà, sortie, voie unique)]."""
+    result = []
+    times = range(int(move.time), end + 1)
+    distances = [move.at(t) for t in times]
+    for single in move.route.track.singles:
+        first, last = single.start - CLEARANCE_M, single.end + CLEARANCE_M
+        inside = [t for t, distance in zip(times, distances) if first < distance < last]
+        if inside:
+            enter = -math.inf if first < move.distance < last else inside[0] - 1
+            result.append((enter, inside[-1] + 1, single))
+    return result
+
+
+def take_turns(moves: list, now: float) -> None:
+    """Sur une voie unique, la seconde rame attend à l'entrée que celle d'en face soit sortie.
+
+    La signalisation l'impose ; chaque mouvement étant prévu séparément, il faut l'ajouter.
+    """
+    end = int(now) + HORIZON_S
+    planned = [(m, occupations(m, end)) for m in moves if m.route.track.singles]
+    for _ in range(MAX_TURNS):
+        claims = {}
+        for move, taken in planned:
+            for enter, leave, single in taken:
+                claims.setdefault(single.ends, []).append((enter, leave, single.entry, move))
+        for group in claims.values():
+            group.sort(key=lambda claim: claim[:2])
+            meeting = next(
+                (
+                    (leave, other[0], other[3])
+                    for i, (_, leave, entry, _) in enumerate(group)
+                    for other in group[i + 1 :]
+                    # Déjà engagées toutes les deux : une position est fausse, on ne tranche pas.
+                    if other[2] != entry and -math.inf < other[0] < leave
+                ),
+                None,
+            )
+            if meeting:
+                leave, enter, move = meeting
+                move.waits.append((enter, leave - enter))
+                planned = [(m, occupations(m, end) if m is move else taken) for m, taken in planned]
+                break
+        else:
+            return
+
+
+def estimate(route: Route, vehicle, predictions: list, now: float) -> dict | None:
+    """Trajectoire d'un véhicule considéré seul."""
+    move = foresee(route, vehicle, predictions)
+    return move and move.sample(now)

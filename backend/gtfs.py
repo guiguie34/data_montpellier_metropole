@@ -13,6 +13,8 @@ from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
 
 # Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
 STATION_RADIUS_M = 400
+# Un mètre d'arrondi suffit pour un bus, pas pour deux voies de tram écartées de trois mètres.
+TRACK_DIGITS = {"tram": 7, "bus": 5}
 
 
 @dataclass
@@ -156,7 +158,7 @@ def load_network(
     tracks = {"tram": {}, "bus": {}}
     for mode, geojson in [("tram", tram_geojson), *(("bus", content) for content in bus_geojsons)]:
         if geojson:
-            tracks[mode] |= parse_tracks(geojson)
+            tracks[mode] |= parse_tracks(geojson, TRACK_DIGITS[mode])
     for line in lines.values():
         line.paths = tracks.get(line.mode, {}).get(line.name, [])
     drawn = {line.id for line in lines.values() if line.paths}
@@ -205,13 +207,13 @@ def line_name(properties: dict) -> str:
     return found[1] if found else ""
 
 
-def parse_tracks(geojson: bytes) -> dict:
+def parse_tracks(geojson: bytes, digits: int) -> dict:
     tracks = defaultdict(list)
     for feature in json.loads(geojson)["features"]:
         geometry = feature["geometry"]
         if geometry["type"] == "LineString":
             tracks[line_name(feature["properties"])].append(
-                [[round(lon, 5), round(lat, 5)] for lon, lat, *_ in geometry["coordinates"]]
+                [[round(lon, digits), round(lat, digits)] for lon, lat, *_ in geometry["coordinates"]]
             )
     return dict(tracks)
 

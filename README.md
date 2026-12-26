@@ -49,6 +49,11 @@ les documents dérivés et l'historique dans **PostgreSQL**. L'API HTTP (`backen
 appel externe : elle sert les pages web et lit uniquement Redis et PostgreSQL. L'état des tâches est
 visible sur `/api/status` et la santé du processus sur `/api/health`.
 
+Chaque tram est placé sur la voie de son sens (`backend/motion.py`). La Métropole publie un tracé par
+sens, mais leurs noms ne sont pas fiables : on retient celui qui fait rouler à droite. Là où les deux
+tracés se confondent (voie unique vers Jacou, Saint-Jean-de-Védas, Juvignac, Lattes et Pérols), deux rames
+opposées passent à tour de rôle : la seconde attend à l'entrée, comme l'impose la signalisation.
+
 ### Fréquences du collecteur
 
 Au démarrage, toute source encore fraîche dans `documents` est rechargée sans appel externe
