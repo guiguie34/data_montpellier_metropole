@@ -139,11 +139,12 @@ def single_sections(track: Track, others: list) -> list:
     return [found[key] for key in sorted(found)]
 
 
-def orient(paths: list) -> list:
+def orient(paths: list, *, single_track: bool = True) -> list:
     """Voies d'une ligne dans les deux sens : [(indice, à rebours, voie)].
 
     Les tracés aller et retour publiés sont souvent numérisés dans le même sens, et leurs noms
     ne sont pas fiables. On roule à droite : la voie de l'autre sens doit être à gauche.
+    `single_track=False` désactive les voies uniques (des bus se croisent sur la route).
     """
     tracks = [Track(points) for points in paths]
     result, running = [], []
@@ -155,8 +156,9 @@ def orient(paths: list) -> list:
             result.append((index, backwards, track))
             if side and not track.wrong_way:
                 running.append(track)
-    for track in running:
-        track.singles = single_sections(track, [t for t in running if t is not track])
+    if single_track:
+        for track in running:
+            track.singles = single_sections(track, [t for t in running if t is not track])
     return result
 
 

@@ -639,7 +639,7 @@ class Collector:
             gtfs_zip,
             self.tracks["tram.json"],
             self.tracks["bus.json"],
-            self.tracks["bustram.json"],
+            bustram_geojson=self.tracks["bustram.json"],
         )
         starts = history.trip_starts(gtfs_zip)
         return net, starts

@@ -77,6 +77,7 @@ class CrowdingParams:
     passengers_per_meter: float
     crush: float
     default_length_m: float
+    default_bustram_length_m: float
     load_levels: tuple[float, float]
     platform_levels: tuple[float, float]
     busy_platform: float
@@ -164,6 +165,7 @@ DEFAULT_CROWDING = CrowdingParams(
     passengers_per_meter=6.3,
     crush=1.25,
     default_length_m=38,
+    default_bustram_length_m=12.2,
     load_levels=(0.35, 0.70),
     platform_levels=(15, 40),
     busy_platform=57,
@@ -324,6 +326,7 @@ SETTING_SPECS: dict[str, tuple[str, str, object]] = {
     "crowding.passengers_per_meter": ("crowding", "passengers_per_meter", _positive),
     "crowding.crush": ("crowding", "crush", _positive),
     "crowding.default_length_m": ("crowding", "default_length_m", _positive),
+    "crowding.default_bustram_length_m": ("crowding", "default_bustram_length_m", _positive),
     "crowding.load_levels": ("crowding", "load_levels", _inc_pair),
     "crowding.platform_levels": ("crowding", "platform_levels", _inc_pair),
     "crowding.busy_platform": ("crowding", "busy_platform", _positive),

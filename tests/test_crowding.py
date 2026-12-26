@@ -277,3 +277,84 @@ def test_restore_ignores_other_service_day_and_invalid_state():
         c.restore(bad, NOW)
         assert c.passages.trips == {}
         assert c.lengths.known == {}
+
+
+def test_bustram_unknown_length_uses_bustram_default_not_tram_default():
+    import dataclasses
+
+    from backend.parameters import DEFAULTS
+
+    trips = {
+        "a1": Obj(line_id="A", route=ROUTE, headsign="C", block="ba1"),
+        "a2": Obj(line_id="A", route=ROUTE, headsign="C", block="ba2"),
+    }
+    net = Obj(
+        lines={"A": Obj(mode="tram", vehicle="bustram")},
+        trips=trips,
+        stop_names={"a": "Arrêt A", "b": "Arrêt B", "c": "Arrêt C"},
+    )
+    pairs = [["arreta", "arretc", purposes([10 * 90] * 10)]]
+    c = Crowding(Demand(Ridership({"school_holidays": [], "trips": {"A": pairs}})))
+    upd = {}
+    for tid, mins in (("a1", [-25, -23, -21]), ("a2", [-10, -8, -6])):
+        u = pb.TripUpdate()
+        for (sid, _), m in zip(ROUTE.stops, mins):
+            u.stop_time_update.add(stop_id=sid).departure.time = int(NOW + m * 60)
+        upd[tid] = u
+
+    # Aucune longueur observée : capacité calculée sur 12,2 m, jamais 38 m.
+    c.refresh(upd, net, event_time, {}, NOW)
+    bustram_cap = capacity(None, vehicle="bustram")
+    assert bustram_cap == pytest.approx(12.2 * DEFAULTS.crowding.passengers_per_meter)
+    assert c.snapshot.capacities["a2"] == pytest.approx(bustram_cap)
+    # 150 voyageurs en 15 min : un bustram de 12,2 m refuse du monde (contrairement à 38 m).
+    assert c.snapshot.loads["a2"][0] == pytest.approx(bustram_cap * CRUSH)
+    assert c.snapshot.left_behind == pytest.approx(150 - bustram_cap * CRUSH)
+    assert c.why_on_board("a2", net, NOW)["length"] is None
+    assert c.length("a2", net) is None
+
+    # Surchargeable via Parameters (ex. bus articulé de 18 m par défaut).
+    custom = dataclasses.replace(
+        DEFAULTS,
+        crowding=dataclasses.replace(DEFAULTS.crowding, default_bustram_length_m=18.0),
+    )
+    c2 = Crowding(Demand(Ridership({"school_holidays": [], "trips": {"A": pairs}})))
+    c2.refresh(upd, net, event_time, {}, NOW, params=custom)
+    assert c2.snapshot.capacities["a2"] == pytest.approx(18.0 * DEFAULTS.crowding.passengers_per_meter)
+
+    # Une longueur observée l'emporte sur la valeur par défaut.
+    c3 = Crowding(Demand(Ridership({"school_holidays": [], "trips": {"A": pairs}})))
+    c3.refresh(upd, net, event_time, {"a2": 18.0}, NOW)
+    assert c3.snapshot.capacities["a2"] == pytest.approx(18.0 * DEFAULTS.crowding.passengers_per_meter)
+    assert c3.length("a2", net) == 18.0
+
+
+def test_missing_ridership_for_bustram_does_not_crash():
+    trips = {
+        "t1": Obj(line_id="1", route=ROUTE, headsign="C", block="b1"),
+        "a1": Obj(line_id="A", route=ROUTE, headsign="C", block="ba1"),
+    }
+    net = Obj(
+        lines={
+            "1": Obj(mode="tram", vehicle="tram"),
+            "A": Obj(mode="tram", vehicle="bustram"),
+        },
+        trips=trips,
+        stop_names={"a": "Arrêt A", "b": "Arrêt B", "c": "Arrêt C"},
+    )
+    c = crowding()  # demande uniquement pour la ligne "1", rien pour "A"
+    upd = {}
+    for tid, mins in (("t1", [-5, 2, 4]), ("a1", [-5, 2, 4])):
+        u = pb.TripUpdate()
+        for (sid, _), m in zip(ROUTE.stops, mins):
+            u.stop_time_update.add(stop_id=sid).departure.time = int(NOW + m * 60)
+        upd[tid] = u
+
+    c.refresh(upd, net, event_time, {"a1": 12.2}, NOW)
+    assert c.on_board("t1", NOW) is not None
+    assert c.on_board("a1", NOW) is None
+    assert c.why_on_board("a1", net, NOW) is None
+    assert c.on_arrival("a1", net, {"b"}) is None
+    assert c.length("a1", net) == 12.2
+    platforms = c.platforms(STATION, net, NOW)
+    assert all(p["line"] != "A" for p in platforms)

@@ -157,3 +157,16 @@ def test_successive_waits_add_up():
     move.waits += [(NOW + 20, 10), (NOW + 40, 15)]
     assert move.at(NOW + 29) == alone[20] and move.at(NOW + 54) == alone[30]
     assert move.at(NOW + 70) == alone[45]
+
+
+def test_bustram_opposite_buses_do_not_wait_on_shared_road():
+    """Sur une route commune, deux bus de sens opposés se croisent sans attente mutuelle."""
+    paths = [lane(43.59998), lane(43.60002)]
+    tracks = orient(paths, single_track=False)
+    proj = lambda track, s: track.project(*STOPS[s], motion.MAX_STOP_OFFSET_M)
+    east, west = match_route(("A", "C"), tracks, proj), match_route(("C", "A"), tracks, proj)
+    assert east.track.singles == () and west.track.singles == ()
+    first = foresee(east, (43.6, 3.826, 10, NOW), [("C", NOW + 110, None)])
+    second = foresee(west, (43.60002, 3.834, 10, NOW), [("A", NOW + 270, None)])
+    take_turns([second, first], NOW)
+    assert not first.waits and not second.waits

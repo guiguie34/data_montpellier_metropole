@@ -21,6 +21,7 @@ from .ridership import CAUSES, NOBODY, Demand, service_time, station_key
 PASSENGERS_PER_METER = DEFAULTS.crowding.passengers_per_meter
 CRUSH = DEFAULTS.crowding.crush
 DEFAULT_LENGTH_M = DEFAULTS.crowding.default_length_m
+DEFAULT_BUSTRAM_LENGTH_M = DEFAULTS.crowding.default_bustram_length_m
 LOAD_LEVELS = DEFAULTS.crowding.load_levels
 PLATFORM_LEVELS = DEFAULTS.crowding.platform_levels
 BUSY_PLATFORM = DEFAULTS.crowding.busy_platform
@@ -42,9 +43,25 @@ def level(value: float, thresholds: tuple) -> str:
     return "low" if value < low else "medium" if value < high else "high"
 
 
-def capacity(length: float | None, params: CrowdingParams | None = None) -> float:
+def default_length(vehicle: str | None = None, params: CrowdingParams | None = None) -> float:
     p = DEFAULTS.crowding if params is None else params
-    return (length or p.default_length_m) * p.passengers_per_meter
+    return p.default_bustram_length_m if vehicle == "bustram" else p.default_length_m
+
+
+def capacity(
+    length: float | None,
+    params: CrowdingParams | None = None,
+    *,
+    vehicle: str | None = None,
+) -> float:
+    p = DEFAULTS.crowding if params is None else params
+    return (length or default_length(vehicle, p)) * p.passengers_per_meter
+
+
+def _line_vehicle(network, line_id: str) -> str | None:
+    lines = getattr(network, "lines", None)
+    line = lines.get(line_id) if lines else None
+    return getattr(line, "vehicle", None) if line is not None else None
 
 
 def match_times(route: Route, updates: list) -> dict:
@@ -233,6 +250,8 @@ def simulate(
         trip = network.trips.get(trip_id)
         if trip is None or trip.route is None or len(trip.route.stops) != len(times):
             continue
+        if not demand.tables.get(trip.line_id):
+            continue
         route = trip.route
         if id(route) not in keys:
             names = [station_key(network.stop_names[s]) for s, _ in route.stops]
@@ -249,7 +268,11 @@ def simulate(
         result.loads[trip_id] = [0.0] * len(full)
         result.names[trip_id] = keys[id(route)]
         result.boardings[trip_id] = [{} for _ in full]
-        result.capacities[trip_id] = capacity(lengths.estimate(trip_id, trip), params=p)
+        result.capacities[trip_id] = capacity(
+            lengths.estimate(trip_id, trip),
+            params=p,
+            vehicle=_line_vehicle(network, trip.line_id),
+        )
         for i, time in enumerate(full):
             if time <= now + HORIZON_S and (running or i <= last):
                 events[trip.line_id].append((time, trip_id, i))

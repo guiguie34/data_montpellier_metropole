@@ -29,3 +29,7 @@ def test_only_the_trips_of_the_day_with_times_after_midnight():
     assert result["patterns"] == [{"line": "1", "stops": [0, 1, 2]}]
     assert result["trips"] == [[0, 480, 4, 5], [0, 1438, 5, 7]]
     assert result["stations"][0]["tram"] is True
+
+    # Une station desservie uniquement par un bustram (mode="tram", vehicle="bustram") a aussi tram=True.
+    bustram_net = Obj(stations=stations, lines={"1": Obj(mode="tram", vehicle="bustram")})
+    assert timetable(content.getvalue(), bustram_net, date(2027, 1, 12))["stations"][0]["tram"] is True
