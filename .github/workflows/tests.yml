@@ -25,3 +25,4 @@ jobs:
           python-version: "3.12" # même version que l'image Docker
       # Sans ces groupes, les tests des outils seraient ignorés en silence.
       - run: uv run --frozen --group ridership --group maquette pytest -ra
+      - run: node --test tests/*.test.mjs

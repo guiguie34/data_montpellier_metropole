@@ -3,10 +3,10 @@
 Position en temps réel des trams et bus de la métropole de Montpellier, sur une carte.
 Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
 
-- Véhicules en direct (relevés environ toutes les 35 s par le collecteur, trajectoires lissées dans le navigateur), avec destination, retard, prochains arrêts et modèle du véhicule
-- Prochains départs à chaque arrêt
-- Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne
-- Infos trafic, géolocalisation, thème clair ou sombre
+- Véhicules en direct (relevés environ toutes les 35 s par le collecteur, trajectoires lissées dans le navigateur), lignes de tram côte à côte sur les troncs communs, affluence par lueur autour des rames, destination, retard, prochains arrêts et modèle du véhicule
+- Prochains départs à chaque arrêt et affluence estimée des quais
+- Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne (bus masqués au départ)
+- Infos trafic, géolocalisation, ambiances nuit et jour commutables
 
 ## Lancer
 
@@ -172,6 +172,11 @@ dépend pas du nombre d'utilisateurs.
 
 Les quatre vues (`/`, `/relief/`, `/elastique/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
+
+La vue « En direct » (`web/app.js`) orchestre cinq modules ES sans build : `web/corridors.js` (faisceaux de
+lignes de tram côte à côte), `web/theme.js` (ambiances nuit et jour, couleurs adaptées), `web/basemap.js`
+(fond OpenFreeMap repeint en fondu), `web/layers.js` (couches MapLibre, pastilles et lueurs d'affluence)
+et `web/panel.js` (résumé du réseau et fiches).
 
 Le contenu des fiches (retards, affluence et son explication, départs d'un arrêt) est écrit une seule fois, dans
 `web/sheets.js` et `web/sheets.css`, pour la carte et la maquette.
