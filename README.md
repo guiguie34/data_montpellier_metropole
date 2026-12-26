@@ -3,27 +3,37 @@
 Position en temps réel des trams et bus de la métropole de Montpellier, sur une carte.
 Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
 
-- Véhicules en direct (mise à jour toutes les 10 s), avec destination, retard, prochains arrêts et modèle du véhicule
+- Véhicules en direct (relevés environ toutes les 35 s par le collecteur, trajectoires lissées dans le navigateur), avec destination, retard, prochains arrêts et modèle du véhicule
 - Prochains départs à chaque arrêt
 - Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne
 - Infos trafic, géolocalisation, thème clair ou sombre
 
 ## Lancer
 
-Prérequis : [uv](https://docs.astral.sh/uv/).
+Prérequis : Docker Compose (et [uv](https://docs.astral.sh/uv/) pour développer ou lancer les tests sur l'hôte).
 
 ```bash
+cp .env.example .env   # puis définir POSTGRES_PASSWORD
+docker compose up --build
+```
+
+Puis ouvrir http://localhost:8000. Les ports publiés sur `127.0.0.1` sont réglables dans `.env`
+(`API_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, par défaut 8000, 5432, 6379) — utile sous WSL si Windows
+réserve le port 8000.
+
+### Mode développement
+
+Lancer les services d'infrastructure et le collecteur dans Docker, puis l'API avec rechargement à chaud
+sur l'hôte (en chargeant `.env` pour `DATABASE_URL` et `REDIS_URL`) :
+
+```bash
+docker compose up -d postgres redis migrate collector
+set -a && source .env && set +a
 uv run uvicorn backend.main:app --reload
 ```
 
-Puis ouvrir http://localhost:8000. Le premier démarrage prend une dizaine de secondes, le temps
-de charger les horaires.
-
-Sous WSL, Windows réserve parfois le port 8000 : la page ne répond plus, ou affiche une ancienne copie
-gardée hors ligne. Ajouter alors `--port 8500` et ouvrir http://localhost:8500.
-
 ```bash
-uv run pytest
+uv run --group ridership --group maquette pytest
 ```
 
 ## Installer sur un téléphone
@@ -33,8 +43,39 @@ L'installation et la géolocalisation exigent que l'application soit servie en *
 
 ## Fonctionnement
 
-| Dossier | Rôle |
+Un seul collecteur (`python -m backend.collector`, protégé par un verrou PostgreSQL) interroge les
+sources externes, calcule l'affluence, publie l'état temps réel dans **Redis** et archive le réseau,
+les documents dérivés et l'historique dans **PostgreSQL**. L'API HTTP (`backend/main.py`) ne fait aucun
+appel externe : elle sert les pages web et lit uniquement Redis et PostgreSQL. L'état des tâches est
+visible sur `/api/status` et la santé du processus sur `/api/health`.
+
+### Fréquences du collecteur
+
+| Tâche | Source | Fréquence |
+| --- | --- | --- |
+| `tam-live` | `VehiclePosition.pb` et `TripUpdate.pb` (TaM) | ~35 s (`next_delay`), 300 s la nuit (0 véhicule) |
+| `tam-alertes` | `Alert.pb` (TaM) | 300 s (5 min) |
+| `sncf-retards` | GTFS-RT SNCF | 300 s (5 min) |
+| `meteo` | Open-Meteo | 3600 s (1 h) |
+| `spectacles` | OpenAgenda | 6 h |
+| `purge` | Partitions `positions` (> 14 j) et `job_runs` (> 30 j) | Quotidienne, 03 h 30 (Paris) |
+| `tam-gtfs` | `GTFS.zip` (TaM, avec `If-Modified-Since`) | Quotidienne, 04 h 00 (Paris) |
+| `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
+| `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
+| `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
+| `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
+| `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
+
+### Fichiers
+
+| Fichier ou dossier | Rôle |
 | --- | --- |
+| `backend/collector.py` | Collecteur unique, planificateur, files de reprise et healthcheck (`check`) |
+| `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) et cache local `data/` |
+| `backend/tam.py` | Client HTTP unique vers la TaM (304 conditionnel, pause partagée sur 429) |
+| `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |
+| `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, verrou) |
+| `backend/history.py` | Suivi des passages, courses prévues/observées et positions à archiver |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
@@ -43,15 +84,16 @@ L'installation et la géolocalisation exigent que l'application soit servie en *
 | `backend/crowding.py` | Simulation des trams et des quais, y compris les rames pleines |
 | `backend/season.json` | Effet de chaque jour du calendrier sur les trajets (généré) |
 | `backend/events.py` | Spectacles, marchés, salons et matchs, tirés de sources publiques |
-| `tools/build_ridership.py` | Fabrique la demande par ligne (`backend/ridership.json`) |
 | `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (table à tenir à jour) |
-| `backend/sources.py` | URL des données, cache, repli en cas de panne |
-| `backend/main.py` | API HTTP (documentation sur `/docs`) et fichiers web |
+| `backend/sources.py` | URLs des flux et fichiers open data |
+| `backend/main.py` | API HTTP (documentation sur `/docs`) et fichiers web, sans appel externe |
+| `migrations/` | Schéma SQL PostgreSQL (tables et partitions) |
+| `tools/build_ridership.py` | Fabrique la demande par ligne (`backend/ridership.json`) |
 | `web/` | Application, sans étape de build |
 
 Le backend est nécessaire : les flux TaM sont en Protobuf et n'autorisent pas la lecture directe
-depuis un navigateur (pas de CORS). Son cache fait que le nombre d'appels à la TaM ne dépend pas
-du nombre d'utilisateurs.
+depuis un navigateur (pas de CORS). Le collecteur unique garantit que le nombre d'appels à la TaM ne
+dépend pas du nombre d'utilisateurs.
 
 Les quatre vues (`/`, `/relief/`, `/elastique/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
@@ -215,8 +257,8 @@ Les seuils, remplissages et coefficients sont des hypothèses, regroupées en t�
 
 Aucun événement n'est saisi à la main (`backend/events.py`) :
 
-- **Spectacles** : OpenAgenda, relu toutes les 3 h.
-- **Marchés, foires, salons** : DATAtourisme, relu deux fois par jour. Aucune source ne publie leur
+- **Spectacles** : OpenAgenda, relu toutes les 6 h.
+- **Marchés, foires, salons** : DATAtourisme, relu une fois par jour (6 h). Aucune source ne publie leur
   fréquentation : elle est déduite du nombre de chalets ou d'exposants annoncé dans le texte. Un
   événement qui n'en donne pas est ignoré. Les jours de fermeture sont respectés ; les heures
   d'ouverture, rarement publiées, sont supposées.

@@ -9,7 +9,6 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from backend import fleet, realtime
 from backend.gtfs import load_network
-from backend.sources import FeedUnavailable, LiveFeed
 
 NOW = 1_800_000_000
 
@@ -166,32 +165,6 @@ def test_expired_alerts_are_hidden(network):
         alert.description_text.translation.add(text=" Déviation ", language="fr")
     result = realtime.alerts(feed, network, NOW)
     assert [(a["id"], a["text"], a["lines"]) for a in result] == [("future", "Déviation", ["1"])]
-
-
-def test_live_feed_shares_calls_and_survives_outage():
-    async def scenario():
-        calls, broken = 0, False
-
-        def handler(request):
-            nonlocal calls
-            calls += 1
-            return httpx.Response(500 if broken else 200, content=b"ok")
-
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            feed = LiveFeed(client, "http://tam/feed", bytes.decode, ttl=60, max_stale=300)
-            assert await asyncio.gather(*(feed.get() for _ in range(20))) == ["ok"] * 20
-            assert calls == 1
-
-            broken = True
-            feed.tried_at -= 61
-            assert await feed.get() == "ok"  # panne : dernière valeur connue
-            assert calls == 2
-
-            feed.fetched_at -= 301
-            with pytest.raises(FeedUnavailable):
-                await feed.get()
-
-    asyncio.run(scenario())
 
 
 def test_fleet_numbers_are_unique_and_resolved():

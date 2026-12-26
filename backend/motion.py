@@ -19,7 +19,7 @@ RAMP_S = 8  # durée d'une accélération ou d'un freinage
 MAX_EXTRAPOLATION_S = 90  # sans nouvelle position, le véhicule se fige
 
 STEP_S = 5
-HORIZON_S = 60
+HORIZON_S = 90
 
 
 class Track:
