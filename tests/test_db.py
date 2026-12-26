@@ -8,7 +8,8 @@ from datetime import date, datetime, timedelta, timezone
 import asyncpg
 import pytest
 
-from backend import db
+from backend import context as ctx
+from backend import db, events as ev
 
 UTC = timezone.utc
 
@@ -53,7 +54,7 @@ def run_with_pool(pg_url: str, scenario, *, migrate: bool = True):
 def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
     async def scenario(pool):
         first = await db.migrate(pool)
-        assert first == ["001_initial.sql"]
+        assert first == ["001_initial.sql", "002_context.sql"]
         assert await db.migrate(pool) == []
 
         tables = {
@@ -71,16 +72,57 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
             "alerts",
             "documents",
             "job_runs",
+            "weather",
+            "trains",
+            "venues",
+            "events",
             "schema_migrations",
         } <= tables
 
-        # Ajoute une seconde migration dans un dossier dédié pour vérifier l'ordre.
+        # Ajoute une troisième migration dans un dossier dédié pour vérifier l'ordre.
         (tmp_path / "001_initial.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
-        (tmp_path / "002_extra.sql").write_text(
+        (tmp_path / "002_context.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
+        (tmp_path / "003_extra.sql").write_text(
             "CREATE TABLE extra_check (id int PRIMARY KEY);\n", encoding="utf-8"
         )
-        assert await db.migrate(pool, migrations_dir=tmp_path) == ["002_extra.sql"]
+        assert await db.migrate(pool, migrations_dir=tmp_path) == ["003_extra.sql"]
         assert await db.migrate(pool, migrations_dir=tmp_path) == []
+
+    run_with_pool(pg_url, scenario, migrate=False)
+
+
+def test_migrate_002_on_existing_001_database_with_data(pg_url, tmp_path):
+    """Applique 002_context.sql sur une base déjà peuplée en 001 sans toucher aux données."""
+
+    async def scenario(pool):
+        # Applique d'abord uniquement 001_initial.sql.
+        only_001 = tmp_path / "mig001"
+        only_001.mkdir()
+        (only_001 / "001_initial.sql").write_text(
+            (db.MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        assert await db.migrate(pool, migrations_dir=only_001) == ["001_initial.sql"]
+
+        # Insère des données dans les tables 001.
+        day = date(2026, 6, 15)
+        now = datetime(2026, 6, 15, 10, 0, tzinfo=UTC)
+        await db.ensure_partitions(pool, day)
+        await db.save_network(pool, [("1", "1", "Ligne 1", "tram", "#005CA9", "#FFFFFF")], [])
+        await db.save_trips(pool, [(day, "T1", "1", "Odysseum", "2001", now, False)])
+        await db.save_passages(pool, [(day, "T1", "s1", now, now, False)])
+        await db.save_document(pool, "gtfs.zip", b"zipdata", None, now)
+
+        # Applique maintenant les migrations complètes : seule 002_context.sql s'exécute.
+        assert await db.migrate(pool) == ["002_context.sql"]
+        assert await db.migrate(pool) == []
+
+        # Les données 001 sont intactes et les tables 002 sont utilisables.
+        assert await pool.fetchval("SELECT count(*) FROM trips") == 1
+        assert await pool.fetchval("SELECT count(*) FROM passages") == 1
+        assert await db.load_document(pool, "gtfs.zip") == (b"zipdata", None)
+        await db.save_weather(pool, [(now, 24.5, 0.0, 12.0)])
+        assert await pool.fetchval("SELECT temperature FROM weather WHERE hour = $1", now) == pytest.approx(24.5)
 
     run_with_pool(pg_url, scenario, migrate=False)
 
@@ -331,6 +373,38 @@ def test_purge_drops_old_positions_and_runs_but_spares_passages_and_trips(pg_url
         await db.record_run(pool, "vehicles", old_run, old_run, True)
         await db.record_run(pool, "vehicles", new_run, new_run, False, "timeout")
 
+        # Trains : > 90 j purgé, exactement 90 j et du jour conservés.
+        very_old_train_day = today - timedelta(days=95)
+        cutoff_train_day = today - timedelta(days=90)
+        await db.save_trains(
+            pool,
+            very_old_train_day,
+            [ctx.Train("TR_OLD", "87773002", datetime(2026, 3, 17, 10, 0, tzinfo=UTC).timestamp(), None, 3.0)],
+            datetime(2026, 3, 17, 8, 0, tzinfo=UTC),
+        )
+        await db.save_trains(
+            pool,
+            cutoff_train_day,
+            [ctx.Train("TR_CUT", "87773002", datetime(2026, 3, 22, 10, 0, tzinfo=UTC).timestamp(), None, 3.0)],
+            datetime(2026, 3, 22, 8, 0, tzinfo=UTC),
+        )
+        await db.save_trains(
+            pool,
+            today,
+            [ctx.Train("TR_NEW", "87773002", datetime(2026, 6, 20, 10, 0, tzinfo=UTC).timestamp(), None, 1.0)],
+            datetime(2026, 6, 20, 8, 0, tzinfo=UTC),
+        )
+
+        # Météo et événements anciens : jamais purgés.
+        old_weather_hour = datetime(2025, 1, 1, 12, 0, tzinfo=UTC)
+        await db.save_weather(pool, [(old_weather_hour, 12.0, 0.0, 20.0)])
+        await db.save_events(
+            pool,
+            "spectacles",
+            [ev.Event("Ancien concert", "Corum", ("corum",), 500.0, old_weather_hour.timestamp(), old_weather_hour.timestamp() + 7200)],
+            datetime(2026, 6, 20, 8, 0, tzinfo=UTC),
+        )
+
         await db.purge(pool, today, positions_days=14, runs_days=30)
 
         pos_parts = {
@@ -349,9 +423,15 @@ def test_purge_drops_old_positions_and_runs_but_spares_passages_and_trips(pg_url
         assert "positions_2026_06_20" in pos_parts
         assert await pool.fetchval("SELECT count(*) FROM positions") == 2
 
-        # passages et trips ne sont JAMAIS touchés par purge.
+        # passages, trips, weather et events ne sont JAMAIS touchés par purge.
         assert await pool.fetchval("SELECT count(*) FROM passages") == 2
         assert await pool.fetchval("SELECT count(*) FROM trips") == 2
+        assert await pool.fetchval("SELECT count(*) FROM weather") == 1
+        assert await pool.fetchval("SELECT count(*) FROM events") == 1
+
+        # trains au-delà de 90 j purgés, <= 90 j conservés.
+        train_ids = {r["trip_id"] for r in await pool.fetch("SELECT trip_id FROM trains")}
+        assert train_ids == {"TR_CUT", "TR_NEW"}
 
         runs = await pool.fetch("SELECT job, ok, error FROM job_runs")
         assert [(r["job"], r["ok"], r["error"]) for r in runs] == [("vehicles", False, "timeout")]
@@ -419,5 +499,152 @@ def test_planned_trips_never_erase_what_the_live_feed_taught(pg_url):
         await db.save_planned_trips(pool, planned)
         rows = await pool.fetch("SELECT trip_id, canceled FROM trips ORDER BY trip_id")
         assert [tuple(r) for r in rows] == [("T1", True), ("T2", False)]
+
+    run_with_pool(pg_url, scenario)
+
+
+def test_save_weather_and_venues_upsert_without_deleting(pg_url):
+    async def scenario(pool):
+        h1 = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        h2 = datetime(2026, 6, 15, 13, 0, tzinfo=UTC)
+        await db.save_weather(pool, [])
+        await db.save_weather(pool, [(h1, 20.0, 0.0, 10.0), (h2, 22.0, 1.5, 25.0)])
+        await db.save_weather(pool, [(h1, 21.5, 4.2, 30.0)])
+        rows = {r["hour"]: dict(r) for r in await pool.fetch("SELECT * FROM weather")}
+        assert set(rows) == {h1, h2}
+        assert rows[h1]["temperature"] == pytest.approx(21.5)
+        assert rows[h1]["precipitation"] == pytest.approx(4.2)
+
+        await db.save_venues(pool, [])
+        await db.save_venues(
+            pool,
+            [
+                ev.Venue("Zénith Sud", 43.6128, 3.9309, 6000, ("Le Zénith",)),
+                ev.Venue("Corum", 43.6136, 3.8822, 2000, ("Opéra Berlioz",)),
+            ],
+        )
+        # Upsert avec doublon dans le même lot : fusionne les alias sans perdre la capacité.
+        await db.save_venues(
+            pool,
+            [
+                ev.Venue("Zénith Sud", 43.6129, 3.9310, 6200, ("Zenith",)),
+                ev.Venue("Zénith Sud", 43.6129, 3.9310, None, ("Sud",)),
+            ],
+        )
+        venues = {r["name"]: dict(r) for r in await pool.fetch("SELECT * FROM venues")}
+        assert set(venues) == {"Zénith Sud", "Corum"}
+        assert venues["Zénith Sud"]["capacity"] == pytest.approx(6200)
+        assert venues["Zénith Sud"]["aliases"] == ["Zenith", "Sud"]
+
+    run_with_pool(pg_url, scenario)
+
+
+def test_save_trains_marks_missing_upcoming_canceled_but_spares_past(pg_url):
+    async def scenario(pool):
+        day = date(2026, 6, 15)
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        t_past = ctx.Train(
+            "TR_PAST",
+            "87773002",
+            datetime(2026, 6, 15, 10, 0, tzinfo=UTC).timestamp(),
+            datetime(2026, 6, 15, 10, 5, tzinfo=UTC).timestamp(),
+            3.0,
+        )
+        t_cancel = ctx.Train(
+            "TR_CANCEL",
+            "87773002",
+            datetime(2026, 6, 15, 14, 0, tzinfo=UTC).timestamp(),
+            None,
+            3.0,
+        )
+        t_late = ctx.Train(
+            "TR_LATE",
+            "87688887",
+            None,
+            datetime(2026, 6, 15, 15, 0, tzinfo=UTC).timestamp(),
+            2.0,
+        )
+        # Horaire initial complet à 8 h.
+        await db.save_trains(pool, day, [t_past, t_cancel, t_late], datetime(2026, 6, 15, 8, 0, tzinfo=UTC))
+
+        # À 12 h : TR_PAST est déjà passé et absent, TR_CANCEL est à venir et absent, TR_LATE a 10 min de retard.
+        t_late_delayed = ctx.Train(
+            "TR_LATE",
+            "87688887",
+            None,
+            datetime(2026, 6, 15, 15, 10, tzinfo=UTC).timestamp(),
+            2.0,
+        )
+        await db.save_trains(pool, day, [t_late_delayed], now)
+
+        rows = {
+            r["trip_id"]: (r["canceled"], r["departure"])
+            for r in await pool.fetch("SELECT trip_id, canceled, departure FROM trains WHERE service_day = $1", day)
+        }
+        assert rows["TR_PAST"][0] is False  # passé : jamais modifié par son absence
+        assert rows["TR_CANCEL"][0] is True  # à venir et absent -> annulé
+        assert rows["TR_LATE"] == (False, datetime(2026, 6, 15, 15, 10, tzinfo=UTC))
+
+        # Si TR_CANCEL revient dans la liste, il repasse à canceled=false.
+        await db.save_trains(pool, day, [t_cancel, t_late_delayed], now)
+        assert await pool.fetchval("SELECT canceled FROM trains WHERE trip_id = 'TR_CANCEL'") is False
+
+    run_with_pool(pg_url, scenario)
+
+
+def test_save_events_deletes_missing_future_keeps_past_and_other_sources(pg_url):
+    async def scenario(pool):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        past_show = ev.Event(
+            "Matinée",
+            "Corum",
+            ("corum",),
+            400.0,
+            datetime(2026, 6, 15, 9, 0, tzinfo=UTC).timestamp(),
+            datetime(2026, 6, 15, 11, 0, tzinfo=UTC).timestamp(),
+        )
+        kept_show = ev.Event(
+            "Concert maintenu",
+            "Zénith Sud",
+            ("placedefrance",),
+            1200.0,
+            datetime(2026, 6, 15, 20, 0, tzinfo=UTC).timestamp(),
+            datetime(2026, 6, 15, 22, 0, tzinfo=UTC).timestamp(),
+        )
+        canceled_show = ev.Event(
+            "Spectacle annulé",
+            "Corum",
+            ("corum",),
+            600.0,
+            datetime(2026, 6, 15, 21, 0, tzinfo=UTC).timestamp(),
+            datetime(2026, 6, 15, 23, 0, tzinfo=UTC).timestamp(),
+        )
+        future_match = ev.Event(
+            "Rugby : MHR - Toulouse",
+            "Stade Yves-du-Manoir",
+            ("ovalie",),
+            2000.0,
+            datetime(2026, 6, 15, 21, 0, tzinfo=UTC).timestamp(),
+            datetime(2026, 6, 15, 22, 55, tzinfo=UTC).timestamp(),
+        )
+
+        await db.save_events(pool, "spectacles", [past_show, kept_show, canceled_show], now)
+        await db.save_events(pool, "matchs", [future_match], now)
+
+        # Mise à jour de la source "spectacles" : seul kept_show reste (avec foule mise à jour).
+        kept_updated = ev.Event(
+            kept_show.title, kept_show.venue, kept_show.stops, 1500.0, kept_show.start, kept_show.end
+        )
+        # Doublon dans le même lot OpenAgenda géré sans erreur ni perte.
+        await db.save_events(pool, "spectacles", [kept_updated, kept_show], now)
+
+        rows = {
+            (r["source"], r["title"]): r["crowd"]
+            for r in await pool.fetch("SELECT source, title, crowd FROM events")
+        }
+        assert ("spectacles", "Spectacle annulé") not in rows  # futur disparu -> supprimé
+        assert ("spectacles", "Matinée") in rows  # passé -> conservé
+        assert rows[("spectacles", "Concert maintenu")] == pytest.approx(1500.0)
+        assert ("matchs", "Rugby : MHR - Toulouse") in rows  # autre source intacte
 
     run_with_pool(pg_url, scenario)

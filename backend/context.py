@@ -9,7 +9,7 @@ import json
 import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from math import prod
 
 from .ridership import BANDS, PARIS, Ridership, service_time
@@ -194,6 +194,20 @@ def parse_weather(content: bytes) -> dict:
         reasons = ", ".join(reason for _, reason in effects).capitalize()
         factors[time] = prod(factor for factor, _ in effects), reasons or None
     return factors
+
+
+def weather_rows(content: bytes) -> list:
+    """Lignes (heure UTC, température, précipitations, rafales) pour PostgreSQL."""
+    hourly = json.loads(content)["hourly"]
+    return [
+        (datetime.fromtimestamp(t, timezone.utc), heat, rain, gusts)
+        for t, heat, rain, gusts in zip(
+            hourly["time"],
+            hourly["temperature_2m"],
+            hourly["precipitation"],
+            hourly["wind_gusts_10m"],
+        )
+    ]
 
 
 # ---------- Effet sur la demande ----------

@@ -4,30 +4,54 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 import time
-from dataclasses import asdict
-from datetime import date
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import httpx
 
 from . import context as ctx
+from . import db
 from . import events as ev
 from . import realtime
 from .crowding import CANCELED
 from .ridership import PURPOSES, service_time, station_key
+from .tam import retry_after
 
-ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"
 AGENT = {"User-Agent": "transit-research/1.0"}  # Wikidata refuse les clients sans nom
 
+WEATHER_MAX_AGE_S = 3600
+SHOWS_MAX_AGE_S = 6 * 3600
 FAIRS_MAX_AGE_S = 24 * 3600
 MATCHES_MAX_AGE_S = 24 * 3600
 SNCF_MAX_AGE_S = 24 * 3600
 SPORT_PAUSE_S = 2.5  # l'accès gratuit est limité à 30 demandes par minute
+SPORT_WAIT_S = 60  # sans Retry-After ; au plus le double
+SPORT_WAITS = 5  # attentes acceptées pour un même relevé
 VENUES_MAX_AGE_S = 30 * 86400  # salles et stades changent rarement
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Stored:
+    """Résultat d'une lecture dans `documents` (ou cache mémoire si base en panne)."""
+
+    value: object
+    fetched_at: float
+    downloaded: bool = False
+    error: BaseException | None = None
+    persisted: bool = True
+
+
+def _utc(timestamp: float) -> datetime:
+    return datetime.fromtimestamp(timestamp, timezone.utc)
+
+
+def _json_bytes(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 async def fetch(client: httpx.AsyncClient, url: str, **kwargs) -> bytes:
@@ -38,48 +62,85 @@ async def fetch(client: httpx.AsyncClient, url: str, **kwargs) -> bytes:
     return response.content
 
 
-def _is_fresh(path: Path, max_age_s: float, now: float) -> bool:
-    if not path.exists() or max_age_s <= 0:
-        return False
-    age = now - path.stat().st_mtime
-    return 0 <= age < max_age_s
-
-
-def _atomic_write(path: Path, content: bytes, now: float) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(path.suffix + ".part")
-    partial.write_bytes(content)
-    os.utime(partial, (now, now))
-    partial.replace(path)
-
-
-async def stored(path: Path, max_age_s: float, build, *, clock=time.time):
-    """Résultat JSON gardé sur disque ; l'ancien sert encore si la source est en panne."""
-    now = clock()
-    if not _is_fresh(path, max_age_s, now):
+async def _read_stored(
+    pool, name: str, cache: dict[str, tuple[bytes, float]] | None
+) -> tuple[bytes, float] | None:
+    """Lit la version la plus récente connue dans `cache` et PostgreSQL `documents`."""
+    cached = cache.get(name) if cache is not None else None
+    if pool is not None:
         try:
-            value = await build()
-            encoded = json.dumps(value, ensure_ascii=False).encode("utf-8")
-            _atomic_write(path, encoded, clock())
-        except Exception as error:
-            if not path.exists():
-                raise
-            log.warning("Source indisponible, copie locale de %s utilisée : %r", path.name, error)
-    return json.loads(path.read_text(encoding="utf-8"))
+            info = await db.load_document_info(pool, name)
+        except db.DB_ERRORS as error:
+            log.warning("Lecture document %s impossible : %r", name, error)
+            info = None
+        if info is not None:
+            body, _, fetched_at = info
+            ts = fetched_at.timestamp()
+            if cached is None or ts >= cached[1]:
+                cached = (body, ts)
+                if cache is not None:
+                    cache[name] = cached
+    return cached
 
 
-async def stored_bytes(path: Path, max_age_s: float, build, *, clock=time.time) -> bytes:
-    """Fichier binaire gardé sur disque ; l'ancien sert encore si la source est en panne."""
+async def stored_bytes(
+    pool,
+    name: str,
+    max_age_s: float,
+    build,
+    *,
+    clock=time.time,
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> Stored:
+    """Document binaire gardé dans `documents` ; l'ancien sert encore si la source est en panne."""
     now = clock()
-    if not _is_fresh(path, max_age_s, now):
+    cached = await _read_stored(pool, name, cache)
+    if cached is not None and max_age_s > 0 and 0 <= (now - cached[1]) < max_age_s:
+        return Stored(cached[0], cached[1], downloaded=False, error=None, persisted=True)
+
+    try:
+        content = await build()
+    except Exception as error:
+        if cached is not None:
+            log.warning("Source indisponible, copie stockée de %s utilisée : %r", name, error)
+            return Stored(cached[0], cached[1], downloaded=False, error=error, persisted=True)
+        raise
+
+    fetched_at = clock()
+    if cache is not None:
+        cache[name] = (content, fetched_at)
+    persisted = False
+    if pool is not None:
         try:
-            content = await build()
-            _atomic_write(path, content, clock())
-        except Exception as error:
-            if not path.exists():
-                raise
-            log.warning("Source indisponible, copie locale de %s utilisée : %r", path.name, error)
-    return path.read_bytes()
+            await db.save_document(pool, name, content, None, _utc(fetched_at))
+            persisted = True
+        except db.DB_ERRORS as error:
+            log.warning("Sauvegarde document %s impossible : %r", name, error)
+    return Stored(content, fetched_at, downloaded=True, error=None, persisted=persisted)
+
+
+async def stored(
+    pool,
+    name: str,
+    max_age_s: float,
+    build,
+    *,
+    clock=time.time,
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> Stored:
+    """Document JSON gardé dans `documents` ; l'ancien sert encore si la source est en panne."""
+
+    async def encode() -> bytes:
+        return _json_bytes(await build())
+
+    res = await stored_bytes(pool, name, max_age_s, encode, clock=clock, cache=cache)
+    return Stored(
+        json.loads(res.value.decode("utf-8")),
+        res.fetched_at,
+        downloaded=res.downloaded,
+        error=res.error,
+        persisted=res.persisted,
+    )
 
 
 async def fetch_venues(client: httpx.AsyncClient) -> list:
@@ -104,48 +165,78 @@ async def fetch_venues(client: httpx.AsyncClient) -> list:
     return [asdict(v) for v in ev.size_venues(venues, {v.name: a for v, a in zip(halls, areas)})]
 
 
-async def fetch_fairs(client: httpx.AsyncClient, data_dir: Path = DATA) -> list:
-    """Le fichier régional pèse 50 Mo : on n'en garde que les marchés et salons proches."""
-    raw = data_dir / "tourisme.csv"
-    raw.parent.mkdir(parents=True, exist_ok=True)
+async def fetch_fairs(client: httpx.AsyncClient) -> list:
+    """Le fichier régional pèse 50 Mo : on passe par un fichier temporaire toujours supprimé."""
+    fd, tmp_name = tempfile.mkstemp(prefix="tourisme_", suffix=".csv")
+    raw = Path(tmp_name)
     try:
         async with client.stream("GET", ev.TOURISM_URL, timeout=120) as response:
             response.raise_for_status()
-            with raw.open("wb") as file:
+            with os.fdopen(fd, "wb") as file:
+                fd = -1
                 async for chunk in response.aiter_bytes():
                     file.write(chunk)
         return await asyncio.to_thread(ev.read_tourism, raw)
     finally:
+        if fd != -1:
+            os.close(fd)
         raw.unlink(missing_ok=True)
 
 
-async def fetch_shows(client: httpx.AsyncClient, venues: list, stations: list, now: float) -> list:
-    """Spectacles à venir depuis OpenAgenda."""
+async def fetch_shows_raw(client: httpx.AsyncClient, now: float) -> dict:
+    """Réponse JSON OpenAgenda filtrée sur les spectacles à venir."""
     content = await fetch(client, ev.AGENDA_URL, params=ev.agenda_params(now))
-    return ev.parse_agenda(content, venues, stations)
+    data = json.loads(content)
+    results = data["results"]
+    if not isinstance(results, list):
+        raise ValueError("Réponse OpenAgenda invalide")
+    return {"results": results}
+
+
+async def fetch_weather_raw(client: httpx.AsyncClient) -> dict:
+    """Réponse JSON Open-Meteo validée avant stockage."""
+    content = await fetch(client, ctx.WEATHER_URL, params=ctx.WEATHER_PARAMS)
+    ctx.parse_weather(content)
+    data = json.loads(content)
+    return {"hourly": data["hourly"]}
 
 
 async def fetch_matches(
-    client: httpx.AsyncClient, path: Path, *, sleep=asyncio.sleep
+    client: httpx.AsyncClient,
+    previous: list = (),
+    *,
+    sleep=asyncio.sleep,
+    clock=time.time,
 ) -> list:
     """Prochains matchs à domicile, avec leur stade ; ceux du jour restent jusqu'au lendemain."""
 
+    waits = 0
+
     async def ask(page, **params):
+        nonlocal waits
         await sleep(SPORT_PAUSE_S)
-        return await fetch(client, f"{ev.SPORT_URL}{page}.php", params=params)
+        while True:
+            try:
+                return await fetch(client, f"{ev.SPORT_URL}{page}.php", params=params)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 429 or waits == SPORT_WAITS:
+                    raise
+                waits += 1
+                wait = retry_after(error.response.headers.get("Retry-After"), clock()) or SPORT_WAIT_S
+                await sleep(min(wait, 2 * SPORT_WAIT_S) + 1)
 
     teams = {
         team
         for club in ev.CLUBS
         for team in ev.parse_teams(await ask("searchteams", t=club))
     }
-    grounds, rows = {}, {}
-    if path.exists():
-        rows = {
-            r["match"]["idEvent"]: r
-            for r in json.loads(path.read_text(encoding="utf-8"))
-            if ev.recent(r["match"])
-        }
+    cutoff = clock() - 12 * 3600
+    grounds = {}
+    rows = {
+        r["match"]["idEvent"]: r
+        for r in previous
+        if ev.kickoff(r["match"]) > cutoff
+    }
     for team in sorted(teams):
         for match in ev.parse_matches(await ask("eventsnext", id=team), team):
             place = match["idVenue"]
@@ -187,22 +278,28 @@ def conditions(ridership, context, now: float) -> dict:
 
 
 async def load_sncf_schedule(
+    pool,
     client: httpx.AsyncClient,
     today: date,
     *,
-    data_dir: Path = DATA,
     max_age_s: float = SNCF_MAX_AGE_S,
     clock=time.time,
-) -> list:
-    """Horaires SNCF du jour, avec copie locale dans data/sncf.zip."""
-    content = await stored_bytes(
-        data_dir / "sncf.zip",
-        max_age_s,
-        lambda: fetch(client, ctx.SNCF_GTFS_URL),
-        clock=clock,
-    )
-    parsed = await asyncio.to_thread(ctx.parse_trains, content, [today])
-    return parsed[today]
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> tuple[list, Stored]:
+    """Horaires SNCF du jour, avec copie dans `documents` (`sncf.zip`)."""
+    parsed_new: list | None = None
+
+    async def build() -> bytes:
+        nonlocal parsed_new
+        content = await fetch(client, ctx.SNCF_GTFS_URL)
+        parsed_new = (await asyncio.to_thread(ctx.parse_trains, content, [today]))[today]
+        return content
+
+    res = await stored_bytes(pool, "sncf.zip", max_age_s, build, clock=clock, cache=cache)
+    if parsed_new is not None and res.downloaded:
+        return parsed_new, res
+    parsed = await asyncio.to_thread(ctx.parse_trains, res.value, [today])
+    return parsed[today], res
 
 
 async def apply_sncf_delays(client: httpx.AsyncClient, scheduled: list) -> list:
@@ -211,65 +308,110 @@ async def apply_sncf_delays(client: httpx.AsyncClient, scheduled: list) -> list:
     return ctx.apply_delays(scheduled, feed, CANCELED)
 
 
-async def fetch_weather(client: httpx.AsyncClient) -> dict:
-    """Prévisions météo horaires pour Montpellier."""
-    content = await fetch(client, ctx.WEATHER_URL, params=ctx.WEATHER_PARAMS)
-    return ctx.parse_weather(content)
+async def load_weather(
+    pool,
+    client: httpx.AsyncClient,
+    *,
+    max_age_s: float = WEATHER_MAX_AGE_S,
+    clock=time.time,
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> tuple[dict, list, Stored]:
+    """Prévisions météo horaires pour Montpellier, avec copie dans `documents` (`meteo`)."""
+    res = await stored(
+        pool,
+        "meteo",
+        max_age_s,
+        lambda: fetch_weather_raw(client),
+        clock=clock,
+        cache=cache,
+    )
+    raw = _json_bytes(res.value)
+    return ctx.parse_weather(raw), ctx.weather_rows(raw), res
 
 
 async def load_venues(
+    pool,
     client: httpx.AsyncClient,
     *,
-    data_dir: Path = DATA,
     max_age_s: float = VENUES_MAX_AGE_S,
     clock=time.time,
-) -> list[ev.Venue]:
-    """Lieux de spectacles et stades, mis en cache 30 jours sur disque."""
-    rows = await stored(
-        data_dir / "lieux.json",
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> tuple[list[ev.Venue], Stored]:
+    """Lieux de spectacles et stades, mis en cache 30 jours dans `documents` (`lieux`)."""
+    res = await stored(
+        pool,
+        "lieux",
         max_age_s,
         lambda: fetch_venues(client),
         clock=clock,
+        cache=cache,
     )
-    return [load_venue(row) for row in rows]
+    return [load_venue(row) for row in res.value], res
 
 
-async def load_matches(
+async def load_shows(
+    pool,
     client: httpx.AsyncClient,
     venues: list,
     stations: list,
     *,
-    data_dir: Path = DATA,
+    max_age_s: float = SHOWS_MAX_AGE_S,
+    clock=time.time,
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> tuple[list[ev.Event], Stored]:
+    """Spectacles OpenAgenda, avec copie dans `documents` (`spectacles`)."""
+    res = await stored(
+        pool,
+        "spectacles",
+        max_age_s,
+        lambda: fetch_shows_raw(client, clock()),
+        clock=clock,
+        cache=cache,
+    )
+    raw = _json_bytes(res.value)
+    return ev.parse_agenda(raw, venues, stations), res
+
+
+async def load_matches(
+    pool,
+    client: httpx.AsyncClient,
+    venues: list,
+    stations: list,
+    *,
     max_age_s: float = MATCHES_MAX_AGE_S,
     clock=time.time,
     sleep=asyncio.sleep,
-) -> list:
-    """Matchs à domicile convertis en événements, avec copie locale."""
-    path = data_dir / "matchs.json"
-    rows = await stored(
-        path,
-        max_age_s,
-        lambda: fetch_matches(client, path, sleep=sleep),
-        clock=clock,
-    )
-    events = [ev.match_event(r["match"], load_venue(r["ground"]), venues, stations) for r in rows]
-    return [e for e in events if e]
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> tuple[list[ev.Event], Stored]:
+    """Matchs à domicile convertis en événements, avec copie dans `documents` (`matchs`)."""
+
+    async def build() -> list:
+        prev = await _read_stored(pool, "matchs", cache)
+        previous = json.loads(prev[0].decode("utf-8")) if prev is not None else []
+        return await fetch_matches(client, previous, sleep=sleep, clock=clock)
+
+    res = await stored(pool, "matchs", max_age_s, build, clock=clock, cache=cache)
+    events = [ev.match_event(r["match"], load_venue(r["ground"]), venues, stations) for r in res.value]
+    return [e for e in events if e], res
 
 
 async def load_fairs(
+    pool,
     client: httpx.AsyncClient,
     stations: list,
     today: date,
     *,
-    data_dir: Path = DATA,
     max_age_s: float = FAIRS_MAX_AGE_S,
     clock=time.time,
-) -> list:
-    """Marchés et salons du jour, avec copie locale."""
-    rows = await stored(
-        data_dir / "marches.json",
+    cache: dict[str, tuple[bytes, float]] | None = None,
+) -> tuple[list[ev.Event], Stored]:
+    """Marchés et salons du jour, avec copie dans `documents` (`marches`)."""
+    res = await stored(
+        pool,
+        "marches",
         max_age_s,
-        lambda: fetch_fairs(client, data_dir),
+        lambda: fetch_fairs(client),
         clock=clock,
+        cache=cache,
     )
-    return ev.fairs(rows, stations, today)
+    return ev.fairs(res.value, stations, today), res

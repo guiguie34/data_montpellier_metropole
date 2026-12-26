@@ -57,8 +57,6 @@ services:
     restart: unless-stopped
     command: ["python", "-m", "backend.collector"]
     stop_grace_period: 15s
-    volumes:
-      - appdata:/app/data
     healthcheck:
       test: ["CMD", "python", "-m", "backend.collector", "check"]
       interval: 30s
@@ -102,4 +100,3 @@ services:
 
 volumes:
   pgdata:
-  appdata:
