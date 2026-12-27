@@ -138,7 +138,10 @@ function setupMapControls() {
   map.addControl(
     new maplibregl.AttributionControl({
       compact: true,
-      customAttribution: 'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+      customAttribution: [
+        'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+        '<a href="mentions-legales/">Mentions légales</a>',
+      ],
     }),
   );
   map.addControl(new maplibregl.NavigationControl({ showCompass: false, visualizePitch: false }), 'top-right');
