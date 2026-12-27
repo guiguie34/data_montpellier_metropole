@@ -3,8 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Montpellier en maquette</title>
-  <meta name="description" content="Montpellier et sa métropole en volume, avec ses trams et son Bustram en direct et le soleil à l’heure choisie.">
+  <title>Montpellier en 3D avec ses trams en direct | Tramontpel</title>
+  <meta name="description" content="Montpellier et sa métropole en 3D, avec ses trams et son Bustram en direct et le soleil à l’heure choisie.">
+  <link rel="canonical" href="https://tramontpel.fr/maquette/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Tramontpel">
+  <meta property="og:locale" content="fr_FR">
+  <meta property="og:url" content="https://tramontpel.fr/maquette/">
+  <meta property="og:title" content="Montpellier en 3D avec ses trams en direct">
+  <meta property="og:description" content="Montpellier et sa métropole en 3D, avec ses trams et son Bustram en direct et le soleil à l’heure choisie.">
+  <meta property="og:image" content="https://tramontpel.fr/icons/partage.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Le centre de Montpellier en 3D, la nuit">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="../icons/icon-192.png">
   <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="maquette.css">
@@ -24,7 +36,7 @@
   <div id="labels"></div>
 
   <header>
-    <h1><time id="clock">--:--</time></h1>
+    <h1><span class="sr-only">Montpellier en 3D à </span><time id="clock">--:--</time></h1>
     <p id="day"></p>
     <button id="live" type="button" hidden>Revenir à maintenant</button>
   </header>
@@ -62,7 +74,7 @@
     <button id="play" type="button">Dérouler la journée</button>
     <details>
       <summary>Sources</summary>
-      <p>Volumes, toits, lampadaires et espèces d’arbres : Montpellier Méditerranée Métropole (ODbL). Relief, arbres, eau et photo aérienne : IGN. Communes : geo.api.gouv.fr. Commerces, quais et abris : © contributeurs OpenStreetMap. Trams et Bustram : TaM. Rue de la Loge et autour de la préfecture, les façades sont construites d’après des photos de rue (Panoramax, 2021 à 2024). Place de la Comédie, les façades visibles de la rue viennent de photos de 2021 (Montpellier Méditerranée Métropole, via Panoramax, licence Etalab 2.0). Ailleurs, fenêtres, balcons, devantures et couleurs sont inventés, comme les fenêtres allumées la nuit. <a href="../mentions-legales/">Mentions légales</a></p>
+      <p>Volumes, toits, lampadaires et espèces d’arbres : Montpellier Méditerranée Métropole (ODbL). Relief, arbres, eau et photo aérienne : IGN. Communes : geo.api.gouv.fr. Commerces, quais et abris : © contributeurs OpenStreetMap. Trams et Bustram : TaM. Rue de la Loge et autour de la préfecture, les façades sont construites d’après des photos de rue (Panoramax, 2021 à 2024). Place de la Comédie, les façades visibles de la rue viennent de photos de 2021 (Montpellier Méditerranée Métropole, via Panoramax, licence Etalab 2.0). Ailleurs, fenêtres, balcons, devantures et couleurs sont inventés, comme les fenêtres allumées la nuit. <a href="../a-propos/">À propos</a>. <a href="../mentions-legales/">Mentions légales</a></p>
     </details>
   </footer>
   <p id="message" role="status">Construction de la ville…</p>

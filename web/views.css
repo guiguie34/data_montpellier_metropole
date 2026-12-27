@@ -6,6 +6,8 @@
   font-stretch: 62% 125%;
 }
 :root { --bar: calc(48px + env(safe-area-inset-top)); }
+/* Lu par les lecteurs d'écran et les moteurs de recherche, là où l'image suffit à l'œil. */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 html > body { position: absolute; inset: var(--bar) 0 0; height: auto; }
 
 .views {

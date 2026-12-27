@@ -140,6 +140,7 @@ function setupMapControls() {
       compact: true,
       customAttribution: [
         'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+        '<a href="a-propos/">À propos</a>',
         '<a href="mentions-legales/">Mentions légales</a>',
       ],
     }),
