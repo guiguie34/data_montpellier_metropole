@@ -1,5 +1,18 @@
 {
 	admin off
+	# Les erreurs et les refus sont journalisés sans l'adresse du visiteur, comme l'annoncent les mentions légales.
+	log {
+		format filter {
+			wrap json
+			fields {
+				remote_ip delete
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+			}
+		}
+	}
 	servers {
 		max_header_size 16KB
 		timeouts {

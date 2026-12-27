@@ -25,6 +25,11 @@ sudo apt install -y unattended-upgrades rsync git ufw openssl curl
 sudo dpkg-reconfigure -plow unattended-upgrades    # répondre « oui » : correctifs de sécurité automatiques
 
 sudo ufw allow 22/tcp && sudo ufw enable
+
+# Journaux du système effacés après 30 jours, comme l'annoncent les mentions légales
+sudo mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nMaxRetentionSec=30day\nMaxFileSec=1day\n' | sudo tee /etc/systemd/journald.conf.d/duree.conf
+sudo systemctl restart systemd-journald
 ```
 
 Installer Docker (27 ou plus récent) avec le dépôt officiel ([Debian](https://docs.docker.com/engine/install/debian/), [Ubuntu](https://docs.docker.com/engine/install/ubuntu/)),
