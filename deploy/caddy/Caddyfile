@@ -65,12 +65,19 @@
 
 		# Les tuiles 3D (1,4 Go) sont servies sans passer par Python.
 		handle /maquette/tiles/* {
-			@datee query v=*
-			@sans_date not query v=*
-			header @sans_date Cache-Control no-cache
+			root * /srv
+			# Une tuile absente ne doit pas être retenue un an par le navigateur : elle peut arriver ensuite.
+			@datee {
+				query v=*
+				file
+			}
+			@autre not {
+				query v=*
+				file
+			}
+			header @autre Cache-Control no-cache
 			header @datee Cache-Control "public, max-age=31536000, immutable"
 			header X-Content-Type-Options nosniff
-			root * /srv
 			file_server {
 				hide .*
 			}
