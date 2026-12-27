@@ -120,7 +120,10 @@ const map = new maplibregl.Map({
   canvasContextAttributes: { antialias: true },
 });
 map.addControl(new maplibregl.AttributionControl({
-  compact: true, customAttribution: 'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+  compact: true, customAttribution: [
+    'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+    '<a href="../mentions-legales/">Mentions légales</a>',
+  ],
 }));
 
 function baseStyle(paint) {
