@@ -122,6 +122,7 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.AttributionControl({
   compact: true, customAttribution: [
     'Données : TaM / Montpellier Méditerranée Métropole (ODbL)',
+    '<a href="../a-propos/">À propos</a>',
     '<a href="../mentions-legales/">Mentions légales</a>',
   ],
 }));

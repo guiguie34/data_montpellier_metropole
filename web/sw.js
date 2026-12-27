@@ -1,5 +1,5 @@
 // Permet l'installation et l'ouverture hors ligne. Les données temps réel ne sont jamais mises en cache.
-const CACHE = 'mtp-v17';
+const CACHE = 'mtp-v18';
 const SHELL = [
   './', 'style.css', 'sheets.css', 'views.css', 'vendor/archivo/archivo.woff2',
   'app.js', 'panel.js', 'corridors.js', 'theme.js', 'basemap.js', 'layers.js',
