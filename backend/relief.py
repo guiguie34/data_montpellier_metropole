@@ -20,6 +20,8 @@ def geometry(route: Route, start: float, end: float) -> list:
     """Morceau de voie entre deux distances."""
 
     def at(distance):
+        # Un arrêt au-delà du bout de la voie se projette parfois un peu après sa fin.
+        distance = min(distance, track.starts[-1])
         i = next(i for i, s in enumerate(track.starts[1:]) if s >= distance)
         span = track.starts[i + 1] - track.starts[i]
         share = (distance - track.starts[i]) / span if span else 0

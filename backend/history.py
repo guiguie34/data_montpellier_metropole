@@ -6,7 +6,7 @@ import math
 import zipfile
 from datetime import date, datetime, timezone
 
-from .realtime import CANCELED, SKIPPED, line_and_headsign
+from .realtime import CANCELED, MAX_TIME_GAP_S, SKIPPED, line_and_headsign
 from .ridership import PARIS, service_time
 
 # Un passage encore dans le flux est figé une fois dépassé de ce délai.
@@ -128,6 +128,15 @@ class PassageTracker:
             skipped,
         )
 
+    def _finish(self, key: tuple[str, str], now: float) -> list:
+        """Retire un passage du suivi et rend sa ligne ; un passage impossible à dater est perdu."""
+        entry = self._pending.pop(key)
+        self._emitted[key] = now
+        try:
+            return [self._row(*key, entry, now)]
+        except (ValueError, OverflowError, OSError):
+            return []
+
     def update(self, trip_updates: dict, now: float) -> list:
         """Met à jour l'état avec les prévisions du moment et rend les passages finalisés."""
         result = []
@@ -181,9 +190,9 @@ class PassageTracker:
                 else:
                     ready = entry["estimated"] is not None and entry["estimated"] <= now
                 if ready:
-                    result.append(self._row(trip_id, stop_id, entry, now))
-                    self._emitted[key] = now
-                del self._pending[key]
+                    result += self._finish(key, now)
+                else:
+                    del self._pending[key]
                 continue
 
             if key in active:
@@ -192,9 +201,7 @@ class PassageTracker:
                 else:
                     ready = entry["estimated"] is not None and now - entry["estimated"] >= SETTLE_PAST_S
                 if ready:
-                    result.append(self._row(trip_id, stop_id, entry, now))
-                    self._emitted[key] = now
-                    del self._pending[key]
+                    result += self._finish(key, now)
                 continue
 
             # L'arrêt ou la course a quitté le flux.
@@ -203,9 +210,9 @@ class PassageTracker:
             else:
                 ready = entry["estimated"] is not None and entry["estimated"] <= now + DISAPPEAR_FUTURE_S
             if ready:
-                result.append(self._row(trip_id, stop_id, entry, now))
-                self._emitted[key] = now
-            del self._pending[key]
+                result += self._finish(key, now)
+            else:
+                del self._pending[key]
 
         cutoff = now - RETENTION_S
         self._pending = {k: v for k, v in self._pending.items() if v["seen_at"] >= cutoff}
@@ -233,14 +240,17 @@ class PassageTracker:
             if isinstance(row, (list, tuple)) and len(row) == 6:
                 trip_id, stop_id, estimated, planned, skipped, seen_at = row
                 try:
-                    pending[str(trip_id), str(stop_id)] = {
+                    entry = {
                         "estimated": int(estimated) if estimated is not None else None,
                         "planned": int(planned) if planned is not None else None,
                         "skipped": bool(skipped),
                         "seen_at": float(seen_at),
                     }
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
+                times = (t for t in (entry["estimated"], entry["planned"]) if t is not None)
+                if all(abs(t - entry["seen_at"]) <= 2 * MAX_TIME_GAP_S for t in times):
+                    pending[str(trip_id), str(stop_id)] = entry
         emitted: dict[tuple[str, str], float] = {}
         for row in state.get("emitted", ()):
             if isinstance(row, (list, tuple)) and len(row) == 3:

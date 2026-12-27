@@ -97,6 +97,11 @@ def distance_m(lat1, lon1, lat2, lon2) -> float:
     return 6_371_000 * math.hypot(dx, math.radians(lat2 - lat1))
 
 
+def color(value: str | None, default: str) -> str:
+    """Couleur CSS ; tout autre texte serait injecté tel quel dans le style des pages."""
+    return "#" + (value if value and re.fullmatch(r"[0-9A-Fa-f]{6}", value) else default)
+
+
 def load_network(
     gtfs_zip: bytes,
     tram_geojson: bytes | None = None,
@@ -119,8 +124,8 @@ def load_network(
                 long_name=r["route_long_name"],
                 mode=mode,
                 vehicle=mode,
-                color="#" + (r.get("route_color") or "555555"),
-                text_color="#" + (r.get("route_text_color") or "FFFFFF"),
+                color=color(r.get("route_color"), "555555"),
+                text_color=color(r.get("route_text_color"), "FFFFFF"),
             )
 
         trips, directions = {}, {}
@@ -226,6 +231,17 @@ def line_name(properties: dict) -> str:
         return str(properties["num_exploitation"])
     found = re.match(r"Bustram (\w+)", properties.get("nom_ligne") or "")
     return found[1] if found else ""
+
+
+def check_tracks(geojson: bytes, previous: bytes | None = None) -> None:
+    """Refuse un fichier de tracés inutilisable, ou vide alors que le précédent ne l'était pas."""
+    tracks = parse_tracks(geojson, TRACK_DIGITS["tram"])
+    for paths in tracks.values():
+        for path in paths:
+            if len(path) < 2 or not all(math.isfinite(x) for point in path for x in point):
+                raise ValueError("Tracé invalide")
+    if not tracks and previous is not None and parse_tracks(previous, TRACK_DIGITS["tram"]):
+        raise ValueError("Fichier de tracés vide")
 
 
 def parse_tracks(geojson: bytes, digits: int) -> dict:

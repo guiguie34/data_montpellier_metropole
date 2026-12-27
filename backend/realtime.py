@@ -1,5 +1,7 @@
 """Décodage des flux GTFS-RT de la TaM en structures JSON simples."""
 
+import math
+
 from google.transit import gtfs_realtime_pb2 as pb
 
 from .fleet import model_of
@@ -8,6 +10,9 @@ from .motion import Move, foresee, take_turns
 
 # Au-delà, la position est trop ancienne pour être affichée.
 MAX_POSITION_AGE_S = 600
+# Une heure de passage plus éloignée que cela du moment présent est une erreur du flux.
+MAX_TIME_GAP_S = 48 * 3600
+MAX_DELAY_S = 24 * 3600
 
 CANCELED = pb.TripDescriptor.CANCELED
 SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
@@ -17,6 +22,22 @@ def parse_feed(content: bytes) -> pb.FeedMessage:
     message = pb.FeedMessage()
     message.ParseFromString(content)
     return message
+
+
+def drop_absurd_times(feed, now: float) -> None:
+    """Efface du flux les heures et retards impossibles, qui feraient échouer les calculs."""
+    for entity in feed.entity:
+        if not entity.HasField("trip_update"):
+            continue
+        for update in entity.trip_update.stop_time_update:
+            for name in ("arrival", "departure"):
+                if not update.HasField(name):
+                    continue
+                event = getattr(update, name)
+                if event.time and abs(event.time - now) > MAX_TIME_GAP_S:
+                    update.ClearField(name)
+                elif abs(event.delay) > MAX_DELAY_S:
+                    event.ClearField("delay")
 
 
 def event_time(update) -> int | None:
@@ -72,6 +93,8 @@ def vehicles(
             continue
         if v.timestamp and now - v.timestamp > MAX_POSITION_AGE_S:
             continue
+        if not (math.isfinite(v.position.latitude) and math.isfinite(v.position.longitude)):
+            continue
         trip_update = trip_updates.get(v.trip.trip_id)
         following = next(upcoming(trip_update, now), None) if trip_update else None
         moves.append(movement(v, trip_update, network))
@@ -84,7 +107,7 @@ def vehicles(
                 "headsign": headsign,
                 "lat": round(v.position.latitude, 6),
                 "lon": round(v.position.longitude, 6),
-                "bearing": round(v.position.bearing) if v.position.HasField("bearing") else None,
+                "bearing": round(v.position.bearing) if math.isfinite(v.position.bearing) and v.position.HasField("bearing") else None,
                 "delay": event_delay(following[0]) if following else None,
                 "time": v.timestamp or feed.header.timestamp,
             }

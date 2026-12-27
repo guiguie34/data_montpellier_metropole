@@ -146,6 +146,14 @@ def parse_trains(content: bytes, days: list, params: Parameters | None = None) -
     }
 
 
+def _real_time(planned: float | None, event) -> float | None:
+    """Heure réelle d'un train ; à plus d'un jour de l'heure prévue, c'est une erreur du flux."""
+    if not planned:
+        return planned
+    real = event.time or planned + event.delay
+    return real if abs(real - planned) <= 86400 else planned
+
+
 def apply_delays(trains: list, feed, canceled: int) -> list:
     """Heures réelles, sans les trains supprimés."""
     updates = {}
@@ -169,8 +177,8 @@ def apply_delays(trains: list, feed, canceled: int) -> list:
         if stop is not None:
             if stop.schedule_relationship == stop.SKIPPED:
                 continue
-            arrival = arrival and (stop.arrival.time or arrival + stop.arrival.delay)
-            departure = departure and (stop.departure.time or departure + stop.departure.delay)
+            arrival = _real_time(arrival, stop.arrival)
+            departure = _real_time(departure, stop.departure)
         result.append(Train(train.trip_id, train.station, arrival, departure, train.weight))
     return result
 
@@ -385,7 +393,11 @@ class Context:
         for event in self.events:
             first, last = event_times(event, False, params=c_params)[0], event_times(event, True, params=c_params)[2]
             finished = last < now
-            if finished or service_time(event.start)[0] != day:
+            try:
+                today = service_time(event.start)[0] == day
+            except (ValueError, OverflowError, OSError):
+                continue  # date absurde : cet événement seul est ignoré, pas tout le direct
+            if finished or not today:
                 continue
             lines = [
                 line

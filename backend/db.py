@@ -23,6 +23,9 @@ DB_ERRORS = (
     asyncio.TimeoutError,
 )
 
+# Valeurs que PostgreSQL refusera toujours : les renvoyer ne sert à rien, contrairement à une panne.
+DATA_ERRORS = (asyncpg.DataError, asyncpg.ProgramLimitExceededError, ValueError, OverflowError)
+
 
 async def connect(url: str, **kwargs) -> asyncpg.Pool:
     """Ouvre un pool de connexions PostgreSQL."""
