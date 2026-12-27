@@ -33,8 +33,8 @@ from .timetable import timetable
 log = logging.getLogger(__name__)
 
 LIVE_MAX_STALE_S = 300
-LIVE_PERIOD_S = 35
-LIVE_MINIMUM_S = 30  # la TaM publie parfois en retard : ne pas revenir aussitôt
+LIVE_PERIOD_S = 30
+LIVE_RETRY_S = 10  # publication en retard : revenir une fois, sans attendre la suivante
 NIGHT_PERIOD_S = 300
 NIGHT_TTL_S = 660
 ALERTS_PERIOD_S = 300
@@ -366,6 +366,7 @@ class Collector:
 
         # État temps réel en mémoire
         self._vehicles_feed = None
+        self._live_retried = False  # une seule relance par publication
         self._vehicles_ok_at = float("-inf")
         self._trip_updates: dict | None = None
         self._trip_updates_ok_at = float("-inf")
@@ -1335,10 +1336,15 @@ class Collector:
                 if self._vehicles_feed is not None:
                     self._vehicles_ok_at = now
                     vehicles_ok = True
+                    if self._live_vehicles and not self._live_retried:
+                        self._live_retried = True
+                        await self._record_status("tam-live", started, True, continuous=True)
+                        return LIVE_RETRY_S
                 else:
                     self.tam.forget(sources.VEHICLES_URL)
                     first_error = "304 sans cache véhicules"
             else:
+                self._live_retried = False
                 try:
                     self._vehicles_feed = _decode_feed(raw_v)
                     self._vehicles_ok_at = now
@@ -1461,7 +1467,7 @@ class Collector:
         last_lm = self.tam.last_modified_at(sources.VEHICLES_URL) or self.tam.last_modified_at(
             sources.TRIP_UPDATES_URL
         )
-        return next_delay(last_lm, self.clock(), period=LIVE_PERIOD_S, minimum=LIVE_MINIMUM_S)
+        return next_delay(last_lm, self.clock())
 
     async def tick_alerts(self) -> float:
         """Un cycle tam-alertes : Alert.pb -> Redis live:alerts + table PostgreSQL alerts."""

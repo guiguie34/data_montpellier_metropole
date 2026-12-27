@@ -13,7 +13,9 @@ from .download import MAX_FEED_BYTES, download
 BACKOFF_S = (60, 120, 300)
 MAX_PAUSE_S = 3600
 TOTAL_S = 60  # les appels sont en file : un envoi interminable bloquerait tous les suivants
-PUBLISH_MARGIN_S = 2
+PUBLISH_PERIOD_S = 30  # rythme mesuré de la TaM
+PUBLISH_MARGIN_S = 16  # un fichier daté de 12:00:00 n'est servi que vers 12:00:15
+MIN_DELAY_S = 15  # la TaM répond 429 à une douzaine d'appels par minute
 
 
 class TamPaused(Exception):
@@ -119,12 +121,12 @@ class TamClient:
         return _parse_http_date(header) if header else None
 
 
-def next_delay(
-    last_modified: float | None, now: float, period: float = 35, minimum: float = 10
-) -> float:
-    """Attente avant le prochain relevé, calée juste après la prochaine publication attendue."""
-    cap = max(minimum, period + PUBLISH_MARGIN_S)
+def next_delay(last_modified: float | None, now: float) -> float:
+    """Attente jusqu'à la prochaine publication, d'après l'heure de la dernière.
+
+    Se caler sur l'horaire de la TaM, et non sur le nôtre, évite de dériver et d'en sauter une.
+    """
     if last_modified is None:
-        return float(max(minimum, period))
-    wait = last_modified + period + PUBLISH_MARGIN_S - now
-    return float(min(cap, max(minimum, wait)))
+        return float(PUBLISH_PERIOD_S)
+    wait = (last_modified + PUBLISH_MARGIN_S - now) % PUBLISH_PERIOD_S
+    return wait if wait >= MIN_DELAY_S else wait + PUBLISH_PERIOD_S

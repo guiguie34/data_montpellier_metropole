@@ -13,7 +13,10 @@ import { lineColors, theme } from './theme.js';
 
 const REFRESH_MS = 10_000;
 const MOVE_MS = 1_500;
-const LOST_S = 90; // au-delà, le serveur n'extrapole plus : le véhicule est figé et estompé
+// Une position a souvent 90 s juste avant le relevé suivant : n'estomper que les véhicules vraiment perdus.
+const LOST_S = 150;
+const LOST_OPACITY = 0.45;
+const FADE_PER_S = 0.5;
 const FRAME_FAST_MS = 50;
 const FRAME_SLOW_MS = 100;
 const MONTPELLIER = [3.8767, 43.6109];
@@ -335,6 +338,13 @@ function renderVehicles(now, elapsed) {
       }
     }
 
+    const opacity = time - v.time > LOST_S ? LOST_OPACITY : 1;
+    if (reducedMotion || v.opacity == null) v.opacity = opacity;
+    else {
+      const step = FADE_PER_S * elapsed;
+      v.opacity += Math.max(-step, Math.min(step, opacity - v.opacity));
+    }
+
     if (!isVisible(v)) continue;
     const line = state.lines.get(v.line);
     const point = line.mode === 'tram'
@@ -352,7 +362,7 @@ function renderVehicles(now, elapsed) {
       color: line.color,
       textColor: v.model?.black ? '#ffffff' : line.textColor,
       black: v.model?.black ?? false,
-      opacity: time - v.time > LOST_S ? 0.45 : 1,
+      opacity: v.opacity,
       selected: state.selection?.type === 'vehicle' && state.selection.id === v.id,
       ...(v.bearing != null && { bearing: v.bearing }),
       ...(v.loadShown != null && { load: v.loadShown }),
@@ -396,6 +406,7 @@ async function refresh() {
       v.from = animate ? shown : [v.lon, v.lat];
       v.shown = v.from;
       v.movedAt = animate ? performance.now() : -Infinity;
+      v.opacity = previous?.opacity;
       const targetLoad = v.why?.index;
       v.loadShown = targetLoad == null
         ? undefined

@@ -4,7 +4,7 @@ Position en temps réel des trams et bus de la métropole de Montpellier, sur un
 Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
 La ligne A (Bustram) y est traitée au même rang que les cinq lignes de tramway : affichée dès l'ouverture, suivie en continu et dotée d'une estimation d'affluence.
 
-- Véhicules en direct (relevés environ toutes les 35 s par le collecteur, trajectoires lissées dans le navigateur), lignes de tram côte à côte sur les troncs communs, affluence par lueur autour des rames, destination, retard, prochains arrêts et modèle du véhicule
+- Véhicules en direct (relevés toutes les 30 s par le collecteur, trajectoires lissées dans le navigateur), lignes de tram côte à côte sur les troncs communs, affluence par lueur autour des rames, destination, retard, prochains arrêts et modèle du véhicule
 - Prochains départs à chaque arrêt et affluence estimée des quais
 - Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne (bus masqués au départ)
 - Infos trafic, géolocalisation, ambiances nuit et jour commutables
@@ -69,7 +69,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 
 | Tâche | Source | Fréquence |
 | --- | --- | --- |
-| `tam-live` | `VehiclePosition.pb` et `TripUpdate.pb` (TaM) | ~35 s (`next_delay`), 300 s la nuit (0 véhicule) |
+| `tam-live` | `VehiclePosition.pb` et `TripUpdate.pb` (TaM) | 30 s, calé sur les publications de la TaM ; une seule relance 10 s après si elle est en retard. 300 s la nuit (0 véhicule) |
 | `tam-alertes` | `Alert.pb` (TaM) | 300 s (5 min) |
 | `parametres` | PostgreSQL (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | 300 s (5 min, relu dès le démarrage) |
 | `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
@@ -136,7 +136,7 @@ sans redémarrage ni redéploiement.
 
 **Délai de prise en compte** : 5 min au plus pour que le collecteur relise la base. Dès qu'une
 valeur change, il recalcule localement (sans appel externe) la météo, les trains, les événements et
-le document `relief` si besoin ; le direct et l'affluence l'appliquent au relevé suivant (~35 s),
+le document `relief` si besoin ; le direct et l'affluence l'appliquent au relevé suivant (~30 s),
 l'API relit `relief` sous 60 s, et `clubs` prend effet au prochain relevé des matchs.
 
 **Valeur invalide ou panne** : une clé absente, une table vide ou une valeur invalide (mauvais

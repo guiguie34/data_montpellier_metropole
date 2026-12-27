@@ -267,7 +267,7 @@ def test_full_cycle_redis_and_postgres_and_304_reuse(pg_url, tmp_path):
 
                 # Cycle complet live + alertes.
                 delay = await col.tick_live()
-                assert 10.0 <= delay <= 40.0
+                assert 15.0 <= delay < 45.0
                 await col.tick_alerts()
 
                 # Vérifie Redis.
@@ -1063,26 +1063,49 @@ def test_the_heart_keeps_beating_during_a_long_pause_at_startup(tmp_path):
     run_async(scenario())
 
 
-def test_a_late_publication_never_brings_the_next_call_closer(tmp_path):
+def test_a_late_publication_is_asked_again_only_once(tmp_path):
     async def scenario():
         clock = FakeClock()
-        late = format_datetime(datetime.fromtimestamp(BASE - 50, UTC), usegmt=True)
+        published = [BASE - 16]
+        asked = []
 
         def handler(request):
             url = str(request.url)
             if url == sources.GTFS_URL:
                 return httpx.Response(200, content=make_gtfs())
-            if url == sources.VEHICLES_URL:
-                body = make_vehicle_pb(clock.now, [{"id": "2001", "trip_id": "T1", "route_id": "1"}])
-                return httpx.Response(200, content=body, headers={"Last-Modified": late})
-            if url == sources.TRIP_UPDATES_URL:
-                return httpx.Response(200, content=make_trip_update_pb(clock.now, []))
+            if url in (sources.VEHICLES_URL, sources.TRIP_UPDATES_URL):
+                asked.append("positions" if url == sources.VEHICLES_URL else "prévisions")
+                stamp = format_datetime(datetime.fromtimestamp(published[0], UTC), usegmt=True)
+                if request.headers.get("if-modified-since") == stamp:
+                    return httpx.Response(304)
+                body = (
+                    make_vehicle_pb(clock.now, [{"id": "2001", "trip_id": "T1", "route_id": "1"}])
+                    if url == sources.VEHICLES_URL
+                    else make_trip_update_pb(clock.now, [])
+                )
+                return httpx.Response(200, content=body, headers={"Last-Modified": stamp})
             return httpx.Response(200, content=make_empty_tracks())
 
+        async def tick(col):
+            asked.clear()
+            delay = await col.tick_live()
+            clock.advance(delay)
+            return delay, list(asked)
+
+        both = ["positions", "prévisions"]
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
             col = Collector(None, None, client, clock=clock, sleep=instant_sleep)
             assert await col.bootstrap()
-            assert await col.tick_live() == 30
+            assert await tick(col) == (30, both)
+            # Rien de neuf : une relance légère 10 s plus tard, puis retour au rythme normal.
+            assert await tick(col) == (10, ["positions"])
+            published[0] += 30
+            assert await tick(col) == (20, both)
+            # Flux figé : une seule relance en tout, puis un relevé toutes les 30 s.
+            assert await tick(col) == (10, ["positions"])
+            assert await tick(col) == (20, both)
+            for _ in range(3):
+                assert await tick(col) == (30, both)
 
     run_async(scenario())
 
