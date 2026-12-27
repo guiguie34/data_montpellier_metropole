@@ -24,7 +24,7 @@ from google.protobuf.message import DecodeError
 from . import context as ctx
 from . import db, events as ev, history, jobs, live, parameters, realtime, sources
 from .crowding import CANCELED, Crowding
-from .gtfs import Network, load_network
+from .gtfs import Network, check_tracks, load_network
 from .relief import relief
 from .ridership import PARIS, Demand, load_ridership, service_time, station_key
 from .tam import TamClient, TamPaused, next_delay
@@ -67,11 +67,19 @@ TRACK_SOURCES = (
 )
 
 DB_ERRORS = db.DB_ERRORS
+DATA_ERRORS = db.DATA_ERRORS
 REDIS_ERRORS = (aioredis.RedisError, OSError, asyncio.TimeoutError)
 
 
 def _utc(timestamp: float) -> datetime:
     return datetime.fromtimestamp(timestamp, timezone.utc)
+
+
+def _utc_or_none(timestamp: float | None) -> datetime | None:
+    try:
+        return _utc(timestamp) if timestamp else None
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _json_bytes(value) -> bytes:
@@ -388,6 +396,8 @@ class Collector:
         self._pending_venues: list | None = None
         self._pending_events: dict[str, tuple[list, datetime]] = {}
         self._network_dirty = False
+        self._bad_gtfs: bytes | None = None  # copie en base inutilisable, à retélécharger
+        self._unpublishable: tuple | None = None  # (réseau, jour) dont les documents ont échoué
 
     # ---------- Verrou, battement et état ----------
 
@@ -609,6 +619,13 @@ class Collector:
                 except DB_ERRORS as err:
                     log.warning("Lecture document %s impossible : %r", name, err)
 
+            if stored_info is not None:
+                try:
+                    await asyncio.to_thread(check_tracks, stored_info[0])
+                except Exception as err:
+                    log.warning("Copie en base de %s inutilisable (%s), ignorée", name, short_error(err))
+                    stored_info = None
+
             body = stored_info[0] if stored_info else self.tracks.get(name)
             fresh = (
                 not force
@@ -618,7 +635,7 @@ class Collector:
             if not fresh:
                 try:
                     downloaded = await jobs.fetch(self.client, url)
-                    json.loads(downloaded)  # valide avant de remplacer
+                    await asyncio.to_thread(check_tracks, downloaded, body)  # avant de remplacer
                     body = downloaded
                     changed = True
                     if self.pool is not None and self._lock_state == "held":
@@ -634,15 +651,38 @@ class Collector:
             self.tracks[name] = body
         return changed
 
-    def _build_network(self, gtfs_zip: bytes) -> tuple[Network, dict[str, int]]:
+    def _build_network(
+        self, gtfs_zip: bytes, tracks: dict[str, bytes | None] | None = None
+    ) -> tuple[Network, dict[str, int]]:
+        tracks = self.tracks if tracks is None else tracks
         net = load_network(
             gtfs_zip,
-            self.tracks["tram.json"],
-            self.tracks["bus.json"],
-            bustram_geojson=self.tracks["bustram.json"],
+            tracks.get("tram.json"),
+            tracks.get("bus.json"),
+            bustram_geojson=tracks.get("bustram.json"),
         )
         starts = history.trip_starts(gtfs_zip)
         return net, starts
+
+    async def _use_gtfs_copy(self) -> bool:
+        """Construit le réseau depuis la copie du GTFS, sans les tracés si ce sont eux qui échouent."""
+        if self.gtfs_zip is None:
+            return False
+        for tracks in (self.tracks, {}):
+            try:
+                self.network, self.starts = await asyncio.to_thread(
+                    self._build_network, self.gtfs_zip, tracks
+                )
+            except Exception as err:
+                log.warning(
+                    "Copie du GTFS inutilisable %s tracés : %r", "avec les" if tracks else "même sans", err
+                )
+                continue
+            self.tracker.starts = self.starts
+            return True
+        self._bad_gtfs, self.gtfs_zip = self.gtfs_zip, None
+        self.tam.forget(sources.GTFS_URL)
+        return False
 
     async def _load_gtfs(self, *, force: bool = False) -> bool:
         """Charge le GTFS TaM depuis `documents` ou via TamClient (avec Last-Modified)."""
@@ -654,7 +694,7 @@ class Collector:
             except DB_ERRORS as err:
                 log.warning("Lecture gtfs.zip impossible : %r", err)
 
-        if stored_info is not None:
+        if stored_info is not None and stored_info[0] != self._bad_gtfs:
             body, lm, fetched_at = stored_info
             if lm:
                 self.tam.remember(sources.GTFS_URL, lm)
@@ -691,6 +731,7 @@ class Collector:
         # Valide le zip avant d'écraser l'ancien.
         try:
             net, starts = await asyncio.to_thread(self._build_network, content)
+            await self._derive(content, net, service_time(self.clock())[0])
         except Exception:
             self.tam.forget(sources.GTFS_URL)
             raise
@@ -713,6 +754,17 @@ class Collector:
                 log.warning("Sauvegarde gtfs.zip impossible : %r", err)
         return True
 
+    async def _derive(self, gtfs_zip: bytes, network: Network, day: date) -> tuple:
+        """Tout ce que l'on publie d'un GTFS ; échoue si une partie du fichier est inutilisable."""
+        lines, stops = await asyncio.to_thread(_network_rows, gtfs_zip, network)
+        planned = await asyncio.to_thread(history.planned_trips, gtfs_zip, network, day)
+        network_doc = _json_bytes(network.to_json())
+        relief_doc = _json_bytes(
+            await asyncio.to_thread(relief, network, self.ridership, day, self.params.ridership)
+        )
+        timetable_doc = _json_bytes(await asyncio.to_thread(timetable, gtfs_zip, network, day))
+        return lines, stops, planned, network_doc, relief_doc, timetable_doc
+
     async def publish_network(self, day: date, *, force: bool = False) -> None:
         """Enregistre lignes/arrêts, courses prévues du jour et documents JSON dérivés."""
         if self.network is None or self.gtfs_zip is None or self.pool is None:
@@ -723,15 +775,8 @@ class Collector:
             return
 
         now = self.clock()
-        params = self.params
-        lines, stops = await asyncio.to_thread(_network_rows, self.gtfs_zip, self.network)
-        planned = await asyncio.to_thread(history.planned_trips, self.gtfs_zip, self.network, day)
-        network_doc = _json_bytes(self.network.to_json())
-        relief_doc = _json_bytes(
-            await asyncio.to_thread(relief, self.network, self.ridership, day, params.ridership)
-        )
-        timetable_doc = _json_bytes(
-            await asyncio.to_thread(timetable, self.gtfs_zip, self.network, day)
+        lines, stops, planned, network_doc, relief_doc, timetable_doc = await self._derive(
+            self.gtfs_zip, self.network, day
         )
 
         await db.save_network(self.pool, lines, stops)
@@ -862,7 +907,7 @@ class Collector:
             if shows_doc is not None and venues:
                 try:
                     new_events["spectacles"] = ev.parse_agenda(
-                        shows_doc[0], venues, stations, params=new.events
+                        shows_doc[0], venues, stations, self.clock(), params=new.events
                     )
                 except Exception as err:
                     log.warning("Recalcul spectacles impossible : %r", err)
@@ -871,13 +916,9 @@ class Collector:
             if matches_doc is not None:
                 try:
                     rows = json.loads(matches_doc[0].decode("utf-8"))
-                    events = [
-                        ev.match_event(
-                            r["match"], jobs.load_venue(r["ground"]), venues, stations, params=new.events
-                        )
-                        for r in rows
-                    ]
-                    new_events["matchs"] = [e for e in events if e]
+                    new_events["matchs"] = jobs.match_events(
+                        rows, venues, stations, self.clock(), new.events
+                    )
                 except Exception as err:
                     log.warning("Recalcul matchs impossible : %r", err)
 
@@ -940,31 +981,18 @@ class Collector:
             await self.write_heartbeat()
             try:
                 await self._load_gtfs(force=False)
-                if self.network is None and self.gtfs_zip is not None:
-                    self.network, self.starts = await asyncio.to_thread(
-                        self._build_network, self.gtfs_zip
-                    )
-                    self.tracker.starts = self.starts
-                if self.network is not None:
+                if self.network is not None or await self._use_gtfs_copy():
                     break
             except TamPaused as paused:
-                if self.gtfs_zip is not None:
-                    self.network, self.starts = await asyncio.to_thread(
-                        self._build_network, self.gtfs_zip
-                    )
-                    self.tracker.starts = self.starts
+                if await self._use_gtfs_copy():
                     break
                 wait_s = max(1.0, paused.until - self.clock())
                 log.warning("GTFS indisponible (429), nouvel essai dans %.0f s", wait_s)
                 await self._wait(wait_s)
                 continue
             except Exception as err:
-                if self.gtfs_zip is not None:
+                if await self._use_gtfs_copy():
                     log.warning("Téléchargement GTFS impossible (%s), copie en base utilisée", short_error(err))
-                    self.network, self.starts = await asyncio.to_thread(
-                        self._build_network, self.gtfs_zip
-                    )
-                    self.tracker.starts = self.starts
                     break
                 log.warning("Aucune version du GTFS disponible (%s), nouvel essai dans %d s", short_error(err), delay)
                 await self._wait(delay)
@@ -1002,6 +1030,10 @@ class Collector:
             except DB_ERRORS as err:
                 log.warning("Publication initiale du réseau différée : %r", err)
                 self._network_dirty = True
+            except Exception as err:
+                log.error("Horaires TaM impossibles à publier, le direct continue : %r", err)
+                self._network_dirty = True
+                self._unpublishable = (self.network, today)
 
         await self.restore_context()
         return True
@@ -1044,7 +1076,7 @@ class Collector:
         if "spectacles" in docs and self._venues and self.network is not None:
             try:
                 self.known_events["spectacles"] = ev.parse_agenda(
-                    docs["spectacles"], self._venues, stations, params=params.events
+                    docs["spectacles"], self._venues, stations, self.clock(), params=params.events
                 )
             except Exception as err:
                 log.warning("Document spectacles illisible ignoré : %r", err)
@@ -1052,13 +1084,9 @@ class Collector:
         if "matchs" in docs and self.network is not None:
             try:
                 rows = json.loads(docs["matchs"].decode("utf-8"))
-                events = [
-                    ev.match_event(
-                        r["match"], jobs.load_venue(r["ground"]), self._venues, stations, params=params.events
-                    )
-                    for r in rows
-                ]
-                self.known_events["matchs"] = [e for e in events if e]
+                self.known_events["matchs"] = jobs.match_events(
+                    rows, self._venues, stations, self.clock(), params.events
+                )
             except Exception as err:
                 log.warning("Document matchs illisible ignoré : %r", err)
 
@@ -1183,35 +1211,51 @@ class Collector:
         pool = self._active_pool()
         if pool is None:
             return False
+
+        async def write(name: str, save, *args) -> None:
+            """Écrit un lot ; s'il est refusé pour son contenu, il est abandonné et les autres suivent."""
+            try:
+                await save(pool, *args)
+            except DATA_ERRORS as err:
+                log.error("Écriture %s refusée, lot abandonné : %r", name, err)
+
         try:
             for name in list(self._pending_docs):
                 body, ts = self._pending_docs[name]
-                await db.save_document(pool, name, body, None, _utc(ts))
+                await write(name, db.save_document, name, body, None, _utc(ts))
                 self._pending_docs.pop(name, None)
 
             if self._pending_weather is not None:
-                rows = self._pending_weather
-                await db.save_weather(pool, rows)
+                await write("weather", db.save_weather, self._pending_weather)
                 self._pending_weather = None
 
             for day in list(self._pending_trains):
-                trains, now_dt = self._pending_trains[day]
-                await db.save_trains(pool, day, trains, now_dt)
+                await write("trains", db.save_trains, day, *self._pending_trains[day])
                 self._pending_trains.pop(day, None)
 
             if self._pending_venues is not None:
-                venues = self._pending_venues
-                await db.save_venues(pool, venues)
+                await write("venues", db.save_venues, self._pending_venues)
                 self._pending_venues = None
 
             for source in list(self._pending_events):
-                events, now_dt = self._pending_events[source]
-                await db.save_events(pool, source, events, now_dt)
+                await write(f"events ({source})", db.save_events, source, *self._pending_events[source])
                 self._pending_events.pop(source, None)
             return True
         except DB_ERRORS as err:
             log.warning("Écriture contexte PostgreSQL reportée (%s)", short_error(err))
             return False
+
+    async def _save_rows(self, name: str, save, rows: list) -> None:
+        """Écrit un lot ; si PostgreSQL refuse une valeur, isole et abandonne les seules lignes fautives."""
+        try:
+            await save(rows)
+        except DATA_ERRORS as err:
+            if len(rows) == 1:
+                log.warning("Ligne refusée par PostgreSQL (%s), abandonnée : %r", name, err)
+                return
+            half = len(rows) // 2
+            await self._save_rows(name, save, rows[:half])
+            await self._save_rows(name, save, rows[half:])
 
     async def flush_pending(self) -> bool:
         """Vide les files d'attente PostgreSQL ; conserve tout ce qui échoue."""
@@ -1228,23 +1272,31 @@ class Collector:
 
             today_service = service_time(self.clock())[0]
             if self._network_dirty or self._published_day != today_service:
-                await self.publish_network(today_service)
+                if self._unpublishable != (self.network, today_service):
+                    try:
+                        await self.publish_network(today_service)
+                    except DB_ERRORS:
+                        raise
+                    except Exception as err:
+                        # Le recalcul échouerait à chaque cycle : on attend un autre fichier ou jour.
+                        log.error("Horaires TaM impossibles à publier : %r", err)
+                        self._unpublishable = (self.network, today_service)
 
             if self._pending_trips:
                 batch = list(self._pending_trips)
-                await self._save_trips_safe(batch)
+                await self._save_rows("trips", self._save_trips_safe, batch)
                 for _ in range(len(batch)):
                     self._pending_trips.popleft()
 
             if self._pending_passages:
                 batch = list(self._pending_passages)
-                await db.save_passages(self.pool, batch)
+                await self._save_rows("passages", functools.partial(db.save_passages, self.pool), batch)
                 for _ in range(len(batch)):
                     self._pending_passages.popleft()
 
             if self._pending_positions:
                 batch = list(self._pending_positions)
-                await db.save_positions(self.pool, batch)
+                await self._save_rows("positions", functools.partial(db.save_positions, self.pool), batch)
                 for _ in range(len(batch)):
                     self._pending_positions.popleft()
 
@@ -1315,6 +1367,7 @@ class Collector:
             else:
                 try:
                     feed_tu = _decode_feed(raw_tu)
+                    realtime.drop_absurd_times(feed_tu, now)
                     self._trip_updates = realtime.index_trip_updates(feed_tu)
                     self._trip_updates_ok_at = now
                     tu_ok = True
@@ -1361,21 +1414,25 @@ class Collector:
                 night = True
 
             # Historique (calculé avant d'écrire state:crowding pour sauver l'état à jour).
-            if tu_ok and self._trip_updates is not None:
-                new_passages = self.tracker.update(self._trip_updates, now)
-                self._pending_passages.extend(new_passages)
-            if vehicles_ok and self._vehicles_feed is not None:
-                new_positions = history.positions(self._vehicles_feed, self.network, now)
-                self._pending_positions.extend(new_positions)
-            if vehicles_ok or tu_ok:
-                new_trips = history.seen_trips(
-                    self._trip_updates if (tu_ok and self._trip_updates is not None) else {},
-                    self._vehicles_feed if vehicles_ok else None,
-                    self.network,
-                    self.starts,
-                    now,
-                )
-                self._pending_trips.extend(new_trips)
+            try:
+                if tu_ok and self._trip_updates is not None:
+                    new_passages = self.tracker.update(self._trip_updates, now)
+                    self._pending_passages.extend(new_passages)
+                if vehicles_ok and self._vehicles_feed is not None:
+                    new_positions = history.positions(self._vehicles_feed, self.network, now)
+                    self._pending_positions.extend(new_positions)
+                if vehicles_ok or tu_ok:
+                    new_trips = history.seen_trips(
+                        self._trip_updates if (tu_ok and self._trip_updates is not None) else {},
+                        self._vehicles_feed if vehicles_ok else None,
+                        self.network,
+                        self.starts,
+                        now,
+                    )
+                    self._pending_trips.extend(new_trips)
+            except Exception:
+                # L'historique ne doit jamais empêcher de publier le direct.
+                log.exception("Historique du cycle impossible à calculer")
 
             # Écriture Redis (une panne Redis ne bloque pas PostgreSQL).
             ttl = NIGHT_TTL_S if night else None
@@ -1451,8 +1508,8 @@ class Collector:
                     item["id"],
                     item["text"],
                     item["lines"],
-                    _utc(item["start"]) if item["start"] else None,
-                    _utc(item["end"]) if item["end"] else None,
+                    _utc_or_none(item["start"]),
+                    _utc_or_none(item["end"]),
                 )
                 for item in items
             ]
@@ -1660,11 +1717,8 @@ class Collector:
             return
         try:
             await self._load_gtfs(force=force)
-            if self.network is None and self.gtfs_zip is not None:
-                self.network, self.starts = await asyncio.to_thread(
-                    self._build_network, self.gtfs_zip
-                )
-                self.tracker.starts = self.starts
+            if self.network is None:
+                await self._use_gtfs_copy()
             today = service_time(self.clock())[0]
             await self.publish_network(today, force=True)
             await self._record_status("tam-gtfs", started, True, None, continuous=False)

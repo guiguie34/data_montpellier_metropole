@@ -65,7 +65,7 @@ def test_agenda_keeps_shows_and_merges_duplicates():
         record("Lecture", "Médiathèque", "18:00", "19:00"),
         record("Sans horaire", None, "18:00", "19:00"),
     ]}).encode()
-    events = ev.merge_events(ev.parse_agenda(content, HALLS, STATIONS))
+    events = ev.merge_events(ev.parse_agenda(content, HALLS, STATIONS, at(12)))
     assert [(e.title, e.venue) for e in events] == [("Concert", "Zénith Sud")]
 
 

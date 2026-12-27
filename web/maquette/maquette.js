@@ -421,7 +421,8 @@ function title(text, line) {
   $('card-line').hidden = !line;
   if (line) {
     $('card-line').textContent = line.name;
-    $('card-line').style.cssText = `background:${line.color};color:${line.textColor}`;
+    $('card-line').style.background = line.color;
+    $('card-line').style.color = line.textColor;
   }
   // Réécrit seulement s'il change : les lecteurs d'écran l'annoncent.
   if ($('card-headsign').textContent !== text) $('card-headsign').textContent = text;

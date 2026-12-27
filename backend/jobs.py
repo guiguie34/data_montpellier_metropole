@@ -191,13 +191,14 @@ async def fetch_shows_raw(client: httpx.AsyncClient, now: float) -> dict:
     results = data["results"]
     if not isinstance(results, list):
         raise ValueError("Réponse OpenAgenda invalide")
-    return {"results": results}
+    return {"results": ev.valid_shows(results)}
 
 
 async def fetch_weather_raw(client: httpx.AsyncClient, params: Parameters | None = None) -> dict:
     """Réponse JSON Open-Meteo validée avant stockage."""
     content = await fetch(client, ctx.WEATHER_URL, params=ctx.WEATHER_PARAMS)
     ctx.parse_weather(content, params=(DEFAULTS if params is None else params).context)
+    ctx.weather_rows(content)
     data = json.loads(content)
     return {"hourly": data["hourly"]}
 
@@ -233,18 +234,25 @@ async def fetch_matches(
         for club in club_names
         for team in ev.parse_teams(await ask("searchteams", t=club))
     }
-    cutoff = clock() - 12 * 3600
     grounds = {}
     rows = {
         r["match"]["idEvent"]: r
         for r in previous
-        if ev.kickoff(r["match"]) > cutoff
+        if ev.expected(r["match"], clock())
     }
     for team in sorted(teams):
         for match in ev.parse_matches(await ask("eventsnext", id=team), team):
+            if not ev.expected(match, clock()):
+                log.warning("Match à une date impossible ignoré : %r", match["strTimestamp"])
+                continue
             place = match["idVenue"]
             if place not in grounds:
-                ground = ev.parse_ground(await ask("lookupvenue", id=place))
+                content = await ask("lookupvenue", id=place)
+                try:
+                    ground = ev.parse_ground(content)
+                except ev.BAD_RECORD as error:
+                    log.warning("Stade illisible ignoré : %r", error)
+                    ground = None
                 grounds[place] = ground and asdict(ground)
             if grounds[place]:
                 rows[match["idEvent"]] = {"match": match, "ground": grounds[place]}
@@ -253,6 +261,18 @@ async def fetch_matches(
 
 def load_venue(row: dict) -> ev.Venue:
     return ev.Venue(**{**row, "aliases": tuple(row["aliases"])})
+
+
+def match_events(rows: list, venues: list, stations: list, now: float, params=None) -> list:
+    """Événements des matchs enregistrés ; un match illisible est ignoré, sans perdre les autres."""
+    events = []
+    for row in rows:
+        try:
+            if ev.expected(row["match"], now):
+                events.append(ev.match_event(row["match"], load_venue(row["ground"]), venues, stations, params=params))
+        except ev.BAD_RECORD as error:
+            log.warning("Match illisible ignoré : %r", error)
+    return [e for e in events if e]
 
 
 def tram_stations(network, ridership) -> list:
@@ -383,7 +403,7 @@ async def load_shows(
         cache=cache,
     )
     raw = _json_bytes(res.value)
-    return ev.parse_agenda(raw, venues, stations, params=active.events), res
+    return ev.parse_agenda(raw, venues, stations, clock(), params=active.events), res
 
 
 async def load_matches(
@@ -407,11 +427,7 @@ async def load_matches(
         return await fetch_matches(client, previous, clubs=active.clubs, sleep=sleep, clock=clock)
 
     res = await stored(pool, "matchs", max_age_s, build, clock=clock, cache=cache)
-    events = [
-        ev.match_event(r["match"], load_venue(r["ground"]), venues, stations, params=active.events)
-        for r in res.value
-    ]
-    return [e for e in events if e], res
+    return match_events(res.value, venues, stations, clock(), active.events), res
 
 
 async def load_fairs(
