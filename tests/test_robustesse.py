@@ -35,6 +35,7 @@ from test_events import HALLS, STATIONS, at, tourism
 
 UTC = timezone.utc
 FAR = "9999-12-31T23:30:00"
+GTFS = make_gtfs()  # une seule fois : l'archive contient l'heure de sa création
 
 
 def show(title="Concert", timings=None, place="ZENITH SUD"):
@@ -195,7 +196,7 @@ def test_a_train_keeps_its_planned_time_when_the_real_one_is_absurd():
 
 
 def test_a_vehicle_without_a_real_position_is_skipped():
-    network = load_network(make_gtfs(), make_tram_track())
+    network = load_network(GTFS, make_tram_track())
     nan = float("nan")
     feed = realtime.parse_feed(make_vehicle_pb(BASE, [
         {"id": "1", "trip_id": "T1", "bearing": nan}, {"id": "2", "trip_id": "T1", "lat": nan}, {"id": "3", "trip_id": "T1"},
@@ -276,7 +277,7 @@ def tracks(tram=None):
 
 
 def test_bad_tracks_never_replace_the_good_copy(pg_url):  # noqa: F811
-    answers = {sources.GTFS_URL: make_gtfs(), **tracks()}
+    answers = {sources.GTFS_URL: GTFS, **tracks()}
 
     async def scenario(col, pool, redis, clock):
         assert await col.bootstrap()
@@ -291,10 +292,10 @@ def test_startup_repairs_bad_stored_tracks_and_gtfs(pg_url):  # noqa: F811
     async def scenario(col, pool, redis, clock):
         assert await col.bootstrap()
         assert (await db.load_document(pool, "tram.json"))[0] == make_tram_track()
-        assert (await db.load_document(pool, "gtfs.zip"))[0] == make_gtfs()
+        assert (await db.load_document(pool, "gtfs.zip"))[0] == GTFS
 
     stored = [("tram.json", b"{}"), ("gtfs.zip", b"pas un zip")]
-    with_collector(pg_url, {sources.GTFS_URL: make_gtfs(), **tracks()}, scenario, stored)
+    with_collector(pg_url, {sources.GTFS_URL: GTFS, **tracks()}, scenario, stored)
 
 
 def test_startup_does_without_tracks_that_break_the_network(pg_url, monkeypatch):  # noqa: F811
@@ -310,11 +311,11 @@ def test_startup_does_without_tracks_that_break_the_network(pg_url, monkeypatch)
     async def scenario(col, pool, redis, clock):
         assert await col.bootstrap() and len(col.network.lines) == 2
 
-    with_collector(pg_url, tracks(), scenario, [("gtfs.zip", make_gtfs())])
+    with_collector(pg_url, tracks(), scenario, [("gtfs.zip", GTFS)])
 
 
 def test_an_incomplete_gtfs_is_refused_and_never_stops_the_live_view(pg_url):  # noqa: F811
-    partial = without(make_gtfs(), "calendar_dates.txt")
+    partial = without(GTFS, "calendar_dates.txt")
     answers = {
         sources.GTFS_URL: partial,
         **tracks(),
@@ -329,11 +330,11 @@ def test_an_incomplete_gtfs_is_refused_and_never_stops_the_live_view(pg_url):  #
         assert len((await live.get(redis, "live:vehicles"))["vehicles"]) == 1
         assert await pool.fetchval("SELECT count(*) FROM positions") == 1
         # Une bonne archive est reprise, puis une mauvaise ne la remplace plus.
-        answers[sources.GTFS_URL] = make_gtfs()
+        answers[sources.GTFS_URL] = GTFS
         await col.run_tam_gtfs()
         answers[sources.GTFS_URL] = partial
         await col.run_tam_gtfs()
-        assert (await db.load_document(pool, "gtfs.zip"))[0] == make_gtfs()
+        assert (await db.load_document(pool, "gtfs.zip"))[0] == GTFS
         assert await db.load_document(pool, "timetable") is not None
 
     with_collector(pg_url, answers, scenario, [("gtfs.zip", partial)])
@@ -347,7 +348,7 @@ def test_absurd_or_refused_values_do_not_stop_the_live_view_nor_the_history(pg_u
         {"stop_id": "s4", "dep": BASE + 300},
     ]
     answers = {
-        sources.GTFS_URL: make_gtfs(),
+        sources.GTFS_URL: GTFS,
         **tracks(),
         sources.VEHICLES_URL: make_vehicle_pb(
             BASE, [{"id": "20\x0001", "trip_id": "T1"}, {"id": "2002", "trip_id": "T1"}]
@@ -369,7 +370,7 @@ def test_absurd_or_refused_values_do_not_stop_the_live_view_nor_the_history(pg_u
 
 def test_history_failure_does_not_stop_the_live_view(pg_url):  # noqa: F811
     answers = {
-        sources.GTFS_URL: make_gtfs(),
+        sources.GTFS_URL: GTFS,
         **tracks(),
         sources.VEHICLES_URL: make_vehicle_pb(BASE, [{"id": "2001", "trip_id": "T1"}]),
         sources.TRIP_UPDATES_URL: make_trip_update_pb(BASE, []),
