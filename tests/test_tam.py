@@ -230,12 +230,12 @@ def test_concurrent_fetches_are_serialized():
     asyncio.run(scenario())
 
 
-def test_next_delay_tracks_publication_within_bounds():
-    now = 1000.0
-    assert next_delay(None, now) == 35.0
-    assert 30 < next_delay(now - 5, now, period=35, minimum=10) <= 35
-    assert next_delay(now - 30, now, period=35, minimum=10) == 10.0  # jamais sous minimum
-    assert next_delay(now - 500, now, period=35, minimum=10) == 10.0
-    # Horloge en avance ou relevé immédiat : jamais au-dessus de period + quelques secondes.
-    assert 35 <= next_delay(now, now, period=35, minimum=10) <= 40
-    assert next_delay(now + 120, now, period=35, minimum=10) == next_delay(now, now, period=35, minimum=10)
+def test_next_delay_follows_the_publications_without_drifting():
+    published = 1000.0  # servi vers 1016, le suivant vers 1046
+    assert next_delay(None, published) == 30.0
+    assert next_delay(published, 1016.0) == 30.0
+    assert next_delay(published, 1019.0) == 27.0  # calcul un peu long : on ne dérive pas
+    assert next_delay(published, 1027.0) == 19.0  # relance après un retard : retour à l'heure
+    assert next_delay(published, 1040.0) == 36.0  # trop proche : la publication d'après
+    for now in range(900, 1700):  # horloge décalée ou flux figé : jamais d'appels rapprochés
+        assert 15 <= next_delay(published, float(now)) < 45
