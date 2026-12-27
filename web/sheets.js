@@ -57,7 +57,11 @@ export function crowdingGauge(level, detail) {
 
 /** [libellé, points écrits] pour chaque cause ; leur somme est l'indice d'affluence. */
 function causes(why, lineId) {
-  const events = today.events.filter((e) => e.lines.includes(lineId)).map((e) => e.title);
+  // Un match en cours n'amène personne : ne citer que ceux dont le public se déplace en ce moment.
+  // S'il n'y en a aucun, les points viennent de voyageurs encore en route pour les autres.
+  const nearby = today.events.filter((e) => e.lines.includes(lineId));
+  const moving = nearby.filter((e) => e.active);
+  const events = (moving.length ? moving : nearby).map((e) => e.title);
   const names = {
     work: 'Travail',
     study: 'Études',
