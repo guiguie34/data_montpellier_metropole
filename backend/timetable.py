@@ -2,10 +2,10 @@
 
 import csv
 import io
-import zipfile
 from collections import defaultdict
 from datetime import date
 
+from .download import open_zip
 from .gtfs import Network
 
 
@@ -17,7 +17,7 @@ def minutes(clock: str) -> int:
 
 def timetable(gtfs_zip: bytes, network: Network, day: date) -> dict:
     """Courses du jour : pour chacune, sa suite d'arrêts, son départ et les minutes entre arrêts."""
-    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+    with open_zip(gtfs_zip) as archive:
 
         def rows(name):
             with archive.open(f"{name}.txt") as f:

@@ -3,9 +3,9 @@
 import csv
 import io
 import math
-import zipfile
 from datetime import date, datetime, timezone
 
+from .download import open_zip
 from .realtime import CANCELED, MAX_TIME_GAP_S, SKIPPED, line_and_headsign
 from .ridership import PARIS, service_time
 
@@ -36,7 +36,7 @@ def _seconds(clock: str) -> int:
 def trip_starts(gtfs_zip: bytes) -> dict[str, int]:
     """{trip_id: heure de départ en secondes depuis minuit} ; lecture en flux."""
     starts: dict[str, int] = {}
-    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+    with open_zip(gtfs_zip) as archive:
         with archive.open("stop_times.txt") as f:
             reader = csv.reader(io.TextIOWrapper(f, "utf-8-sig"))
             header = next(reader, None)
@@ -60,7 +60,7 @@ def trip_starts(gtfs_zip: bytes) -> dict[str, int]:
 def planned_trips(gtfs_zip: bytes, network, day: date) -> list:
     """Courses prévues ce jour pour les lignes connues du réseau."""
     wanted = day.strftime("%Y%m%d")
-    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+    with open_zip(gtfs_zip) as archive:
 
         def rows(name):
             with archive.open(f"{name}.txt") as f:

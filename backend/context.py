@@ -6,12 +6,12 @@ Chaque source est facultative : si elle manque, la demande reste celle d'un jour
 import csv
 import io
 import json
-import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from math import prod
 
+from .download import open_zip
 from .parameters import DEFAULTS, ContextParams, Parameters
 from .ridership import BANDS, PARIS, Ridership, service_time
 
@@ -98,7 +98,7 @@ def parse_trains(content: bytes, days: list, params: Parameters | None = None) -
     """{jour: [Train]} pour les gares de Montpellier."""
     active = DEFAULTS if params is None else params
     train_weights = active.context.train_weights
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    with open_zip(content) as archive:
 
         def rows(name, keep):
             with archive.open(f"{name}.txt") as f:

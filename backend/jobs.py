@@ -16,6 +16,7 @@ from . import context as ctx
 from . import db
 from . import events as ev
 from . import realtime
+from .download import MAX_TOURISM_BYTES, download
 from .crowding import CANCELED
 from .parameters import DEFAULTS, Parameters
 from .ridership import PURPOSES, service_time, station_key
@@ -58,9 +59,9 @@ def _json_bytes(value) -> bytes:
 async def fetch(client: httpx.AsyncClient, url: str, **kwargs) -> bytes:
     """Télécharge une ressource externe (timeout 60 s par défaut)."""
     kwargs.setdefault("timeout", 60)
-    response = await client.get(url, **kwargs)
+    response, content = await download(client, url, **kwargs)
     response.raise_for_status()
-    return response.content
+    return content
 
 
 async def _read_stored(
@@ -171,12 +172,12 @@ async def fetch_fairs(client: httpx.AsyncClient) -> list:
     fd, tmp_name = tempfile.mkstemp(prefix="tourisme_", suffix=".csv")
     raw = Path(tmp_name)
     try:
-        async with client.stream("GET", ev.TOURISM_URL, timeout=120) as response:
-            response.raise_for_status()
-            with os.fdopen(fd, "wb") as file:
-                fd = -1
-                async for chunk in response.aiter_bytes():
-                    file.write(chunk)
+        with os.fdopen(fd, "wb") as file:
+            fd = -1
+            response, _ = await download(
+                client, ev.TOURISM_URL, max_bytes=MAX_TOURISM_BYTES, total_s=600, write=file.write, timeout=120
+            )
+        response.raise_for_status()
         return await asyncio.to_thread(ev.read_tourism, raw)
     finally:
         if fd != -1:
