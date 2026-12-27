@@ -11,3 +11,5 @@ web/maquette/tiles/
 *.pem
 *.key
 .claude/settings.local.json
+
+sauvegardes/

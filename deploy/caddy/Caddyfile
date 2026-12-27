@@ -1,0 +1,85 @@
+{
+	admin off
+	servers {
+		max_header_size 16KB
+		timeouts {
+			read_header 10s
+			read_body 10s
+			write 5m
+			idle 2m
+		}
+	}
+}
+
+{$DOMAINE} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+		-Via
+	}
+
+	# « route » garde l'ordre écrit ici ; sinon Caddy traiterait le refus des méthodes en dernier.
+	route {
+		# Larges, car un opérateur mobile fait passer beaucoup d'abonnés par une même adresse.
+		# En IPv6, un seul visiteur dispose de tout un bloc /64.
+		rate_limit {
+			zone api {
+				match {
+					path /api/*
+				}
+				key {remote_host}
+				ipv6_prefix 64
+				window 1m
+				events 600
+			}
+			zone site {
+				key {remote_host}
+				ipv6_prefix 64
+				window 1m
+				events 6000
+			}
+		}
+
+		# Le site ne fait que lire : rien d'autre n'atteint l'application.
+		@interdit not method GET HEAD
+		handle @interdit {
+			respond 405
+		}
+
+		request_body {
+			max_size 1KB
+		}
+
+		# Les tuiles 3D (1,4 Go) sont servies sans passer par Python.
+		handle /maquette/tiles/* {
+			@datee query v=*
+			@sans_date not query v=*
+			header @sans_date Cache-Control no-cache
+			header @datee Cache-Control "public, max-age=31536000, immutable"
+			header X-Content-Type-Options nosniff
+			root * /srv
+			file_server {
+				hide .*
+			}
+		}
+
+		handle {
+			reverse_proxy api:8000 {
+				transport http {
+					dial_timeout 3s
+					response_header_timeout 15s
+					keepalive 60s
+				}
+			}
+		}
+	}
+
+	handle_errors {
+		respond "{err.status_code} {err.status_text}"
+	}
+}
+
+# Contrôle de santé, joignable seulement depuis le conteneur.
+http://127.0.0.1:2020 {
+	respond /sante 200
+}

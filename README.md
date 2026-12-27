@@ -14,7 +14,7 @@ La ligne A (Bustram) y est traitée au même rang que les cinq lignes de tramway
 Prérequis : Docker Compose (et [uv](https://docs.astral.sh/uv/) pour développer ou lancer les tests sur l'hôte).
 
 ```bash
-cp .env.example .env   # puis définir POSTGRES_PASSWORD
+sh deploy/secrets.sh   # crée .env, ou y ajoute les mots de passe manquants
 docker compose up --build
 ```
 
@@ -22,10 +22,13 @@ Puis ouvrir http://localhost:8000. Les ports publiés sur `127.0.0.1` sont régl
 (`API_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, par défaut 8000, 5432, 6379) — utile sous WSL si Windows
 réserve le port 8000.
 
+Pour mettre le site en ligne sur un serveur (HTTPS, limite de débit, sauvegardes) : [deploy/README.md](deploy/README.md).
+
 ### Mode développement
 
 Lancer les services d'infrastructure et le collecteur dans Docker, puis l'API avec rechargement à chaud
-sur l'hôte (en chargeant `.env` pour `DATABASE_URL` et `REDIS_URL`) :
+sur l'hôte. `DATABASE_URL` et `REDIS_URL` sont à ajouter dans `.env` avec leurs mots de passe, sur le modèle
+de `.env.example` :
 
 ```bash
 docker compose up -d postgres redis migrate collector
@@ -163,8 +166,10 @@ dernier instantané connu.
 | `backend/season.json` | Effet de chaque jour du calendrier sur les trajets (généré) |
 | `backend/events.py` | Spectacles, marchés, salons et matchs, tirés de sources publiques |
 | `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (valeurs par défaut ; parc actif en base) |
+| `backend/download.py` | Téléchargements bornés en taille et en durée |
 | `backend/sources.py` | URLs des flux et fichiers open data |
-| `backend/main.py` | API HTTP (documentation sur `/docs`) et fichiers web, sans appel externe |
+| `backend/main.py` | API HTTP et fichiers web, sans appel externe ; compte en lecture seule |
+| `deploy/`, `compose.prod.yaml` | Mise en ligne : Caddy, mots de passe, sauvegardes ([guide](deploy/README.md)) |
 | `migrations/` | Schéma SQL PostgreSQL (tables et partitions) |
 | `tools/build_ridership.py` | Fabrique la demande par ligne (`backend/ridership.json`) |
 | `web/` | Application, sans étape de build |

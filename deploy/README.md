@@ -1,0 +1,147 @@
+# Mettre le site en ligne
+
+Tout tient sur un seul petit serveur, avec `docker compose`. Caddy est la seule partie joignable depuis
+Internet : il obtient et renouvelle le certificat HTTPS, limite le débit et sert les tuiles de la maquette.
+
+```
+Internet ── caddy ── api ── postgres, redis ── collector ── sources (TaM, SNCF, météo…)
+```
+
+Il faut un **serveur** (Ubuntu 24.04, 4 Go de mémoire au moins, 8 Go conseillés, 40 Go de disque) et un
+**nom de domaine**.
+
+## 1. Préparer le serveur
+
+Se connecter avec une clé SSH, à fournir à la commande du serveur. Vérifier que la clé fonctionne dans un
+**second terminal** avant de couper les mots de passe, sinon vous perdez l'accès :
+
+```bash
+echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/00-cle-seulement.conf
+sudo sshd -t && sudo systemctl reload ssh
+sudo sshd -T | grep -i '^passwordauthentication'   # doit répondre « no »
+
+sudo apt update && sudo apt full-upgrade -y
+sudo apt install -y unattended-upgrades rsync git
+sudo dpkg-reconfigure -plow unattended-upgrades    # répondre « oui » : correctifs de sécurité automatiques
+
+sudo ufw allow OpenSSH && sudo ufw enable
+```
+
+Installer Docker (27 ou plus récent) avec le [dépôt officiel](https://docs.docker.com/engine/install/ubuntu/),
+puis `sudo usermod -aG docker "$USER"` et se reconnecter. Ce groupe équivaut à un accès root.
+
+> Docker contourne `ufw` : un port publié par Docker est ouvert même si `ufw` le bloque. C'est pourquoi
+> `compose.prod.yaml` ne publie que les ports 80 et 443. N'en ajoutez pas.
+
+## 2. Diriger le nom de domaine
+
+Chez le vendeur du domaine, créer un enregistrement `A` vers l'adresse IPv4 du serveur, et `AAAA` vers son
+adresse IPv6 s'il en a une. Attendre que `getent ahosts transports.exemple.fr` réponde avec ces adresses :
+sans cela, le certificat ne peut pas être délivré.
+
+## 3. Installer
+
+Sur le serveur :
+
+```bash
+git clone --branch main https://github.com/guiguie34/data_montpellier_metropole.git transports
+cd transports
+sh deploy/secrets.sh transports.exemple.fr
+mkdir -p web/maquette/tiles
+```
+
+`secrets.sh` crée `.env`, lisible par vous seul, avec des mots de passe aléatoires. Il n'affiche ni ne
+remplace jamais une valeur existante. Gardez une copie de ce fichier dans votre gestionnaire de mots de passe.
+
+Depuis la machine qui a construit la maquette (1,4 Go, absents du dépôt ; `sudo apt install rsync` si besoin) :
+
+```bash
+rsync -a --info=progress2 web/maquette/tiles/ ubuntu@ADRESSE:transports/web/maquette/tiles/
+```
+
+Puis, sur le serveur :
+
+```bash
+docker compose config --quiet && docker compose up -d --build
+```
+
+## 4. Vérifier
+
+```bash
+docker compose ps                                   # tout « healthy » (migrate se termine, c'est normal)
+curl -sI https://transports.exemple.fr | head -1    # HTTP/2 200
+curl -s https://transports.exemple.fr/api/status    # âge de chaque source
+```
+
+Depuis **une autre machine**, les ports internes doivent rester fermés :
+
+```bash
+for port in 5432 6379 8000; do nc -zvw3 transports.exemple.fr $port; done    # trois échecs attendus
+```
+
+## Mettre à jour
+
+```bash
+git pull --ff-only
+docker compose build --pull && docker compose pull postgres redis
+docker compose up -d
+docker image prune -f
+```
+
+À faire aussi une fois par mois sans changement du code : les images reçoivent des correctifs de sécurité.
+La version de Caddy est figée dans `deploy/caddy/Dockerfile` et se change à la main.
+
+## Sauvegardes
+
+Une copie de la base est faite chaque jour dans `sauvegardes/`, relue, et les 14 dernières sont gardées.
+Le service `sauvegarde` devient `unhealthy` si la dernière a plus de 26 heures.
+
+**Elles sont sur le même serveur que la base : s'il disparaît, elles aussi.** Copiez-les ailleurs, par
+exemple chaque jour depuis chez vous :
+
+```bash
+rsync -a ubuntu@ADRESSE:transports/sauvegardes/ ~/sauvegardes-transports/
+```
+
+### Restaurer
+
+Cette commande **efface la base actuelle**. Elle sert aussi à emporter sur le serveur l'historique déjà
+collecté ailleurs.
+
+```bash
+docker compose stop api collector sauvegarde
+docker compose exec -T postgres sh -ec '
+  dropdb --force --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB"
+  createdb -U "$POSTGRES_USER" "$POSTGRES_DB"
+  pg_restore --exit-on-error --no-owner --no-privileges -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+' < sauvegardes/transports-AAAA-MM-JJ-HHhMM.dump
+docker compose run --rm migrate    # rend ses droits au compte de l'API
+docker compose up -d
+```
+
+Pour créer une sauvegarde à la main, ici ou sur votre machine :
+
+```bash
+docker compose exec -T postgres sh -c 'pg_dump -Fc --no-owner -U "$POSTGRES_USER" "$POSTGRES_DB"' > ma-copie.dump
+```
+
+## Ce qui protège le site
+
+| Risque | Protection |
+| --- | --- |
+| Trop de requêtes | 600 appels API et 6 000 requêtes par minute et par adresse (`deploy/caddy/Caddyfile`), 200 requêtes simultanées |
+| Faille dans l'API | Comptes en lecture seule (une seule table de la base), aucun accès à Internet, disque en lecture seule |
+| Source externe piégée ou en panne | Taille et durée des téléchargements bornées, HTTPS obligatoire même après une redirection |
+| Script injecté dans une page | Seuls nos scripts sont autorisés (`Content-Security-Policy`) |
+| Panne ou erreur de manipulation | Redémarrage automatique, sauvegarde quotidienne |
+
+Ces limites n'arrêtent pas une attaque massive venant de milliers d'adresses : elle relève de l'hébergeur.
+
+## En cas de problème
+
+| Symptôme | À regarder |
+| --- | --- |
+| Pas de certificat | `docker compose logs caddy` : domaine mal dirigé ou port 80 fermé |
+| « 429 » pour un visiteur | Limite de débit atteinte ; `Retry-After` indique l'attente |
+| Direct figé | `docker compose logs --tail 50 collector` et `/api/status` |
+| Mot de passe à changer | Redis et API : vider la valeur dans `.env`, relancer `secrets.sh`, puis `docker compose up -d`. PostgreSQL : le changer d'abord dans la base (`ALTER ROLE`), puis dans `.env` |
