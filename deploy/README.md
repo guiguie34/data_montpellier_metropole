@@ -7,12 +7,12 @@ Internet : il obtient et renouvelle le certificat HTTPS, limite le débit et ser
 Internet ── caddy ── api ── postgres, redis ── collector ── sources (TaM, SNCF, météo…)
 ```
 
-Il faut un **serveur** (Ubuntu 24.04, 4 Go de mémoire au moins, 8 Go conseillés, 40 Go de disque) et un
+Il faut un **serveur** (Debian 13 ou Ubuntu 24.04, 4 Go de mémoire au moins, 8 Go conseillés, 40 Go de disque) et un
 **nom de domaine**.
 
 ## 1. Préparer le serveur
 
-Se connecter avec une clé SSH, à fournir à la commande du serveur. Vérifier que la clé fonctionne dans un
+Se connecter avec une clé SSH. Chez OVH, l'utilisateur s'appelle `debian` ou `ubuntu` selon le système choisi. Vérifier que la clé fonctionne dans un
 **second terminal** avant de couper les mots de passe, sinon vous perdez l'accès :
 
 ```bash
@@ -21,13 +21,13 @@ sudo sshd -t && sudo systemctl reload ssh
 sudo sshd -T | grep -i '^passwordauthentication'   # doit répondre « no »
 
 sudo apt update && sudo apt full-upgrade -y
-sudo apt install -y unattended-upgrades rsync git
+sudo apt install -y unattended-upgrades rsync git ufw openssl curl
 sudo dpkg-reconfigure -plow unattended-upgrades    # répondre « oui » : correctifs de sécurité automatiques
 
-sudo ufw allow OpenSSH && sudo ufw enable
+sudo ufw allow 22/tcp && sudo ufw enable
 ```
 
-Installer Docker (27 ou plus récent) avec le [dépôt officiel](https://docs.docker.com/engine/install/ubuntu/),
+Installer Docker (27 ou plus récent) avec le dépôt officiel ([Debian](https://docs.docker.com/engine/install/debian/), [Ubuntu](https://docs.docker.com/engine/install/ubuntu/)),
 puis `sudo usermod -aG docker "$USER"` et se reconnecter. Ce groupe équivaut à un accès root.
 
 > Docker contourne `ufw` : un port publié par Docker est ouvert même si `ufw` le bloque. C'est pourquoi
@@ -56,7 +56,7 @@ remplace jamais une valeur existante. Gardez une copie de ce fichier dans votre 
 Depuis la machine qui a construit la maquette (1,4 Go, absents du dépôt ; `sudo apt install rsync` si besoin) :
 
 ```bash
-rsync -a --info=progress2 web/maquette/tiles/ ubuntu@ADRESSE:transports/web/maquette/tiles/
+rsync -a --info=progress2 web/maquette/tiles/ debian@ADRESSE:transports/web/maquette/tiles/
 ```
 
 Puis, sur le serveur :
@@ -100,7 +100,7 @@ Le service `sauvegarde` devient `unhealthy` si la dernière a plus de 26 heures.
 exemple chaque jour depuis chez vous :
 
 ```bash
-rsync -a ubuntu@ADRESSE:transports/sauvegardes/ ~/sauvegardes-transports/
+rsync -a debian@ADRESSE:transports/sauvegardes/ ~/sauvegardes-transports/
 ```
 
 ### Restaurer
