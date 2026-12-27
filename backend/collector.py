@@ -11,7 +11,6 @@ import os
 import signal
 import sys
 import time
-import zipfile
 from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -24,6 +23,7 @@ from google.protobuf.message import DecodeError
 from . import context as ctx
 from . import db, events as ev, history, jobs, live, parameters, realtime, sources
 from .crowding import CANCELED, Crowding
+from .download import MAX_GTFS_BYTES, https_only, open_zip
 from .gtfs import Network, check_tracks, load_network
 from .relief import relief
 from .ridership import PARIS, Demand, load_ridership, service_time, station_key
@@ -102,7 +102,7 @@ def short_error(error: BaseException) -> str:
         return "TaM en pause (429)"
     if isinstance(error, httpx.HTTPStatusError):
         return f"HTTP {error.response.status_code}"
-    if isinstance(error, httpx.TimeoutException):
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
         return "Délai dépassé"
     if isinstance(error, httpx.HTTPError):
         return "Erreur réseau"
@@ -201,7 +201,7 @@ class Scheduler:
 def _network_rows(gtfs_zip: bytes, network: Network) -> tuple[list, list]:
     """Lignes et tous les quais référencés (avec leur station_id) pour `db.save_network`."""
     coords: dict[str, tuple[float, float]] = {}
-    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+    with open_zip(gtfs_zip) as archive:
         with archive.open("stops.txt") as f:
             for row in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig")):
                 if row.get("stop_lat") and row.get("stop_lon"):
@@ -706,7 +706,9 @@ class Collector:
                 return False
 
         try:
-            content = await self.tam.fetch(sources.GTFS_URL, timeout=120)
+            content = await self.tam.fetch(
+                sources.GTFS_URL, timeout=120, max_bytes=MAX_GTFS_BYTES, total_s=300
+            )
         except TamPaused as paused:
             await self._save_pause(paused.until)
             raise
@@ -2084,7 +2086,13 @@ async def _run_cli() -> None:
 
     pool = await db.connect(db_url, min_size=0, max_size=5, timeout=5.0)
     redis = live.connect(redis_url, socket_connect_timeout=3.0, socket_timeout=3.0)
-    async with httpx.AsyncClient(timeout=15, follow_redirects=True, headers=jobs.AGENT) as client:
+    async with httpx.AsyncClient(
+        timeout=15,
+        follow_redirects=True,
+        max_redirects=5,
+        headers=jobs.AGENT,
+        event_hooks={"request": [https_only]},
+    ) as client:
         collector = Collector(pool, redis, client)
         log.info("Collecteur démarré, en attente du verrou")
         loop = asyncio.get_running_loop()

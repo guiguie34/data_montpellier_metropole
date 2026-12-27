@@ -24,4 +24,6 @@ USER app
 
 EXPOSE 8000
 
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Au-delà de 200 requêtes simultanées, l'API répond 503 plutôt que de s'écrouler.
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000", \
+     "--limit-concurrency", "200", "--timeout-keep-alive", "75", "--no-server-header"]

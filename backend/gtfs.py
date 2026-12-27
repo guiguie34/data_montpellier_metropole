@@ -5,10 +5,10 @@ import io
 import json
 import math
 import re
-import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
+from .download import open_zip
 from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
 
 # Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
@@ -109,7 +109,7 @@ def load_network(
     *,
     bustram_geojson: bytes | None = None,
 ) -> Network:
-    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+    with open_zip(gtfs_zip) as archive:
 
         def rows(name):
             with archive.open(f"{name}.txt") as f:

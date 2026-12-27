@@ -8,8 +8,11 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
+from .download import MAX_FEED_BYTES, download
+
 BACKOFF_S = (60, 120, 300)
 MAX_PAUSE_S = 3600
+TOTAL_S = 60  # les appels sont en file : un envoi interminable bloquerait tous les suivants
 PUBLISH_PERIOD_S = 30  # rythme mesuré de la TaM
 PUBLISH_MARGIN_S = 16  # un fichier daté de 12:00:00 n'est servi que vers 12:00:15
 MIN_DELAY_S = 15  # la TaM répond 429 à une douzaine d'appels par minute
@@ -63,7 +66,9 @@ class TamClient:
         self._streak = 0
         self._lock = asyncio.Lock()
 
-    async def fetch(self, url: str, **kwargs) -> bytes | None:
+    async def fetch(
+        self, url: str, *, max_bytes: int = MAX_FEED_BYTES, total_s: float = TOTAL_S, **kwargs
+    ) -> bytes | None:
         """Télécharge `url` si modifiée ; None si 304, lève TamPaused si 429 ou en pause."""
         async with self._lock:
             now = self.clock()
@@ -72,7 +77,9 @@ class TamClient:
             headers = dict(kwargs.pop("headers", None) or {})
             if url in self._last_modified:
                 headers.setdefault("If-Modified-Since", self._last_modified[url])
-            response = await self.client.get(url, headers=headers, **kwargs)
+            response, content = await download(
+                self.client, url, max_bytes=max_bytes, total_s=total_s, headers=headers, **kwargs
+            )
             if response.status_code == 304:
                 self._streak = 0
                 return None
@@ -91,7 +98,7 @@ class TamClient:
                     self._last_modified[url] = last_modified
                 else:
                     self._last_modified.pop(url, None)
-            return response.content
+            return content
 
     def forget(self, url: str) -> None:
         """Oublie le Last-Modified de `url`, pour retélécharger un contenu illisible."""

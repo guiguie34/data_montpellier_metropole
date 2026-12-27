@@ -1,12 +1,17 @@
 """API HTTP et fichiers statiques : lit uniquement Redis et PostgreSQL, sans appel externe."""
 
 import asyncio
+import base64
+import gzip
+import hashlib
 import json
 import logging
 import os
 import re
 import time
+from collections import defaultdict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import asyncpg
@@ -14,11 +19,13 @@ import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 
 from . import db, live
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_CACHE_S = 60
+DOC_RETRY_S = 5  # après un échec, délai avant de solliciter à nouveau la base
 DB_TIMEOUT_S = 2.0
 REDIS_TIMEOUT_S = 1.5
 MAX_DEPARTURES = 20
@@ -28,6 +35,83 @@ REDIS_ERRORS = (aioredis.RedisError, OSError, asyncio.TimeoutError)
 URL_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://\S+")
 
 log = logging.getLogger("uvicorn.error")
+
+
+MAP_TILES = "https://tiles.openfreemap.org"
+INLINE_SCRIPT_RE = re.compile(r"<script(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script>", re.S)
+
+
+def content_policy(web: Path = ROOT / "web") -> str:
+    """Tout ce qu'une page a le droit de charger ; ses scripts intégrés sont autorisés un par un."""
+    scripts = {
+        script
+        for page in sorted(web.glob("**/index.html"))
+        for script in INLINE_SCRIPT_RE.findall(page.read_text(encoding="utf-8"))
+    }
+    hashes = sorted(
+        "'sha256-" + base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() + "'" for s in scripts
+    )
+    return "; ".join([
+        "default-src 'none'",
+        " ".join(["script-src 'self'", *hashes]),
+        "style-src 'self' 'unsafe-inline'",  # styles posés par la carte et les fiches
+        f"img-src 'self' data: blob: {MAP_TILES}",
+        f"connect-src 'self' blob: {MAP_TILES}",
+        "font-src 'self'",
+        "worker-src 'self' blob:",
+        "manifest-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'",
+    ])
+
+
+class SecurityHeaders:
+    """Ajoute à chaque réponse les consignes de sécurité destinées au navigateur."""
+
+    def __init__(self, app, policy: str):
+        self.app = app
+        self.headers = {
+            "Content-Security-Policy": policy,
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Permissions-Policy": "geolocation=(self), camera=(), microphone=(), payment=(), usb=()",
+        }
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message).update(self.headers)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers if scope["type"] == "http" else send)
+
+
+@dataclass(frozen=True)
+class Document:
+    """Document servi à tous, compressé une seule fois par version."""
+
+    read_at: float
+    body: bytes
+    gzipped: bytes
+    etag: str
+
+
+def make_document(read_at: float, body: bytes) -> Document:
+    etag = 'W/"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+    return Document(read_at, body, gzip.compress(body, 6, mtime=0), etag)
+
+
+def send_document(request: Request, document: Document) -> Response:
+    headers = {"ETag": document.etag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+    known = {tag.strip() for tag in request.headers.get("if-none-match", "").split(",")}
+    if document.etag in known:
+        return Response(status_code=304, headers=headers)
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        return Response(document.gzipped, media_type="application/json", headers=headers | {"Content-Encoding": "gzip"})
+    return Response(document.body, media_type="application/json", headers=headers)
 
 
 def _sanitize_error(message) -> str | None:
@@ -88,7 +172,9 @@ def create_app(
         app.state.redis_url = redis_url
         app.state.clock = clock
         app.state.monotonic = monotonic
-        app.state.doc_cache = {}  # {nom: (monotonic, bytes)}
+        app.state.doc_cache = {}  # {nom: Document}
+        app.state.doc_retry_at = {}  # {nom: monotonic}
+        app.state.doc_locks = defaultdict(asyncio.Lock)
         app.state.station_ids = None  # (monotonic, set[str])
 
     @asynccontextmanager
@@ -114,9 +200,13 @@ def create_app(
             await db.close_pool(app.state.pool)
             app.state.pool = None
 
-    app = FastAPI(title="Transports Montpellier", lifespan=lifespan)
+    # Pas de page /docs : elle chargerait du code d'un autre site et décrirait l'API à tout le monde.
+    app = FastAPI(
+        title="Transports Montpellier", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+    )
     _init_state(app)
     app.add_middleware(Compression, minimum_size=1000)
+    app.add_middleware(SecurityHeaders, policy=content_policy())
 
     async def get_pool(state) -> asyncpg.Pool:
         if state.pool is not None:
@@ -157,31 +247,48 @@ def create_app(
         state.owns_redis = True
         return state.redis
 
-    async def get_document(state, name: str) -> bytes:
+    async def get_document(state, name: str) -> Document:
+        # Un seul lecteur à la fois : cent visiteurs simultanés ne font qu'une lecture en base.
+        async with state.doc_locks[name]:
+            return await read_document(state, name)
+
+    async def read_document(state, name: str) -> Document:
         now_m = state.monotonic()
         cached = state.doc_cache.get(name)
-        if cached is not None and now_m - cached[0] < DOC_CACHE_S:
-            return cached[1]
-        active_pool = await get_pool(state)
+        if cached is not None and now_m - cached.read_at < DOC_CACHE_S:
+            return cached
+        # Base en panne : ceux qui attendent le verrou ne refont pas chacun leur tentative, et
+        # l'ancienne copie vaut mieux qu'une erreur.
         try:
-            row = await asyncio.wait_for(db.load_document(active_pool, name), timeout=DB_TIMEOUT_S)
-        except DB_ERRORS:
-            raise HTTPException(503, "Base de données indisponible")
+            if now_m < state.doc_retry_at.get(name, 0):
+                raise HTTPException(503, "Base de données indisponible")
+            try:
+                active_pool = await get_pool(state)
+                row = await asyncio.wait_for(db.load_document(active_pool, name), timeout=DB_TIMEOUT_S)
+            except (HTTPException, *DB_ERRORS):
+                state.doc_retry_at[name] = state.monotonic() + DOC_RETRY_S
+                raise HTTPException(503, "Base de données indisponible")
+        except HTTPException:
+            if cached is None:
+                raise
+            return cached
         if row is None:
             raise HTTPException(503, "Données réseau indisponibles")
-        body = row[0]
-        state.doc_cache[name] = (now_m, body)
+        if cached is not None and cached.body == row[0]:
+            document = replace(cached, read_at=now_m)
+        else:
+            document = await asyncio.to_thread(make_document, now_m, row[0])
+        state.doc_cache[name] = document
         if name == "network":
             state.station_ids = None
-        return body
+        return document
 
     async def known_station_ids(state) -> set[str] | None:
         now_m = state.monotonic()
         if state.station_ids is not None and now_m - state.station_ids[0] < DOC_CACHE_S:
             return state.station_ids[1]
         try:
-            raw = await get_document(state, "network")
-            data = json.loads(raw)
+            data = json.loads((await get_document(state, "network")).body)
         except (HTTPException, ValueError):
             return None
         ids = {stop["id"] for stop in data.get("stops", ()) if "id" in stop}
@@ -194,18 +301,15 @@ def create_app(
 
     @app.get("/api/network")
     async def get_network(request: Request):
-        body = await get_document(request.app.state, "network")
-        return Response(content=body, media_type="application/json")
+        return send_document(request, await get_document(request.app.state, "network"))
 
     @app.get("/api/relief")
     async def get_relief(request: Request):
-        body = await get_document(request.app.state, "relief")
-        return Response(content=body, media_type="application/json")
+        return send_document(request, await get_document(request.app.state, "relief"))
 
     @app.get("/api/timetable")
     async def get_timetable(request: Request):
-        body = await get_document(request.app.state, "timetable")
-        return Response(content=body, media_type="application/json")
+        return send_document(request, await get_document(request.app.state, "timetable"))
 
     @app.get("/api/vehicles")
     async def get_vehicles(request: Request):

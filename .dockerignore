@@ -10,3 +10,6 @@ data/
 tests/
 tools/
 web/maquette/tiles/
+deploy/
+sauvegardes/
+.github/

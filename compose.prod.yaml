@@ -1,0 +1,124 @@
+# En ligne : s'ajoute à compose.yaml (voir deploy/README.md). Seul Caddy est joignable de l'extérieur.
+#
+#   Internet ── caddy ──(vitrine)── api ──(donnees)── postgres, redis
+#                                            └── collector ──(sortie)── Internet
+#
+# « vitrine » et « donnees » n'ont aucun accès à Internet.
+x-durci: &durci
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+
+services:
+  postgres:
+    <<: *durci
+    # Droits dont le démarrage de l'image a besoin pour préparer son dossier puis quitter root.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    ports: !reset []
+    networks: [donnees]
+    tmpfs: [/tmp, /run/postgresql]
+    shm_size: 128m
+    mem_limit: 1g
+    stop_grace_period: 1m
+
+  redis:
+    <<: *durci
+    ports: !reset []
+    networks: [donnees]
+    mem_limit: 256m
+
+  migrate:
+    <<: *durci
+    networks: [donnees]
+    tmpfs: [/tmp]
+    mem_limit: 256m
+
+  collector:
+    <<: *durci
+    networks: [donnees, sortie]
+    # Le fichier du tourisme (50 Mo) y passe le temps d'être lu.
+    tmpfs: ["/tmp:size=200m"]
+    mem_limit: 1500m
+
+  api:
+    <<: *durci
+    ports: !reset []
+    networks: [vitrine, donnees]
+    tmpfs: [/tmp]
+    mem_limit: 512m
+
+  caddy:
+    <<: *durci
+    build: deploy/caddy
+    image: transports-mtp-caddy:local
+    restart: unless-stopped
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      DOMAINE: ${DOMAINE:?Lancer « sh deploy/secrets.sh votre-domaine »}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    networks: [entree, vitrine]
+    volumes:
+      - ./web/maquette/tiles:/srv/maquette/tiles:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 512m
+    logging: &logs
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2020/sante"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      api:
+        condition: service_healthy
+
+  sauvegarde:
+    <<: *durci
+    image: postgres:17
+    restart: unless-stopped
+    user: "${SAUVEGARDE_UID:-1000}"
+    entrypoint: ["sh", "/sauvegarde.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-transports}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-transports}
+    networks: [donnees]
+    tmpfs: [/tmp]
+    volumes:
+      - ./deploy/sauvegarde.sh:/sauvegarde.sh:ro
+      - ./sauvegardes:/sauvegardes
+    mem_limit: 256m
+    logging: *logs
+    # « unhealthy » dès qu'il n'existe plus de sauvegarde de moins de 26 heures.
+    healthcheck:
+      test: ["CMD-SHELL", "find /sauvegardes -name 'transports-*.dump' -mmin -1560 | grep -q ."]
+      interval: 5m
+      timeout: 5s
+      retries: 2
+      start_period: 5m
+      start_interval: 5s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  entree:
+    # Sans IPv6 ici, tous les visiteurs en IPv6 arriveraient avec la même adresse et partageraient
+    # une seule limite de débit.
+    enable_ipv6: true
+  sortie:
+  vitrine:
+    internal: true
+  donnees:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
