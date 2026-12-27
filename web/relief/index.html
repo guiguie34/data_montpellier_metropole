@@ -3,8 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Montpellier en relief</title>
-  <meta name="description" content="L’affluence des trams et du bustram de Montpellier, heure par heure, en relief sur la ville.">
+  <title>Affluence des trams de Montpellier, heure par heure | Tramontpel</title>
+  <meta name="description" content="L’affluence estimée des trams et du Bustram de Montpellier, heure par heure, en relief sur la ville.">
+  <link rel="canonical" href="https://tramontpel.fr/relief/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Tramontpel">
+  <meta property="og:locale" content="fr_FR">
+  <meta property="og:url" content="https://tramontpel.fr/relief/">
+  <meta property="og:title" content="Affluence des trams de Montpellier, heure par heure">
+  <meta property="og:description" content="L’affluence estimée des trams et du Bustram de Montpellier, heure par heure, en relief sur la ville.">
+  <meta property="og:image" content="https://tramontpel.fr/icons/partage.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Le centre de Montpellier en 3D, la nuit">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="../icons/icon-192.png">
   <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../vendor/maplibre/maplibre-gl.css">
@@ -23,7 +35,7 @@
   <div id="notes" aria-hidden="true"></div>
 
   <header>
-    <h1><time id="clock">--:--</time></h1>
+    <h1><span class="sr-only">Affluence des trams de Montpellier à </span><time id="clock">--:--</time></h1>
     <p id="day"></p>
     <button id="live" type="button" hidden>Revenir au direct</button>
   </header>

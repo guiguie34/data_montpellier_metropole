@@ -1,6 +1,6 @@
 {
-  "name": "Transports Montpellier en direct",
-  "short_name": "Transports MTP",
+  "name": "Tramontpel, trams et bus de Montpellier en direct",
+  "short_name": "Tramontpel",
   "description": "Position en temps réel des trams et bus de Montpellier.",
   "lang": "fr",
   "start_url": "/",
