@@ -25,6 +25,7 @@ from . import db, live
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_CACHE_S = 60
+DOC_RETRY_S = 5  # après un échec, délai avant de solliciter à nouveau la base
 DB_TIMEOUT_S = 2.0
 REDIS_TIMEOUT_S = 1.5
 MAX_DEPARTURES = 20
@@ -172,6 +173,7 @@ def create_app(
         app.state.clock = clock
         app.state.monotonic = monotonic
         app.state.doc_cache = {}  # {nom: Document}
+        app.state.doc_retry_at = {}  # {nom: monotonic}
         app.state.doc_locks = defaultdict(asyncio.Lock)
         app.state.station_ids = None  # (monotonic, set[str])
 
@@ -255,11 +257,21 @@ def create_app(
         cached = state.doc_cache.get(name)
         if cached is not None and now_m - cached.read_at < DOC_CACHE_S:
             return cached
-        active_pool = await get_pool(state)
+        # Base en panne : ceux qui attendent le verrou ne refont pas chacun leur tentative, et
+        # l'ancienne copie vaut mieux qu'une erreur.
         try:
-            row = await asyncio.wait_for(db.load_document(active_pool, name), timeout=DB_TIMEOUT_S)
-        except DB_ERRORS:
-            raise HTTPException(503, "Base de données indisponible")
+            if now_m < state.doc_retry_at.get(name, 0):
+                raise HTTPException(503, "Base de données indisponible")
+            try:
+                active_pool = await get_pool(state)
+                row = await asyncio.wait_for(db.load_document(active_pool, name), timeout=DB_TIMEOUT_S)
+            except (HTTPException, *DB_ERRORS):
+                state.doc_retry_at[name] = state.monotonic() + DOC_RETRY_S
+                raise HTTPException(503, "Base de données indisponible")
+        except HTTPException:
+            if cached is None:
+                raise
+            return cached
         if row is None:
             raise HTTPException(503, "Données réseau indisponibles")
         if cached is not None and cached.body == row[0]:

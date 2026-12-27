@@ -186,6 +186,34 @@ def test_a_document_is_read_and_compressed_once_for_everyone(monkeypatch):
     with_client(scenario, load, monkeypatch)
 
 
+def test_a_database_failure_is_tried_once_and_the_old_copy_still_serves(monkeypatch):
+    reads, down = [], [True]
+
+    async def load(_pool, name):
+        reads.append(name)
+        await asyncio.sleep(0.01)
+        if down[0]:
+            raise OSError("base injoignable")
+        return b'{"stops": []}', None, None
+
+    async def scenario(client, clock):
+        async def statuses():
+            answers = await asyncio.gather(*(client.get("/api/network") for _ in range(30)))
+            return {a.status_code for a in answers}
+
+        assert await statuses() == {503} and len(reads) == 1
+        down[0] = False
+        clock[0] += main.DOC_RETRY_S
+        assert await statuses() == {200} and len(reads) == 2
+        down[0] = True
+        clock[0] += main.DOC_CACHE_S
+        assert await statuses() == {200} and len(reads) == 3
+        clock[0] += main.DOC_RETRY_S
+        assert await statuses() == {200} and len(reads) == 4
+
+    with_client(scenario, load, monkeypatch)
+
+
 def test_every_response_carries_the_browser_protections():
     async def scenario(client, _clock):
         for path, status in [("/", 200), ("/api/health", 200), ("/absent", 404), ("/api/vehicles", 503)]:
