@@ -1,8 +1,9 @@
-"""Modèle de chaque véhicule, déduit de son numéro de parc.
+"""Modèle de chaque véhicule, déduit de son numéro de parc (valeurs par défaut).
 
 La TaM ne publie pas le modèle en open data. Correspondance relevée le 23/12/2026 dans les
 articles Wikipédia « Tramway de Montpellier » et « Autobus de Montpellier », qui s'appuient
-sur TC Infos (https://tc-infos.fr/reseau/230). À mettre à jour quand le parc évolue.
+sur TC Infos (https://tc-infos.fr/reseau/230). En production, le parc actif est lu dans
+PostgreSQL (`vehicle_models` et `vehicles`) ; ces constantes servent de valeurs de repli.
 """
 
 # (numéros, constructeur, modèle, énergie, longueur en m, période de mise en service)
@@ -14,7 +15,7 @@ SERIES = [
     ("2101-2130", "CAF", "Urbos 100X", "Électrique", 43.7, "2025-2026"),
     ("166-201", "Irisbus", "Citelis 12 GNV", "Gaz naturel", None, "2008-2013"),
     ("202-232 234-293", "Iveco Bus", "Urbanway 12 GNV", "Gaz naturel", None, "2015-2023"),
-    ("701-712", "MAN", "Lion's City 12 E", "Électrique", None, "2025"),
+    ("701-712", "MAN", "Lion's City 12 E", "Électrique", 12.2, "2025"),
     ("733 735 762-764 767 770 781-782 867 883", "Heuliez Bus", "GX 327", None, None, "2008-2012"),
     ("661-665 792-793 806", "Heuliez Bus", "GX 337", None, None, "2014-2016"),
     ("910", "Irisbus", "Citelis 12", None, None, "2012"),
@@ -50,7 +51,7 @@ SERIES = [
     ("7 785-786", "Ford", "Transit", None, None, "2011"),
 ]
 
-# Livrée de chaque rame, d'après la liste du parc fournie le 24/12/2026. Les rames noires et
+# Livrée des rames (liste du parc du 24/12/2026) et des bustrams. Les rames noires et
 # blanches circulent sur plusieurs lignes ; elles sont parfois couvertes d'une publicité.
 LIVERIES = {
     "swallows": "2001-2011 2013-2030",  # ligne 1
@@ -60,6 +61,7 @@ LIVERIES = {
     "foliage": "2101 2103-2112 2115-2117 2120-2121",  # ligne 5
     "black": "2046-2049 2070-2072 2090-2092 2098-2099 2102 2124-2130",
     "white": "2113-2114 2118-2119 2122-2123",
+    "ribbons": "701-712",  # ligne A (Bustram)
 }
 
 

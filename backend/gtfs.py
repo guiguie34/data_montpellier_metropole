@@ -5,14 +5,16 @@ import io
 import json
 import math
 import re
-import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
+from .download import open_zip
 from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
 
 # Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
 STATION_RADIUS_M = 400
+# Un mètre d'arrondi suffit pour un bus, pas pour deux voies de tram écartées de trois mètres.
+TRACK_DIGITS = {"tram": 7, "bus": 5}
 
 
 @dataclass
@@ -21,6 +23,7 @@ class Line:
     name: str
     long_name: str
     mode: str
+    vehicle: str
     color: str
     text_color: str
     paths: list = field(default_factory=list)
@@ -30,7 +33,7 @@ class Line:
 class Trip:
     line_id: str
     headsign: str
-    route: Route | None = None  # parcours sur la voie, pour les trams
+    route: Route | None = None  # parcours sur la voie, pour les trams et bustrams
     terminus: str | None = None  # quai final ; None si la course revient à son point de départ
     block: str | None = None  # courses enchaînées dans la journée par un même véhicule
 
@@ -60,6 +63,7 @@ class Network:
                     "name": line.name,
                     "longName": line.long_name,
                     "mode": line.mode,
+                    "vehicle": line.vehicle,
                     "color": line.color,
                     "textColor": line.text_color,
                     "paths": line.paths,
@@ -84,7 +88,7 @@ class Network:
 
 def line_sort_key(line: Line):
     number = int(line.name) if line.name.isdigit() else math.inf
-    return (line.mode != "tram", number, line.name)
+    return (line.mode != "tram", line.vehicle != "tram", number, line.name)
 
 
 def distance_m(lat1, lon1, lat2, lon2) -> float:
@@ -93,26 +97,36 @@ def distance_m(lat1, lon1, lat2, lon2) -> float:
     return 6_371_000 * math.hypot(dx, math.radians(lat2 - lat1))
 
 
+def color(value: str | None, default: str) -> str:
+    """Couleur CSS ; tout autre texte serait injecté tel quel dans le style des pages."""
+    return "#" + (value if value and re.fullmatch(r"[0-9A-Fa-f]{6}", value) else default)
+
+
 def load_network(
-    gtfs_zip: bytes, tram_geojson: bytes | None = None, *bus_geojsons: bytes | None
+    gtfs_zip: bytes,
+    tram_geojson: bytes | None = None,
+    bus_geojson: bytes | None = None,
+    *,
+    bustram_geojson: bytes | None = None,
 ) -> Network:
-    with zipfile.ZipFile(io.BytesIO(gtfs_zip)) as archive:
+    with open_zip(gtfs_zip) as archive:
 
         def rows(name):
             with archive.open(f"{name}.txt") as f:
                 yield from csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))
 
-        lines = {
-            r["route_id"]: Line(
+        lines = {}
+        for r in rows("routes"):
+            mode = "tram" if r["route_type"] == "0" else "bus"
+            lines[r["route_id"]] = Line(
                 id=r["route_id"],
                 name=r["route_short_name"],
                 long_name=r["route_long_name"],
-                mode="tram" if r["route_type"] == "0" else "bus",
-                color="#" + (r.get("route_color") or "555555"),
-                text_color="#" + (r.get("route_text_color") or "FFFFFF"),
+                mode=mode,
+                vehicle=mode,
+                color=color(r.get("route_color"), "555555"),
+                text_color=color(r.get("route_text_color"), "FFFFFF"),
             )
-            for r in rows("routes")
-        }
 
         trips, directions = {}, {}
         for r in rows("trips"):
@@ -130,6 +144,15 @@ def load_network(
         sequences = defaultdict(list)
         for r in rows("stop_times"):
             sequences[r["trip_id"]].append((int(r["stop_sequence"]), r["stop_id"]))
+
+    # Les lignes décrites par le fichier Bustram sont hissées au rang des trams avant le calage.
+    bustram_tracks = (
+        parse_tracks(bustram_geojson, TRACK_DIGITS["tram"]) if bustram_geojson else {}
+    )
+    for line in lines.values():
+        if line.name in bustram_tracks:
+            line.mode = "tram"
+            line.vehicle = "bustram"
 
     # Parcours le plus fréquent de chaque ligne et sens, et lignes desservant chaque quai.
     patterns = defaultdict(Counter)
@@ -153,12 +176,13 @@ def load_network(
                 stop_lines[stop_id].add(line_id)
 
     # Le GTFS n'a pas de shapes.txt : tracé officiel de la Métropole, sinon d'arrêt en arrêt.
-    tracks = {"tram": {}, "bus": {}}
-    for mode, geojson in [("tram", tram_geojson), *(("bus", content) for content in bus_geojsons)]:
-        if geojson:
-            tracks[mode] |= parse_tracks(geojson)
+    tracks = {
+        "tram": parse_tracks(tram_geojson, TRACK_DIGITS["tram"]) if tram_geojson else {},
+        "bustram": bustram_tracks,
+        "bus": parse_tracks(bus_geojson, TRACK_DIGITS["bus"]) if bus_geojson else {},
+    }
     for line in lines.values():
-        line.paths = tracks.get(line.mode, {}).get(line.name, [])
+        line.paths = tracks[line.vehicle].get(line.name, [])
     drawn = {line.id for line in lines.values() if line.paths}
     for (line_id, _), counter in patterns.items():
         line = lines[line_id]
@@ -180,8 +204,12 @@ def load_network(
 
 
 def assign_routes(lines: dict, stops: dict, tram_trips: dict) -> None:
-    """Cale chaque course de tram sur la voie, une seule fois par suite d'arrêts."""
-    tracks = {line.id: orient(line.paths) for line in lines.values() if line.mode == "tram"}
+    """Cale chaque course de tram ou de bustram sur sa voie, une seule fois par suite d'arrêts."""
+    tracks = {
+        line.id: orient(line.paths, single_track=line.vehicle == "tram")
+        for line in lines.values()
+        if line.mode == "tram"
+    }
     passes = {}
 
     def project(track, stop_id):
@@ -205,14 +233,27 @@ def line_name(properties: dict) -> str:
     return found[1] if found else ""
 
 
-def parse_tracks(geojson: bytes) -> dict:
+def check_tracks(geojson: bytes, previous: bytes | None = None) -> None:
+    """Refuse un fichier de tracés inutilisable, ou vide alors que le précédent ne l'était pas."""
+    tracks = parse_tracks(geojson, TRACK_DIGITS["tram"])
+    for paths in tracks.values():
+        for path in paths:
+            if len(path) < 2 or not all(math.isfinite(x) for point in path for x in point):
+                raise ValueError("Tracé invalide")
+    if not tracks and previous is not None and parse_tracks(previous, TRACK_DIGITS["tram"]):
+        raise ValueError("Fichier de tracés vide")
+
+
+def parse_tracks(geojson: bytes, digits: int) -> dict:
     tracks = defaultdict(list)
     for feature in json.loads(geojson)["features"]:
         geometry = feature["geometry"]
         if geometry["type"] == "LineString":
-            tracks[line_name(feature["properties"])].append(
-                [[round(lon, 5), round(lat, 5)] for lon, lat, *_ in geometry["coordinates"]]
-            )
+            name = line_name(feature["properties"])
+            if name:
+                tracks[name].append(
+                    [[round(lon, digits), round(lat, digits)] for lon, lat, *_ in geometry["coordinates"]]
+                )
     return dict(tracks)
 
 

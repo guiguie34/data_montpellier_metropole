@@ -1,13 +1,18 @@
 """Décodage des flux GTFS-RT de la TaM en structures JSON simples."""
 
+import math
+
 from google.transit import gtfs_realtime_pb2 as pb
 
 from .fleet import model_of
 from .gtfs import Network
-from .motion import estimate
+from .motion import Move, foresee, take_turns
 
 # Au-delà, la position est trop ancienne pour être affichée.
 MAX_POSITION_AGE_S = 600
+# Une heure de passage plus éloignée que cela du moment présent est une erreur du flux.
+MAX_TIME_GAP_S = 48 * 3600
+MAX_DELAY_S = 24 * 3600
 
 CANCELED = pb.TripDescriptor.CANCELED
 SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
@@ -17,6 +22,22 @@ def parse_feed(content: bytes) -> pb.FeedMessage:
     message = pb.FeedMessage()
     message.ParseFromString(content)
     return message
+
+
+def drop_absurd_times(feed, now: float) -> None:
+    """Efface du flux les heures et retards impossibles, qui feraient échouer les calculs."""
+    for entity in feed.entity:
+        if not entity.HasField("trip_update"):
+            continue
+        for update in entity.trip_update.stop_time_update:
+            for name in ("arrival", "departure"):
+                if not update.HasField(name):
+                    continue
+                event = getattr(update, name)
+                if event.time and abs(event.time - now) > MAX_TIME_GAP_S:
+                    update.ClearField(name)
+                elif abs(event.delay) > MAX_DELAY_S:
+                    event.ClearField("delay")
 
 
 def event_time(update) -> int | None:
@@ -54,8 +75,15 @@ def line_and_headsign(trip, network: Network):
     return (known.line_id, known.headsign) if known else (trip.route_id, None)
 
 
-def vehicles(feed, trip_updates: dict, network: Network, now: float) -> list:
-    result = []
+def vehicles(
+    feed,
+    trip_updates: dict,
+    network: Network,
+    now: float,
+    *,
+    model_of=model_of,
+) -> list:
+    result, moves = [], []
     for entity in feed.entity:
         if not entity.HasField("vehicle"):
             continue
@@ -65,8 +93,11 @@ def vehicles(feed, trip_updates: dict, network: Network, now: float) -> list:
             continue
         if v.timestamp and now - v.timestamp > MAX_POSITION_AGE_S:
             continue
+        if not (math.isfinite(v.position.latitude) and math.isfinite(v.position.longitude)):
+            continue
         trip_update = trip_updates.get(v.trip.trip_id)
         following = next(upcoming(trip_update, now), None) if trip_update else None
+        moves.append(movement(v, trip_update, network))
         result.append(
             {
                 "id": v.vehicle.id or entity.id,
@@ -76,17 +107,19 @@ def vehicles(feed, trip_updates: dict, network: Network, now: float) -> list:
                 "headsign": headsign,
                 "lat": round(v.position.latitude, 6),
                 "lon": round(v.position.longitude, 6),
-                "bearing": round(v.position.bearing) if v.position.HasField("bearing") else None,
+                "bearing": round(v.position.bearing) if math.isfinite(v.position.bearing) and v.position.HasField("bearing") else None,
                 "delay": event_delay(following[0]) if following else None,
                 "time": v.timestamp or feed.header.timestamp,
-                "motion": motion(v, trip_update, network, now),
             }
         )
+    take_turns([move for move in moves if move], now)
+    for vehicle, move in zip(result, moves):
+        vehicle["motion"] = move and move.sample(now)
     return result
 
 
-def motion(v, trip_update, network: Network, now: float) -> dict | None:
-    """Trajectoire estimée, pour les courses dont on connaît la voie et les prévisions."""
+def movement(v, trip_update, network: Network) -> Move | None:
+    """Mouvement prévu, pour les courses dont on connaît la voie et les prévisions."""
     trip = network.trips.get(v.trip.trip_id)
     if trip is None or trip.route is None or trip_update is None or not v.timestamp:
         return None
@@ -100,7 +133,7 @@ def motion(v, trip_update, network: Network, now: float) -> dict | None:
         if update.schedule_relationship != SKIPPED
     ]
     position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
-    return estimate(trip.route, position, predictions, now)
+    return foresee(trip.route, position, predictions)
 
 
 def next_stops(trip_update, network: Network, now: float) -> list:

@@ -2,28 +2,42 @@
 
 Position en temps réel des trams et bus de la métropole de Montpellier, sur une carte.
 Une seule application pour le web et le mobile : c'est une PWA, installable depuis le navigateur.
+La ligne A (Bustram) y est traitée au même rang que les cinq lignes de tramway : affichée dès l'ouverture, suivie en continu et dotée d'une estimation d'affluence.
 
-- Véhicules en direct (mise à jour toutes les 10 s), avec destination, retard, prochains arrêts et modèle du véhicule
-- Prochains départs à chaque arrêt
-- Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne
-- Infos trafic, géolocalisation, thème clair ou sombre
+- Véhicules en direct (relevés toutes les 30 s par le collecteur, trajectoires lissées dans le navigateur), lignes de tram côte à côte sur les troncs communs, affluence par lueur autour des rames, destination, retard, prochains arrêts et modèle du véhicule
+- Prochains départs à chaque arrêt et affluence estimée des quais
+- Recherche d'une ligne ou d'un arrêt, filtres tram / bus / ligne (bus masqués au départ)
+- Infos trafic, géolocalisation, ambiances nuit et jour commutables
 
 ## Lancer
 
-Prérequis : [uv](https://docs.astral.sh/uv/).
+Prérequis : Docker Compose (et [uv](https://docs.astral.sh/uv/) pour développer ou lancer les tests sur l'hôte).
 
 ```bash
+sh deploy/secrets.sh   # crée .env, ou y ajoute les mots de passe manquants
+docker compose up --build
+```
+
+Puis ouvrir http://localhost:8000. Les ports publiés sur `127.0.0.1` sont réglables dans `.env`
+(`API_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, par défaut 8000, 5432, 6379) — utile sous WSL si Windows
+réserve le port 8000.
+
+Pour mettre le site en ligne sur un serveur (HTTPS, limite de débit, sauvegardes) : [deploy/README.md](deploy/README.md).
+
+### Mode développement
+
+Lancer les services d'infrastructure et le collecteur dans Docker, puis l'API avec rechargement à chaud
+sur l'hôte. `DATABASE_URL` et `REDIS_URL` sont à ajouter dans `.env` avec leurs mots de passe, sur le modèle
+de `.env.example` :
+
+```bash
+docker compose up -d postgres redis migrate collector
+set -a && source .env && set +a
 uv run uvicorn backend.main:app --reload
 ```
 
-Puis ouvrir http://localhost:8000. Le premier démarrage prend une dizaine de secondes, le temps
-de charger les horaires.
-
-Sous WSL, Windows réserve parfois le port 8000 : la page ne répond plus, ou affiche une ancienne copie
-gardée hors ligne. Ajouter alors `--port 8500` et ouvrir http://localhost:8500.
-
 ```bash
-uv run pytest
+uv run --group ridership --group maquette pytest
 ```
 
 ## Installer sur un téléphone
@@ -33,8 +47,116 @@ L'installation et la géolocalisation exigent que l'application soit servie en *
 
 ## Fonctionnement
 
-| Dossier | Rôle |
+Un seul collecteur (`python -m backend.collector`, protégé par un verrou PostgreSQL) interroge les
+sources externes, calcule l'affluence, publie l'état temps réel dans **Redis** et archive le réseau,
+les documents dérivés et l'historique dans **PostgreSQL**. L'API HTTP (`backend/main.py`) ne fait aucun
+appel externe : elle sert les pages web et lit uniquement Redis et PostgreSQL. L'état des tâches est
+visible sur `/api/status` et la santé du processus sur `/api/health`.
+
+Chaque tram et bustram est placé sur la voie de son sens (`backend/motion.py`). La Métropole publie un
+tracé par sens, mais leurs noms ne sont pas fiables : on retient celui qui fait rouler à droite. Les lignes
+décrites par le fichier Bustram (`bustram.json`) sont exposées comme `mode: "tram"` et `vehicle: "bustram"`
+(avec la précision de tracé des trams, mais sans attente sur voie unique). Pour les trams, là où les deux
+tracés se confondent (voie unique vers Jacou, Saint-Jean-de-Védas, Juvignac, Lattes et Pérols), deux rames
+opposées passent à tour de rôle : la seconde attend à l'entrée, comme l'impose la signalisation.
+
+### Fréquences du collecteur
+
+Au démarrage, toute source encore fraîche dans `documents` est rechargée sans appel externe
+(météo 1 h, spectacles 6 h, horaires SNCF / matchs / marchés 24 h, lieux 30 jours) et les boucles
+reprennent selon l'âge réel. En cas d'échec, l'ancienne copie continue de servir, la tâche passe
+en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période normale).
+
+| Tâche | Source | Fréquence |
+| --- | --- | --- |
+| `tam-live` | `VehiclePosition.pb` et `TripUpdate.pb` (TaM) | 30 s, calé sur les publications de la TaM ; une seule relance 10 s après si elle est en retard. 300 s la nuit (0 véhicule) |
+| `tam-alertes` | `Alert.pb` (TaM) | 300 s (5 min) |
+| `parametres` | PostgreSQL (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | 300 s (5 min, relu dès le démarrage) |
+| `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
+| `meteo` | Open-Meteo | 3600 s (1 h) |
+| `spectacles` | OpenAgenda | 6 h |
+| `purge` | Partitions `positions` (> 14 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
+| `tam-gtfs` | `GTFS.zip` (TaM, avec `If-Modified-Since`) | Quotidienne, 04 h 00 (Paris) |
+| `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
+| `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
+| `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
+| `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
+| `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
+| `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
+
+Le journal du collecteur (`docker compose logs -f collector`) montre le démarrage, chaque tâche
+ponctuelle réussie, les pannes et les retours à la normale, et un résumé de `tam-live` toutes les 5 min.
+Sans aucune ligne depuis plus de 10 min, quelque chose est bloqué.
+
+### Où vit chaque donnée
+
+Le collecteur et l'API n'utilisent plus le dossier `data/` (seuls les scripts de `tools/` s'en
+servent encore).
+
+| Donnée | Stockage | Rétention |
+| --- | --- | --- |
+| Direct (`live:vehicles`, `live:departures`, `live:trips`, `live:alerts`) | Redis | 5 min (11 min la nuit, 1 h alertes) |
+| État simulation (`state:crowding`), `tam:pause`, `status:jobs`, `collector:heartbeat` | Redis | 2 h / durée pause / persistant en RAM / 2 min |
+| Sources brutes/filtrées (`gtfs.zip`, `tram.json`, `bus.json`, `bustram.json`, `network`, `relief`, `timetable`, `sncf.zip`, `lieux`, `matchs`, `marches`, `spectacles`, `meteo`) | PostgreSQL (`documents`) | Dernière version (`fetched_at`) |
+| Réseau (`lines`, `stops`) et lieux (`venues`) | PostgreSQL | Sans suppression (upsert) |
+| Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
+| Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
+| Positions (`positions`, partitionnée par jour) | PostgreSQL | 14 jours |
+| Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
+| Paramètres (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | PostgreSQL | Sans purge (`settings` horodaté par `valid_from`) |
+
+### Modifier un paramètre
+
+Le parc de véhicules, les gares SNCF, les clubs suivis et toutes les hypothèses chiffrées sont
+stockés dans PostgreSQL et relus par le collecteur toutes les **5 minutes** (tâche `parametres`),
+sans redémarrage ni redéploiement.
+
+- **Ajouter un véhicule** (par exemple une nouvelle rame sur un modèle existant) :
+  ```sql
+  INSERT INTO vehicles (id, model_id, livery)
+  SELECT '2131', id, 'foliage'
+  FROM vehicle_models
+  WHERE maker = 'CAF' AND name = 'Urbos 100X';
+  ```
+- **Changer un coefficient tout de suite** (chaque clé retient la ligne au plus grand `valid_from <= now()`) :
+  ```sql
+  INSERT INTO settings (key, valid_from, value, note)
+  VALUES ('ridership.saturday', now(), '0.82'::jsonb, 'Ajustement après comptages du samedi');
+  ```
+- **Programmer un changement à une date future** (il s'appliquera seul à l'heure dite) :
+  ```sql
+  INSERT INTO settings (key, valid_from, value, note)
+  VALUES ('crowding.crush', '2027-09-01 00:00:00+02', '1.3'::jsonb, 'Nouveau seuil à la rentrée');
+  ```
+- **Revenir en arrière** (supprimer la ligne récente pour restaurer l'entrée précédente, ou en insérer une nouvelle) :
+  ```sql
+  DELETE FROM settings
+  WHERE key = 'ridership.saturday' AND valid_from > '2000-01-01 00:00:00+00';
+  ```
+
+**Délai de prise en compte** : 5 min au plus pour que le collecteur relise la base. Dès qu'une
+valeur change, il recalcule localement (sans appel externe) la météo, les trains, les événements et
+le document `relief` si besoin ; le direct et l'affluence l'appliquent au relevé suivant (~30 s),
+l'API relit `relief` sous 60 s, et `clubs` prend effet au prochain relevé des matchs.
+
+**Valeur invalide ou panne** : une clé absente, une table vide ou une valeur invalide (mauvais
+type, `NaN`, part hors de `[0, 1]`, bornes non croissantes, diviseur nul ou négatif) retombe sur
+la valeur par défaut du code pour **cette clé uniquement**, avec un avertissement journalisé une
+seule fois tant que l'erreur ne change pas ; les autres clés continuent de s'appliquer et une clé
+inconnue est ignorée avec avertissement. Si PostgreSQL est injoignable, le collecteur garde le
+dernier instantané connu.
+
+### Fichiers
+
+| Fichier ou dossier | Rôle |
 | --- | --- |
+| `backend/collector.py` | Collecteur unique, planificateur, files de reprise et healthcheck (`check`) |
+| `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) stockées dans `documents` |
+| `backend/tam.py` | Client HTTP unique vers la TaM (304 conditionnel, pause partagée sur 429) |
+| `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |
+| `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, paramètres, verrou) |
+| `backend/parameters.py` | Instantané immuable des paramètres en base, valeurs par défaut et validation |
+| `backend/history.py` | Suivi des passages, courses prévues/observées et positions à archiver |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
@@ -43,18 +165,29 @@ L'installation et la géolocalisation exigent que l'application soit servie en *
 | `backend/crowding.py` | Simulation des trams et des quais, y compris les rames pleines |
 | `backend/season.json` | Effet de chaque jour du calendrier sur les trajets (généré) |
 | `backend/events.py` | Spectacles, marchés, salons et matchs, tirés de sources publiques |
+| `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (valeurs par défaut ; parc actif en base) |
+| `backend/download.py` | Téléchargements bornés en taille et en durée |
+| `backend/sources.py` | URLs des flux et fichiers open data |
+| `backend/main.py` | API HTTP et fichiers web, sans appel externe ; compte en lecture seule |
+| `deploy/`, `compose.prod.yaml` | Mise en ligne : Caddy, mots de passe, sauvegardes ([guide](deploy/README.md)) |
+| `migrations/` | Schéma SQL PostgreSQL (tables et partitions) |
 | `tools/build_ridership.py` | Fabrique la demande par ligne (`backend/ridership.json`) |
-| `backend/fleet.py` | Modèle des véhicules selon leur numéro de parc (table à tenir à jour) |
-| `backend/sources.py` | URL des données, cache, repli en cas de panne |
-| `backend/main.py` | API HTTP (documentation sur `/docs`) et fichiers web |
 | `web/` | Application, sans étape de build |
 
 Le backend est nécessaire : les flux TaM sont en Protobuf et n'autorisent pas la lecture directe
-depuis un navigateur (pas de CORS). Son cache fait que le nombre d'appels à la TaM ne dépend pas
-du nombre d'utilisateurs.
+depuis un navigateur (pas de CORS). Le collecteur unique garantit que le nombre d'appels à la TaM ne
+dépend pas du nombre d'utilisateurs.
 
 Les quatre vues (`/`, `/relief/`, `/elastique/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
+
+La vue « En direct » (`web/app.js`) orchestre cinq modules ES sans build : `web/corridors.js` (faisceaux de
+lignes de tram côte à côte), `web/theme.js` (ambiances nuit et jour, couleurs adaptées), `web/basemap.js`
+(fond OpenFreeMap repeint en fondu), `web/layers.js` (couches MapLibre, pastilles et lueurs d'affluence)
+et `web/panel.js` (résumé du réseau et fiches).
+
+Le contenu des fiches (retards, affluence et son explication, départs d'un arrêt) est écrit une seule fois, dans
+`web/sheets.js` et `web/sheets.css`, pour la carte et la maquette.
 
 Les lignes sont tracées avec les relevés de la Métropole. Les rares liaisons qui n'y figurent pas sont
 tracées en ligne droite d'arrêt en arrêt.
@@ -106,9 +239,13 @@ jour choisis. Un champ de recherche mène à un arrêt de tram ou à une des 31 
 - **Place de la Comédie** : les façades visibles de la rue viennent de photos de 2021
   (`tools/build_facades.py`). Le soleil du matin et les obstacles sont atténués, pas toujours effacés ;
   les rez-de-chaussée trop encombrés gardent leur version dessinée.
-- **Rames** (`web/drawings.js`, `web/maquette/rames.js`) : les quatre modèles sont mesurés sur des profils à l'échelle. Les
-  livrées sont des dessins originaux inspirés des vraies. Leur répartition par numéro de rame
-  (`backend/fleet.py`) vient d'une liste du parc du 24/12/2026, à tenir à jour.
+- **Rames et Bustram** (`web/drawings.js`, `web/maquette/rames.js`, `web/bus.js`, `web/maquette/bus.js`) : les
+  quatre modèles de tram et le MAN Lion's City 12 E de la ligne A sont mesurés sur des profils à l'échelle.
+  Les livrées sont des dessins originaux inspirés des vraies ; les bus suivent la route sur leurs deux
+  essieux, sans rails. Leur répartition par numéro de parc (valeurs initiales dans `backend/fleet.py` et
+  `migrations/003_parameters.sql`, puis modifiables en base) vient d'une liste du parc du 24/12/2026.
+- **Affluence** : cliquer sur une rame ou sur un arrêt (son nom ou ses quais) ouvre sa fiche, avec la même
+  affluence estimée et la même explication dépliable que sur la carte.
 - **Arbres** : l'espèce des arbres publics vient de l'inventaire de la Ville de Montpellier ; ailleurs, le port est
   supposé d'après la silhouette. Les arbres caducs perdent leurs feuilles en hiver, à des dates approchées.
 - **Lumière** (`tools/model_light.py`) : la part de ciel visible est calculée partout pour assombrir rues
@@ -161,8 +298,9 @@ quartier en échec est nommé à la fin, et l'outil rend alors un code d'erreur.
 
 Les tuiles (1,5 Go, 7 à 37 Mo par quartier) ne sont pas dans le dépôt. Il faut les produire une fois :
 environ 2 h avec 2 quartiers à la fois, 5 Go de mémoire et 1,5 Go de fichiers de travail dans
-`data/maquette/`. Interrompu, l'outil reprend aux quartiers manquants. Lancer l'application une première
-fois avant, pour qu'elle récupère le réseau :
+`data/maquette/`. Interrompu, l'outil reprend aux quartiers manquants. Il télécharge
+lui-même le réseau (`data/gtfs.zip`, `data/tram.json`) s'il manque ; supprimer ces deux fichiers pour le
+mettre à jour :
 
 ```bash
 uv run --group maquette python -m tools.build_model           # toute la métropole
@@ -189,10 +327,15 @@ Deux modèles statistiques complètent l'enquête :
 
 - **Où** (`tools/build_ridership.py`) : pour chaque motif (travail, études, achats, loisirs), une
   régression relie les trajets de l'enquête aux lieux réels autour des arrêts (commerces, bureaux,
-  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule à
-  la ligne 5 et aux arrêts plus récents que l'enquête. Ailleurs, elle complète l'enquête, qui date :
-  un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a peu de réponses
-  (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
+  universités, population…) et aux emplois du répertoire SIRENE. Elle sert seule aux lignes absentes
+  de l'enquête : la ligne 5 (calée à 60 000 voyageurs/jour dans le total tram) et le Bustram A,
+  ouvert en 2025, calé à 5 220 voyageurs/jour en plus (pointe publiée par la Ville de Montpellier,
+  le quartier Eurêka étant en cours de livraison). À total journalier constant, deux hypothèses
+  explicites complètent le modèle : un poids renforcé du motif travail vers les arrêts d'emploi
+  d'Eurêka/Millénaire sur la ligne A (`LINE_A_WORK_WEIGHT`) et du motif université sur les nouveaux
+  arrêts de campus au nord de la ligne 5 (`LINE_5_UNIVERSITY_WEIGHT`). Ailleurs, le modèle complète
+  l'enquête, qui date : un trajet doit au plus la moitié de son estimation à l'enquête, moins s'il a
+  peu de réponses (`SURVEY_TRUST`, `FEW_ANSWERS`). Ce dosage est un choix, pas une mesure.
   Le total de chaque arrêt, lui, est recalé sur l'enquête quand elle y a assez de réponses
   (`STOP_ANSWERS`), de même que ses horaires (`SCHEDULE_ANSWERS`), et la part de chaque ligne suit la population le long de son tracé depuis 2018.
   Entre arrêts voisins, habitants et commerces se partagent selon la desserte (`COMPETITION`) :
@@ -210,13 +353,14 @@ moitié des voyageurs qui vont ailleurs le prennent quand même, par hypothèse,
 dernier arrêt commun). Chaque facteur est donné en points d'un indice (100 = rame pleine ou
 quai très chargé), et leur somme fait l'indice, car la simulation suit chaque cause.
 
-Les seuils, remplissages et coefficients sont des hypothèses, regroupées en tête de `ridership.py`,
-`context.py` et `crowding.py`. Le résultat n'a pas pu être comparé à une occupation réelle.
+Les seuils, remplissages et coefficients sont des hypothèses par défaut (`backend/parameters.py`,
+reprises en tête de `ridership.py`, `context.py`, `events.py` et `crowding.py`), modifiables en base
+dans `settings`. Le résultat n'a pas pu être comparé à une occupation réelle.
 
 Aucun événement n'est saisi à la main (`backend/events.py`) :
 
-- **Spectacles** : OpenAgenda, relu toutes les 3 h.
-- **Marchés, foires, salons** : DATAtourisme, relu deux fois par jour. Aucune source ne publie leur
+- **Spectacles** : OpenAgenda, relu toutes les 6 h.
+- **Marchés, foires, salons** : DATAtourisme, relu une fois par jour (6 h). Aucune source ne publie leur
   fréquentation : elle est déduite du nombre de chalets ou d'exposants annoncé dans le texte. Un
   événement qui n'en donne pas est ignoré. Les jours de fermeture sont respectés ; les heures
   d'ouverture, rarement publiées, sont supposées.

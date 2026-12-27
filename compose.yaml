@@ -1,0 +1,115 @@
+# Mots de passe : `sh deploy/secrets.sh` crée ceux qui manquent dans .env.
+x-app: &app
+  build: .
+  image: transports-mtp:local
+  logging: &logs
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-urls:
+  database: &database postgresql://${POSTGRES_USER:-transports}:${POSTGRES_PASSWORD:?Définir POSTGRES_PASSWORD dans .env}@postgres:5432/${POSTGRES_DB:-transports}
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-transports}
+      POSTGRES_USER: ${POSTGRES_USER:-transports}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définir POSTGRES_PASSWORD dans .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *logs
+    user: redis
+    command: ["sh", "/redis.sh"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Lancer « sh deploy/secrets.sh » pour créer REDIS_PASSWORD dans .env}
+      API_PASSWORD: ${API_PASSWORD:?Lancer « sh deploy/secrets.sh » pour créer API_PASSWORD dans .env}
+    volumes:
+      - ./deploy/redis.sh:/redis.sh:ro
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["python", "-m", "backend.db", "migrate"]
+    environment:
+      DATABASE_URL: *database
+      API_PASSWORD: ${API_PASSWORD:?Lancer « sh deploy/secrets.sh » pour créer API_PASSWORD dans .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  collector:
+    <<: *app
+    restart: unless-stopped
+    command: ["python", "-m", "backend.collector"]
+    environment:
+      DATABASE_URL: *database
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.collector", "check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  api:
+    <<: *app
+    restart: unless-stopped
+    # Seule partie exposée aux visiteurs : des comptes qui ne peuvent que lire.
+    environment:
+      DATABASE_URL: postgresql://transports_api:${API_PASSWORD}@postgres:5432/${POSTGRES_DB:-transports}
+      REDIS_URL: redis://api:${API_PASSWORD}@redis:6379/0
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ./web/maquette/tiles:/app/web/maquette/tiles:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

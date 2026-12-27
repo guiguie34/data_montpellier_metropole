@@ -6,12 +6,13 @@ Chaque source est facultative : si elle manque, la demande reste celle d'un jour
 import csv
 import io
 import json
-import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from math import prod
 
+from .download import open_zip
+from .parameters import DEFAULTS, ContextParams, Parameters
 from .ridership import BANDS, PARIS, Ridership, service_time
 
 SNCF_GTFS_URL = (
@@ -29,27 +30,21 @@ WEATHER_PARAMS = {
     "forecast_days": 2,
 }
 
-# Gare SNCF -> arrêts de tram qui la desservent.
-RAIL_STOPS = {
-    "87773002": ("garestroch", "garestrochrepublique"),
-    "87688887": ("garesuddefrance",),
-}
-# Part des voyageurs de l'arrêt qui prennent le train : (montées, descentes).
-# Saint-Roch : enquête 2015. Sud de France : hypothèse, l'arrêt est postérieur.
-RAIL_SHARE = {
-    "garestroch": (0.14, 0.17),
-    "garestrochrepublique": (0.14, 0.17),
-    "garesuddefrance": (0.5, 0.5),
-}
+# Gares SNCF et parts par défaut (modifiables en base dans `rail_stations`).
+RAIL_STOPS = dict(DEFAULTS.rail_stops)
+RAIL_SHARE = dict(DEFAULTS.rail_share)
 
-# --- Hypothèses, à ajuster avec des observations. ---
-TRAIN_WEIGHTS = {"TGV": 3, "OUIGO": 3, "INTERCITES": 2, "Car": 0.3}  # 1 pour un TER
-AFTER_TRAIN_MIN = (3, 6, 15)  # du quai SNCF au quai de tram : début, pic, fin
-BEFORE_TRAIN_MIN = (50, 30, 12)  # montée dans le tram avant le départ du train
-BEFORE_EVENT_MIN = (110, 50, 10)
-AFTER_EVENT_MIN = (0, 15, 50)
-STAY_MIN = 75  # durée d'une visite de marché ou de foire
-RAIN, HEAVY_RAIN, HEAT, STORM = 1.05, 1.10, 0.95, 0.90
+# --- Hypothèses par défaut (modifiables en base dans `settings`, domaine `context.*`). ---
+TRAIN_WEIGHTS = dict(DEFAULTS.context.train_weights)  # 1 pour un TER
+AFTER_TRAIN_MIN = DEFAULTS.context.after_train_min
+BEFORE_TRAIN_MIN = DEFAULTS.context.before_train_min
+BEFORE_EVENT_MIN = DEFAULTS.context.before_event_min
+AFTER_EVENT_MIN = DEFAULTS.context.after_event_min
+STAY_MIN = DEFAULTS.context.stay_min
+RAIN = DEFAULTS.context.rain
+HEAVY_RAIN = DEFAULTS.context.heavy_rain
+HEAT = DEFAULTS.context.heat
+STORM = DEFAULTS.context.storm
 # ---
 
 
@@ -82,25 +77,28 @@ class Surge:
         return self.count * (self._share(end) - self._share(start))
 
 
-def event_times(event, back: bool) -> tuple:
+def event_times(event, back: bool, params: ContextParams | None = None) -> tuple:
     """Début, pic et fin de l'arrivée du public, ou de son retour."""
+    p = DEFAULTS.context if params is None else params
     if event.lasting:
-        stay = STAY_MIN * 60
+        stay = p.stay_min * 60
         busiest = event.start + 0.6 * (event.end - event.start)
         if back:
             return event.start + stay / 2, max(busiest, event.start + stay) + stay / 2, event.end + 1800
         return event.start - 1800, busiest, event.end - 1800
     if back:
-        return tuple(event.end + m * 60 for m in AFTER_EVENT_MIN)
-    return tuple(event.start - m * 60 for m in BEFORE_EVENT_MIN)
+        return tuple(event.end + m * 60 for m in p.after_event_min)
+    return tuple(event.start - m * 60 for m in p.before_event_min)
 
 
 # ---------- Lecture des sources ----------
 
 
-def parse_trains(content: bytes, days: list) -> dict:
+def parse_trains(content: bytes, days: list, params: Parameters | None = None) -> dict:
     """{jour: [Train]} pour les gares de Montpellier."""
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    active = DEFAULTS if params is None else params
+    train_weights = active.context.train_weights
+    with open_zip(content) as archive:
 
         def rows(name, keep):
             with archive.open(f"{name}.txt") as f:
@@ -108,7 +106,7 @@ def parse_trains(content: bytes, days: list) -> dict:
                 header = next(lines)
                 yield from csv.DictReader([header, *(line for line in lines if keep(line))])
 
-        codes = tuple(RAIL_STOPS)
+        codes = tuple(active.rail_stops)
         calls = list(rows("stop_times", lambda line: any(c in line for c in codes)))
         # Le code peut aussi figurer dans l'identifiant de la course : on vérifie l'arrêt.
         calls = [c for c in calls if c["stop_id"].endswith(codes)]
@@ -129,20 +127,31 @@ def parse_trains(content: bytes, days: list) -> dict:
         midnight = datetime(day.year, day.month, day.day, tzinfo=PARIS).timestamp()
         return midnight + hours * 3600 + minutes * 60 + seconds
 
+    def station_of(stop_id: str) -> str:
+        return next(code for code in codes if stop_id.endswith(code))
+
     return {
         day: [
             Train(
                 c["trip_id"],
-                c["stop_id"][-8:],
+                station_of(c["stop_id"]),
                 None if c["drop_off_type"] == "1" else clock(day, c["arrival_time"]),
                 None if c["pickup_type"] == "1" else clock(day, c["departure_time"]),
-                next((w for kind, w in TRAIN_WEIGHTS.items() if kind in c["stop_id"]), 1),
+                next((w for kind, w in train_weights.items() if kind in c["stop_id"]), 1),
             )
             for c in calls
             if services.get(c["trip_id"]) in running[day]
         ]
         for day in days
     }
+
+
+def _real_time(planned: float | None, event) -> float | None:
+    """Heure réelle d'un train ; à plus d'un jour de l'heure prévue, c'est une erreur du flux."""
+    if not planned:
+        return planned
+    real = event.time or planned + event.delay
+    return real if abs(real - planned) <= 86400 else planned
 
 
 def apply_delays(trains: list, feed, canceled: int) -> list:
@@ -168,14 +177,15 @@ def apply_delays(trains: list, feed, canceled: int) -> list:
         if stop is not None:
             if stop.schedule_relationship == stop.SKIPPED:
                 continue
-            arrival = arrival and (stop.arrival.time or arrival + stop.arrival.delay)
-            departure = departure and (stop.departure.time or departure + stop.departure.delay)
+            arrival = _real_time(arrival, stop.arrival)
+            departure = _real_time(departure, stop.departure)
         result.append(Train(train.trip_id, train.station, arrival, departure, train.weight))
     return result
 
 
-def parse_weather(content: bytes) -> dict:
+def parse_weather(content: bytes, params: ContextParams | None = None) -> dict:
     """{heure pleine: (coefficient, raison ou None)}"""
+    p = DEFAULTS.context if params is None else params
     hourly = json.loads(content)["hourly"]
     factors = {}
     for time, heat, rain, gusts in zip(
@@ -185,82 +195,139 @@ def parse_weather(content: bytes) -> dict:
         hourly["wind_gusts_10m"],
     ):
         effects = []
-        if rain is not None and rain >= 0.3:
-            effects.append((HEAVY_RAIN, "forte pluie") if rain >= 4 else (RAIN, "pluie"))
-        if heat is not None and heat >= 34:
-            effects.append((HEAT, "forte chaleur"))
-        if gusts is not None and gusts >= 80:
-            effects.append((STORM, "vent violent"))
+        if rain is not None and rain >= p.rain_mm:
+            effects.append((p.heavy_rain, "forte pluie") if rain >= p.heavy_rain_mm else (p.rain, "pluie"))
+        if heat is not None and heat >= p.heat_c:
+            effects.append((p.heat, "forte chaleur"))
+        if gusts is not None and gusts >= p.storm_kmh:
+            effects.append((p.storm, "vent violent"))
         reasons = ", ".join(reason for _, reason in effects).capitalize()
         factors[time] = prod(factor for factor, _ in effects), reasons or None
     return factors
 
 
+def weather_rows(content: bytes) -> list:
+    """Lignes (heure UTC, température, précipitations, rafales) pour PostgreSQL."""
+    hourly = json.loads(content)["hourly"]
+    return [
+        (datetime.fromtimestamp(t, timezone.utc), heat, rain, gusts)
+        for t, heat, rain, gusts in zip(
+            hourly["time"],
+            hourly["temperature_2m"],
+            hourly["precipitation"],
+            hourly["wind_gusts_10m"],
+        )
+    ]
+
+
 # ---------- Effet sur la demande ----------
+
+
+def build_rail(trains: list, day: date, params: Parameters | None = None) -> tuple[dict, float]:
+    """Calcule les cumuls ferroviaires par minute et minuit Paris pour un jour donné."""
+    active = DEFAULTS if params is None else params
+    midnight = datetime(day.year, day.month, day.day, tzinfo=PARIS).timestamp()
+    first, last = int(BANDS[0] * 60), int(BANDS[-1] * 60)
+    rail = {}
+    for station, stops in active.rail_stops.items():
+        for side in (0, 1):
+            surges = []
+            for train in trains:
+                time = train.departure if side else train.arrival
+                if train.station != station or time is None:
+                    continue
+                if side:
+                    early, peak, late = (time - m * 60 for m in active.context.before_train_min)
+                else:
+                    early, peak, late = (time + m * 60 for m in active.context.after_train_min)
+                surges.append(Surge(train.weight, early, peak, late))
+            flow = [
+                sum(
+                    s.between(midnight + m * 60, midnight + (m + 1) * 60)
+                    for s in surges
+                    if s.start < midnight + (m + 1) * 60 and s.end > midnight + m * 60
+                )
+                for m in range(first, last)
+            ]
+            cumulated = [0.0]
+            for start, end in zip(BANDS, BANDS[1:]):
+                part = flow[int(start * 60) - first : int(end * 60) - first]
+                mean = sum(part) / len(part)
+                for value in part:
+                    cumulated.append(cumulated[-1] + (value / mean if mean else 1) * 60)
+            for stop in stops:
+                rail[stop, side] = cumulated
+    return rail, midnight
 
 
 class Context:
     def __init__(self):
         self.events = []
         self.weather = {}
-        self.rail = {}  # {(arrêt, 0 montée ou 1 descente): cumul par minute}
-        self.midnight = 0.0
+        self._rail_state = ({}, 0.0)  # ({(arrêt, 0 montée ou 1 descente): cumul}, minuit)
 
-    def set_trains(self, trains: list, day: date) -> None:
+    @property
+    def rail(self) -> dict:
+        return self._rail_state[0]
+
+    @rail.setter
+    def rail(self, value: dict) -> None:
+        self._rail_state = (value, self._rail_state[1])
+
+    @property
+    def midnight(self) -> float:
+        return self._rail_state[1]
+
+    @midnight.setter
+    def midnight(self, value: float) -> None:
+        self._rail_state = (self._rail_state[0], value)
+
+    def set_rail(self, rail: dict, midnight: float) -> None:
+        self._rail_state = (rail, midnight)
+
+    def snapshot(self) -> "Context":
+        """Copie légère et figée des références courantes pour un calcul dans un thread."""
+        copy = Context()
+        copy.events = list(self.events)
+        copy.weather = self.weather
+        copy._rail_state = self._rail_state
+        return copy
+
+    def set_trains(self, trains: list, day: date, params: Parameters | None = None) -> None:
         """Regroupe les voyageurs du rail autour des trains, sans changer leur nombre."""
-        midnight = datetime(day.year, day.month, day.day, tzinfo=PARIS).timestamp()
-        first, last = int(BANDS[0] * 60), int(BANDS[-1] * 60)
-        rail = {}
-        for station, stops in RAIL_STOPS.items():
-            for side in (0, 1):
-                surges = []
-                for train in trains:
-                    time = train.departure if side else train.arrival
-                    if train.station != station or time is None:
-                        continue
-                    if side:
-                        early, peak, late = (time - m * 60 for m in BEFORE_TRAIN_MIN)
-                    else:
-                        early, peak, late = (time + m * 60 for m in AFTER_TRAIN_MIN)
-                    surges.append(Surge(train.weight, early, peak, late))
-                flow = [
-                    sum(
-                        s.between(midnight + m * 60, midnight + (m + 1) * 60)
-                        for s in surges
-                        if s.start < midnight + (m + 1) * 60 and s.end > midnight + m * 60
-                    )
-                    for m in range(first, last)
-                ]
-                cumulated = [0.0]
-                for start, end in zip(BANDS, BANDS[1:]):
-                    part = flow[int(start * 60) - first : int(end * 60) - first]
-                    mean = sum(part) / len(part)
-                    for value in part:
-                        cumulated.append(cumulated[-1] + (value / mean if mean else 1) * 60)
-                for stop in stops:
-                    rail[stop, side] = cumulated
-        self.rail, self.midnight = rail, midnight
+        self._rail_state = build_rail(trains, day, params)
 
-    def _rail_time(self, key: tuple, start: float, end: float) -> float:
+    def _rail_time(self, rail: dict, midnight: float, key: tuple, start: float, end: float) -> float:
         """Durée pondérée par l'intensité du rail ; égale à la durée réelle en moyenne."""
-        cumulated = self.rail[key]
+        cumulated = rail[key]
 
         def at(time):
-            minute = (time - self.midnight) / 60 - BANDS[0] * 60
+            minute = (time - midnight) / 60 - BANDS[0] * 60
             minute = min(max(minute, 0), len(cumulated) - 1)
             low = min(int(minute), len(cumulated) - 2)
             return cumulated[low] + (cumulated[low + 1] - cumulated[low]) * (minute - low)
 
         return at(end) - at(start)
 
-    def rail_duration(self, origin: str, target: str, start: float, end: float) -> float:
+    def rail_duration(
+        self,
+        origin: str,
+        target: str,
+        start: float,
+        end: float,
+        params: Parameters | None = None,
+    ) -> float:
         """Durée allongée quand des trains arrivent ou vont partir, raccourcie sinon."""
+        rail_share = (DEFAULTS if params is None else params).rail_share
+        rail, midnight = self._rail_state
         duration = end - start
+        inside = start >= midnight + BANDS[0] * 3600 and end <= midnight + BANDS[-1] * 3600
+        if not inside:
+            return max(0.0, duration)
         for key in ((origin, 0), (target, 1)):
-            inside = start >= self.midnight + BANDS[0] * 3600 and end <= self.midnight + BANDS[-1] * 3600
-            if key in self.rail and inside:
-                share = RAIL_SHARE[key[0]][key[1]]
-                duration += share * (self._rail_time(key, start, end) - (end - start))
+            if key in rail and key[0] in rail_share:
+                share = rail_share[key[0]][key[1]]
+                duration += share * (self._rail_time(rail, midnight, key, start, end) - (end - start))
         return max(0.0, duration)
 
     def weather_factor(self, start: float, end: float) -> float:
@@ -272,13 +339,14 @@ class Context:
     def _weather_at(self, time: float) -> tuple:
         return self.weather.get(int(time // 3600 * 3600), (1.0, None))
 
-    def surges(self, ridership: Ridership) -> dict:
+    def surges(self, ridership: Ridership, params: Parameters | None = None) -> dict:
         """{(ligne, montée, descente): [Surge]} pour le public des événements."""
+        active = DEFAULTS if params is None else params
         result = defaultdict(list)
         for event in self.events:
             crowd = event.crowd
             if event.lasting:
-                crowd = max(0.0, crowd - self._seasonal_extra(ridership, event))
+                crowd = max(0.0, crowd - self._seasonal_extra(ridership, event, active))
             for back in (False, True):
                 # Le public se répartit comme les voyageurs habituels de ces arrêts.
                 pairs = [
@@ -288,17 +356,21 @@ class Context:
                     if (a if back else b) in event.stops and (b if back else a) not in event.stops
                 ]
                 total = sum(p[3] for p in pairs)
-                times = event_times(event, back)
+                times = event_times(event, back, params=active.context)
                 for line, a, b, count in pairs:
                     if count:
                         result[line, a, b].append(Surge(crowd * count / total, *times))
         return result
 
     @staticmethod
-    def _seasonal_extra(ridership: Ridership, event) -> float:
+    def _seasonal_extra(ridership: Ridership, event, params: Parameters | None = None) -> float:
         """Visiteurs déjà comptés : la hausse des sorties et achats à cette date, vers ces arrêts."""
+        r_params = (DEFAULTS if params is None else params).ridership
         day = service_time(event.start)[0]
-        factors = zip(ridership.day_factors(day), ridership.season_factors(day))
+        factors = zip(
+            ridership.day_factors(day, params=r_params),
+            ridership.season_factors(day, params=r_params),
+        )
         rises = [kind * max(0.0, season - 1) for kind, season in factors]
         return sum(
             rise * sum(count)
@@ -308,14 +380,24 @@ class Context:
             for rise, count in zip(rises, counts)
         )
 
-    def current_events(self, ridership: Ridership, now: float) -> list:
+    def current_events(
+        self,
+        ridership: Ridership,
+        now: float,
+        params: Parameters | None = None,
+    ) -> list:
         """Événements du jour de service qui ne sont pas encore terminés, avec leurs lignes."""
+        c_params = (DEFAULTS if params is None else params).context
         day = service_time(now)[0]
         result = []
         for event in self.events:
-            first, last = event_times(event, False)[0], event_times(event, True)[2]
+            first, last = event_times(event, False, params=c_params)[0], event_times(event, True, params=c_params)[2]
             finished = last < now
-            if finished or service_time(event.start)[0] != day:
+            try:
+                today = service_time(event.start)[0] == day
+            except (ValueError, OverflowError, OSError):
+                continue  # date absurde : cet événement seul est ignoré, pas tout le direct
+            if finished or not today:
                 continue
             lines = [
                 line

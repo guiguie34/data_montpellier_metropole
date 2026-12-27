@@ -1,9 +1,12 @@
+import asyncio
 import json
 from datetime import date, datetime
 
+import httpx
 import pytest
 
 from backend import events as ev
+from backend import jobs
 from backend.ridership import PARIS
 
 HALLS = [
@@ -62,7 +65,7 @@ def test_agenda_keeps_shows_and_merges_duplicates():
         record("Lecture", "Médiathèque", "18:00", "19:00"),
         record("Sans horaire", None, "18:00", "19:00"),
     ]}).encode()
-    events = ev.merge_events(ev.parse_agenda(content, HALLS, STATIONS))
+    events = ev.merge_events(ev.parse_agenda(content, HALLS, STATIONS, at(12)))
     assert [(e.title, e.venue) for e in events] == [("Concert", "Zénith Sud")]
 
 
@@ -103,3 +106,41 @@ def test_matches_at_home_use_the_known_ground():
     assert (event.title, event.start, event.stops) == ("Rugby : Montpellier - Bayonne", at(16), ("ovalie",))
     assert event.crowd < 14700 * ev.FILLING * ev.TRAM_SHARE
     assert ev.parse_matches(b'{"events": null}', "7") == []
+
+
+def test_matches_wait_when_the_source_asks_for_a_pause():
+    """Un 429 fait patienter le temps demandé puis reprend, sans refaire les demandes déjà servies."""
+    asked, sleeps = [], []
+
+    def answer(request):
+        asked.append(str(request.url))
+        if len(asked) == 2:
+            return httpx.Response(429, headers={"Retry-After": "58"})
+        return httpx.Response(200, json={"teams": None})
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            return await jobs.fetch_matches(client, sleep=sleep)
+
+    assert asyncio.run(run()) == []
+    assert len(asked) == len(ev.CLUBS) + 1 and asked[1] == asked[2]
+    assert [s for s in sleeps if s != jobs.SPORT_PAUSE_S] == [59]
+
+
+def test_matches_give_up_when_the_source_keeps_refusing():
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+
+    async def run():
+        refuse = httpx.MockTransport(lambda request: httpx.Response(429))
+        async with httpx.AsyncClient(transport=refuse) as client:
+            await jobs.fetch_matches(client, sleep=sleep)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(run())
+    assert sleeps == [jobs.SPORT_PAUSE_S] + [jobs.SPORT_WAIT_S + 1] * jobs.SPORT_WAITS

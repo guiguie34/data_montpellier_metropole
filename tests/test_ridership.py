@@ -35,12 +35,68 @@ def test_midnight_belongs_to_the_evening():
 
 def test_shipped_data():
     trips = load_ridership().trips
-    assert set(trips) == {"1", "2", "3", "4", "5"}
+    assert set(trips) == {"1", "2", "3", "4", "5", "A"}
     assert all(
         len(counts) == len(ridership.PURPOSES) and {len(row) for row in counts} == {10}
         for line in trips.values()
         for *_, counts in line
     )
+
+
+def test_shipped_totals_and_line_a():
+    trips = load_ridership().trips
+    totals = {
+        line: sum(value for _, _, counts in pairs for row in counts for value in row)
+        for line, pairs in trips.items()
+    }
+    trams_2026 = 12_700_000 / (22 + 4 * 0.7 + 4 * 0.4) * 0.76
+    assert abs(sum(totals[line] for line in "12345") - trams_2026) < 300
+    assert abs(totals["5"] - 60_000) < 100
+    assert abs(totals["A"] - 5_220) < 20
+
+    stops_a = [
+        "placedeleurope",
+        "pontjuvenal",
+        "paulpainleve",
+        "pinville",
+        "alfrednobel",
+        "eureka",
+        "verchant",
+        "notredamedesablassou",
+    ]
+    assert {stop for a, b, _ in trips["A"] for stop in (a, b)} == set(stops_a)
+
+    # Pointe du matin (7 h–9 h, tranches 1 et 2) : flux vers Eurêka/Millénaire nettement supérieur
+    # au sens inverse ; le soir (17 h–18 h 30, tranche 7), le sens s'inverse.
+    rank = {stop: i for i, stop in enumerate(stops_a)}
+    to_jobs_am = sum(
+        row[b]
+        for a, b_stop, counts in trips["A"]
+        if rank[a] <= rank["paulpainleve"] and rank[b_stop] >= rank["pinville"]
+        for row in counts
+        for b in (1, 2)
+    )
+    from_jobs_am = sum(
+        row[b]
+        for a, b_stop, counts in trips["A"]
+        if rank[a] >= rank["pinville"] and rank[b_stop] <= rank["paulpainleve"]
+        for row in counts
+        for b in (1, 2)
+    )
+    to_jobs_pm = sum(
+        row[7]
+        for a, b_stop, counts in trips["A"]
+        if rank[a] <= rank["paulpainleve"] and rank[b_stop] >= rank["pinville"]
+        for row in counts
+    )
+    from_jobs_pm = sum(
+        row[7]
+        for a, b_stop, counts in trips["A"]
+        if rank[a] >= rank["pinville"] and rank[b_stop] <= rank["paulpainleve"]
+        for row in counts
+    )
+    assert to_jobs_am > 1.5 * from_jobs_am
+    assert from_jobs_pm > to_jobs_pm
 
 
 def test_day_kind():

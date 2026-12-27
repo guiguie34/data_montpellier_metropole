@@ -1,4 +1,4 @@
-"""Fabrique backend/ridership.json : la demande de voyageurs par ligne de tram.
+"""Fabrique backend/ridership.json : la demande de voyageurs par ligne de tram et de Bustram.
 
     uv run --group ridership python -m tools.build_ridership
 
@@ -8,7 +8,7 @@
    distinguaient pas du centre-ville.
    Le travail et l'université s'appuient aussi sur les emplois réels (répertoire SIRENE).
 3. Trajets entre arrêts : ceux de l'enquête, ou un modèle gravitaire par motif pour les arrêts et
-   les lignes qu'elle ne connaît pas (ligne 5).
+   les lignes qu'elle ne connaît pas (ligne 5 et ligne A).
 4. Depuis 2015 : croissance de la population autour de chaque arrêt, effet de la gratuité motif par
    motif, puis calage sur la fréquentation de 2026.
 """
@@ -35,7 +35,9 @@ from backend.sources import GTFS_URL
 PORTAL = "https://data.montpellier3m.fr/sites/default/files/ressources"
 CACHE = Path(__file__).resolve().parent.parent / "data" / "ridership"
 SURVEYED = ["1", "2", "3", "4"]
-LINES = [*SURVEYED, "5"]
+TRAMS = [*SURVEYED, "5"]
+BUSTRAM = ["A"]
+LINES = [*TRAMS, *BUSTRAM]
 
 # Gratuité totale depuis le 21/12/2023, sondage de la Cour des comptes (S2025-1592, p. 50 et 87) :
 # hausse nette des trajets, et motifs des trajets supplémentaires. Les courses sont dans « autres ».
@@ -51,10 +53,37 @@ EXTRA_TRIPS = [
 # septembre : 22 jours de semaine, 4 samedis et 4 dimanches, qui pèsent moins (hypothèse).
 # Les trams en font 76 % (2019 : 76,4 %, Cour des comptes ; 2024 : 83,9 millions sur 110).
 TRAMS_2026 = 12_700_000 / (22 + 4 * 0.7 + 4 * 0.4) * 0.76
-LINE_5 = 50_000  # entre les 40 000 annoncés en août 2026 et les 60 000 annoncés ensuite
+# Ville de Montpellier, bilan des 3 ans de gratuité
+# (https://www.montpellier.fr/campagnes/3-ans-de-la-gratuite-des-transports-en-commun) :
+# - « + 60 000 voyageurs par jour sur la ligne 5 de tramway » (dans TRAMS_2026) ;
+# - « environ 4 700 voyageurs par jour, avec des pointes à 5 220 » sur la ligne A (choix du pic,
+#   le quartier Eurêka étant en cours de livraison ; hors TRAMS_2026 car ce n'est pas un tram).
+LINE_5 = 60_000
+LINE_A = 5_220
 # Répartition des autres lignes : 2018, faute de chiffres plus récents (rapport d'activité). Elle
 # évolue ensuite avec la population le long de chaque ligne.
 DAILY_2018 = {"1": 126_800, "2": 44_700, "3": 69_100, "4": 27_800}
+
+# Hypothèses propres aux lignes absentes de l'enquête de 2015, appliquées à total journalier
+# constant (n'affectent pas les lignes 1 à 4) :
+# - Ligne 5 : le modèle sous-estime le motif « universite » sur les nouveaux arrêts de campus au
+#   nord (Université Paul-Valéry manque au répertoire SIRENE en NAF 85 et la concurrence avec la
+#   ligne 1 réduit la part d'emprise des campus). Ce facteur ramène leur part d'études (~41 %) au
+#   niveau mesuré en 2015 à Saint-Éloi (42 %) et Triolet (45 %).
+LINE_5_UNIVERSITY_STOPS = {
+    "universitepaulvalery",
+    "polechimiebalard",
+    "steloidocteurpezet",
+    "agropolis",
+    "plandes4seigneurs",
+}
+LINE_5_UNIVERSITY_WEIGHT = 2.0
+# - Ligne A : quartier Eurêka/Millénaire en cours de livraison et rabattement domicile-travail
+#   depuis les pôles tram (Place de l'Europe, Notre-Dame de Sablassou), que la densité d'habitants
+#   à 300 m ne voit pas. Ce facteur renforce les destinations « travail » du parc d'activités pour
+#   retrouver une pointe du matin vers l'emploi (7 h–9 h) et le retour le soir.
+LINE_A_WORK_STOPS = {"pinville", "alfrednobel", "eureka", "verchant"}
+LINE_A_WORK_WEIGHT = 3.0
 
 # Arrêts renommés depuis 2015.
 RENAMED = {
@@ -187,8 +216,13 @@ def fetch(client, name: str, url: str, **kwargs) -> bytes:
 # ---------- Lecture des sources ----------
 
 
-def read_tram_stops(gtfs: bytes):
-    """Position des arrêts, lignes desservies, parcours de chaque ligne et passages par arrêt."""
+def read_tram_stops(gtfs: bytes, selected=TRAMS):
+    """Position des arrêts, lignes desservies, parcours de chaque ligne et passages par arrêt.
+
+    La desserte est toujours normée sur la moyenne des seuls arrêts de tram (`TRAMS`), afin que
+    l'ajout d'une ligne de Bustram ne décale pas l'échelle apprise sur les trams.
+    """
+    selected_set, tram_set = set(selected), set(TRAMS)
     with zipfile.ZipFile(io.BytesIO(gtfs)) as archive:
 
         def rows(name):
@@ -196,7 +230,7 @@ def read_tram_stops(gtfs: bytes):
                 yield from csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))
 
         days = Counter(r["service_id"] for r in rows("calendar_dates") if r["exception_type"] == "1")
-        trips = [r for r in rows("trips") if r["route_id"] in LINES]
+        trips = [r for r in rows("trips") if r["route_id"] in selected_set]
         line_of = {r["trip_id"]: r["route_id"] for r in trips}
         runs = {r["trip_id"]: days[r["service_id"]] for r in trips}
         stops = {r["stop_id"]: r for r in rows("stops") if r["stop_lat"]}
@@ -205,20 +239,24 @@ def read_tram_stops(gtfs: bytes):
             if r["trip_id"] in line_of:
                 sequences[r["trip_id"]].append((int(r["stop_sequence"]), r["stop_id"]))
     places, lines, patterns = defaultdict(list), defaultdict(set), defaultdict(set)
-    passages = Counter()
+    passages, tram_passages = Counter(), Counter()
     for trip_id, sequence in sequences.items():
+        line = line_of[trip_id]
         pattern = []
         for _, stop_id in sorted(sequence):
             stop = stops[stop_id]
             key = station_key(stop["stop_name"])
             places[key].append((float(stop["stop_lat"]), float(stop["stop_lon"])))
-            lines[key].add(line_of[trip_id])
+            lines[key].add(line)
             passages[key] += runs[trip_id]
+            if line in tram_set:
+                tram_passages[key] += runs[trip_id]
             pattern.append(key)
-        patterns[line_of[trip_id]].add(tuple(pattern))
+        patterns[line].add(tuple(pattern))
     service = np.array([passages[k] for k in places], float)
+    mean = np.mean([tram_passages[k] for k in places if k in tram_passages]) if tram_passages else service.mean()
     places = {k: tuple(np.mean(v, axis=0)) for k, v in places.items()}
-    return places, lines, patterns, service / service.mean()
+    return places, lines, patterns, service / mean
 
 
 def read_survey(content: bytes) -> list:
@@ -499,7 +537,9 @@ def reschedule(trips: np.ndarray, survey: np.ndarray, answers: np.ndarray) -> np
     return result / np.maximum(trips, 1e-12)
 
 
-def build(places, lines, patterns, service, survey, matrix, daily) -> dict:
+def build(places, lines, patterns, service, survey, matrix, daily, extra=None) -> dict:
+    """Estime les trajets des trams (appris sur 1–4), puis ceux des lignes de Bustram (`extra`)
+    avec les mêmes coefficients afin que l'ajout du Bustram ne perturbe pas les lignes 1 à 5."""
     keys = list(places)
     index = {k: i for i, k in enumerate(keys)}
     size, models, groups = len(keys), list(MODELS), len(PURPOSES)
@@ -510,8 +550,8 @@ def build(places, lines, patterns, service, survey, matrix, daily) -> dict:
     answers = defaultdict(int)
     distances, weights = [], []
 
-    def distance(a, b):
-        (lat1, lon1), (lat2, lon2) = places[a], places[b]
+    def distance(coords, a, b):
+        (lat1, lon1), (lat2, lon2) = coords[a], coords[b]
         return math.hypot((lat1 - lat2) * METERS_LAT, (lon1 - lon2) * METERS_LON)
 
     for line, a, b, band, weight, model, back in survey:
@@ -524,39 +564,42 @@ def build(places, lines, patterns, service, survey, matrix, daily) -> dict:
         profiles[m, int(back), band] += weight
         pairs[line, a, b][PURPOSES.index(MODELS[model]), band] += weight
         answers[line, a, b] += 1
-        distances.append(distance(a, b))
+        distances.append(distance(places, a, b))
         weights.append(weight)
     profiles /= profiles.sum(axis=(1, 2), keepdims=True)
 
     total = (homes + places_of).sum(axis=0) / 2
     observed = np.flatnonzero(total > 30)
-    served = np.array([len(lines[k]) for k in keys])
-    # Un même quartier donne plus de voyageurs là où les trams sont plus nombreux.
-    nearby = np.c_[matrix / matrix[observed].max(axis=0), np.ones(size)]
-    features = np.c_[nearby, nearby * hub_service(places, service)[:, None]]
+    max_observed = matrix[observed].max(axis=0)
     names = [*DENSITIES, "desserte"] * 2
 
-    def factors(model=None):
+    def make_features(stop_places, stop_matrix, stop_service):
+        # Un même quartier donne plus de voyageurs là où les trams sont plus nombreux.
+        nearby = np.c_[stop_matrix / max_observed, np.ones(len(stop_places))]
+        return np.c_[nearby, nearby * hub_service(stop_places, stop_service)[:, None]]
+
+    def factors(feat, model=None):
         """Facteurs utiles à un motif ; les autres colonnes sont mises à zéro."""
         useless = [i for i, name in enumerate(names) if ONLY_FOR.get(name, model) != model]
-        result = features.copy()
+        result = feat.copy()
         result[:, useless] = 0
         return result
 
-    common, model_places, fitted = factors(), [], []
-    model_homes = np.array([common @ fit(common, observed, y) for y in homes])
+    features = make_features(places, matrix, service)
+    common, home_coefs, place_coefs, fitted = factors(features), [], [], []
+    for y in homes:
+        home_coefs.append(fit(common, observed, y))
     for model, y in zip(models, places_of):
-        useful = factors(model)
+        useful = factors(features, model)
         fitted.append((useful, y))
         coefficients = fit(useful, observed, y)
-        model_places.append(useful @ coefficients)
+        place_coefs.append(coefficients)
         parts = Counter()
         for name, part in zip(names, (useful[observed] * coefficients).sum(axis=0)):
             parts[name] += part
         parts = [(part / parts.total(), name) for name, part in parts.most_common()]
         print(f"{model} : {y.sum() / total.sum():.0%} des trajets,", cross_validate(useful, observed, y))
         print("   attirés par", ", ".join(f"{n} {p:.0%}" for p, n in parts if p >= 0.01))
-    model_places = np.array(model_places)
     print("Tous motifs, sur", len(observed), "arrêts :", accuracy(
         cross_predict(observed, [*((common, y) for y in homes), *fitted]) / 2, total[observed]))
 
@@ -564,91 +607,128 @@ def build(places, lines, patterns, service, survey, matrix, daily) -> dict:
     # portée redonne la distance moyenne de l'enquête, compte tenu de la position des arrêts.
     reach = np.average(distances, weights=weights) / 1.5
 
-    def attraction(a, b):
-        d = distance(a, b)
-        return d * math.exp(-d / reach)
+    def predict(feat):
+        mh = np.array([factors(feat) @ coef for coef in home_coefs])
+        mp = np.array([factors(feat, m) @ coef for m, coef in zip(models, place_coefs)])
+        return mh, mp
 
-    result = {}
-    for line in LINES:
-        surveyed = {k for (l, a, b) in pairs if l == line for k in (a, b)}
-        reachable = {
-            (a, b)
-            for pattern in patterns[line]
-            for i, a in enumerate(pattern)
-            for b in pattern[i + 1 :]
-            if a != b
-        }
-        targets, origins = defaultdict(set), defaultdict(set)
-        for a, b in reachable:
-            targets[a].add(b)
-            origins[b].add(a)
-        leaving = [model_homes, model_places]  # aller : du domicile au lieu ; retour : l'inverse
-        coming = [model_places, model_homes]
-        pull = {
-            a: [sum(c[:, index[b]] * attraction(a, b) for b in bs) for c in coming]
-            for a, bs in targets.items()
-        }
-        push = {
-            b: [sum(v[:, index[a]] * attraction(a, b) for a in sources) for v in leaving]
-            for b, sources in origins.items()
-        }
-        def modelled(a, b):
-            """Moyenne des points de vue du départ et de l'arrivée, chaque arrêt partageant ses
-            voyageurs entre ses lignes."""
-            i, j = index[a], index[b]
-            counts = np.zeros((groups, 10))
-            for back in (0, 1):
-                both = leaving[back][:, i] * coming[back][:, j] * attraction(a, b)
-                flow = (
-                    both / served[i] / np.maximum(pull[a][back], 1e-9)
-                    + both / served[j] / np.maximum(push[b][back], 1e-9)
-                ) / 2
-                for m, model in enumerate(models):
-                    counts[PURPOSES.index(MODELS[model])] += flow[m] * profiles[m, back]
-            return counts
+    # Poids propres aux lignes modélisées seules (hypothèses explicites, à total journalier constant).
+    adjustments = {
+        "5": ("universite", LINE_5_UNIVERSITY_STOPS, LINE_5_UNIVERSITY_WEIGHT),
+        "A": ("travail", LINE_A_WORK_STOPS, LINE_A_WORK_WEIGHT),
+    }
 
-        flows = {(a, b): modelled(a, b) for a, b in sorted(reachable)}
-        known = [(a, b) for a, b in flows if a in surveyed and b in surveyed]
-        if known:  # l'enquête et le modèle comptent autant de voyageurs sur la ligne
-            level = sum(pairs[line, *k].sum() for k in known if (line, *k) in pairs)
-            level /= sum(flows[k].sum() for k in known)
-            flows = {k: counts * level for k, counts in flows.items()}
-        trips = []
-        for a, b in flows:
-            counts = flows[a, b]
-            n = answers.get((line, a, b), 0)
-            if n:
-                trust = survey_share(n)
-                counts = trust * pairs[line, a, b] + (1 - trust) * counts
-            trips.append([a, b, counts])
-        flow, surveyed_ends, asked = np.zeros((size, size)), np.zeros(size), np.zeros(size)
-        for a, b, counts in trips:
-            flow[index[a], index[b]] = counts.sum()
-            for k in (index[a], index[b]):
-                surveyed_ends[k] += pairs[line, a, b].sum() if (line, a, b) in pairs else 0
-                asked[k] += answers.get((line, a, b), 0)
-        trust = asked / (asked + STOP_ANSWERS)
-        ends = flow.sum(axis=0) + flow.sum(axis=1)
-        correction = rebalance(flow, trust * surveyed_ends + (1 - trust) * ends)
-        trips = [(a, b, counts * correction[index[a], index[b]]) for a, b, counts in trips]
-        flow, seen = np.zeros((size, size, 10)), np.zeros((size, size, 10))
-        asked = np.zeros((size, size))
-        for a, b, counts in trips:
-            flow[index[a], index[b]] = counts.sum(axis=0)
-            if (line, a, b) in pairs:
-                seen[index[a], index[b]] = pairs[line, a, b].sum(axis=0)
-                asked[index[a], index[b]] = answers[line, a, b]
-        correction = reschedule(flow, seen, asked)
-        trips = [(a, b, counts * correction[index[a], index[b]]) for a, b, counts in trips]
-        scale = daily[line] / sum(t[2].sum() for t in trips)
-        shares = sum(t[2].sum(axis=1) for t in trips) * scale / daily[line]
-        print(f"Ligne {line} : ×{scale:.2f} pour {daily[line]:.0f} voyageurs,",
-              ", ".join(f"{p} {s:.0%}" for p, s in zip(PURPOSES, shares)))
-        result[line] = [
-            [a, b, [[compact(c * scale) for c in row] for row in counts]]
-            for a, b, counts in trips
-            if counts.sum() * scale >= 1
-        ]
+    def build_lines(line_list, stop_places, stop_lines, stop_patterns, mh, mp):
+        stop_keys = list(stop_places)
+        stop_index = {k: i for i, k in enumerate(stop_keys)}
+        stop_size = len(stop_keys)
+        served = np.array([len(stop_lines[k]) for k in stop_keys])
+
+        def attraction(a, b):
+            d = distance(stop_places, a, b)
+            return d * math.exp(-d / reach)
+
+        built = {}
+        for line in line_list:
+            mh_line, mp_line = mh, mp
+            if line in adjustments:
+                model_name, target_stops, factor = adjustments[line]
+                mp_line = mp.copy()
+                m_idx = models.index(model_name)
+                for stop in target_stops:
+                    if stop in stop_index:
+                        mp_line[m_idx, stop_index[stop]] *= factor
+            surveyed = {k for (l, a, b) in pairs if l == line for k in (a, b)}
+            reachable = {
+                (a, b)
+                for pattern in stop_patterns[line]
+                for i, a in enumerate(pattern)
+                for b in pattern[i + 1 :]
+                if a != b
+            }
+            targets, origins = defaultdict(set), defaultdict(set)
+            for a, b in reachable:
+                targets[a].add(b)
+                origins[b].add(a)
+            leaving = [mh_line, mp_line]  # aller : du domicile au lieu ; retour : l'inverse
+            coming = [mp_line, mh_line]
+            pull = {
+                a: [sum(c[:, stop_index[b]] * attraction(a, b) for b in bs) for c in coming]
+                for a, bs in targets.items()
+            }
+            push = {
+                b: [sum(v[:, stop_index[a]] * attraction(a, b) for a in sources) for v in leaving]
+                for b, sources in origins.items()
+            }
+
+            def modelled(a, b):
+                """Moyenne des points de vue du départ et de l'arrivée, chaque arrêt partageant ses
+                voyageurs entre ses lignes."""
+                i, j = stop_index[a], stop_index[b]
+                counts = np.zeros((groups, 10))
+                for back in (0, 1):
+                    both = leaving[back][:, i] * coming[back][:, j] * attraction(a, b)
+                    flow = (
+                        both / served[i] / np.maximum(pull[a][back], 1e-9)
+                        + both / served[j] / np.maximum(push[b][back], 1e-9)
+                    ) / 2
+                    for m, model in enumerate(models):
+                        counts[PURPOSES.index(MODELS[model])] += flow[m] * profiles[m, back]
+                return counts
+
+            flows = {(a, b): modelled(a, b) for a, b in sorted(reachable)}
+            known = [(a, b) for a, b in flows if a in surveyed and b in surveyed]
+            if known:  # l'enquête et le modèle comptent autant de voyageurs sur la ligne
+                level = sum(pairs[line, *k].sum() for k in known if (line, *k) in pairs)
+                level /= sum(flows[k].sum() for k in known)
+                flows = {k: counts * level for k, counts in flows.items()}
+            trips = []
+            for a, b in flows:
+                counts = flows[a, b]
+                n = answers.get((line, a, b), 0)
+                if n:
+                    trust = survey_share(n)
+                    counts = trust * pairs[line, a, b] + (1 - trust) * counts
+                trips.append([a, b, counts])
+            flow, surveyed_ends, asked = (
+                np.zeros((stop_size, stop_size)),
+                np.zeros(stop_size),
+                np.zeros(stop_size),
+            )
+            for a, b, counts in trips:
+                flow[stop_index[a], stop_index[b]] = counts.sum()
+                for k in (stop_index[a], stop_index[b]):
+                    surveyed_ends[k] += pairs[line, a, b].sum() if (line, a, b) in pairs else 0
+                    asked[k] += answers.get((line, a, b), 0)
+            trust = asked / (asked + STOP_ANSWERS)
+            ends = flow.sum(axis=0) + flow.sum(axis=1)
+            correction = rebalance(flow, trust * surveyed_ends + (1 - trust) * ends)
+            trips = [(a, b, counts * correction[stop_index[a], stop_index[b]]) for a, b, counts in trips]
+            flow, seen = np.zeros((stop_size, stop_size, 10)), np.zeros((stop_size, stop_size, 10))
+            asked = np.zeros((stop_size, stop_size))
+            for a, b, counts in trips:
+                flow[stop_index[a], stop_index[b]] = counts.sum(axis=0)
+                if (line, a, b) in pairs:
+                    seen[stop_index[a], stop_index[b]] = pairs[line, a, b].sum(axis=0)
+                    asked[stop_index[a], stop_index[b]] = answers[line, a, b]
+            correction = reschedule(flow, seen, asked)
+            trips = [(a, b, counts * correction[stop_index[a], stop_index[b]]) for a, b, counts in trips]
+            scale = daily[line] / sum(t[2].sum() for t in trips)
+            shares = sum(t[2].sum(axis=1) for t in trips) * scale / daily[line]
+            print(f"Ligne {line} : ×{scale:.2f} pour {daily[line]:.0f} voyageurs,",
+                  ", ".join(f"{p} {s:.0%}" for p, s in zip(PURPOSES, shares)))
+            built[line] = [
+                [a, b, [[compact(c * scale) for c in row] for row in counts]]
+                for a, b, counts in trips
+                if counts.sum() * scale >= 1
+            ]
+        return built
+
+    result = build_lines(TRAMS, places, lines, patterns, *predict(features))
+    if extra is not None:
+        all_places, all_lines, all_patterns, all_service, all_matrix = extra
+        extra_features = make_features(all_places, all_matrix, all_service)
+        result |= build_lines(BUSTRAM, all_places, all_lines, all_patterns, *predict(extra_features))
     return result
 
 
@@ -682,7 +762,7 @@ def daily_totals(survey: list, growth: dict) -> dict:
         f"{k} {DAILY_2018[k] / sum(DAILY_2018.values()):.1%} -> {v / sum(shares.values()):.1%}"
         for k, v in shares.items()))
     scale = (TRAMS_2026 - LINE_5) / sum(shares.values())
-    return {**{line: v * scale for line, v in shares.items()}, "5": LINE_5}
+    return {**{line: v * scale for line, v in shares.items()}, "5": LINE_5, "A": LINE_A}
 
 
 def grow(survey: list, places: dict, before: tuple, after: tuple) -> list:
@@ -741,18 +821,21 @@ def main():
                 "limit": 100,
             },
         )
-    places, lines, patterns, service = read_tram_stops(gtfs)
+    places, lines, patterns, service = read_tram_stops(gtfs, TRAMS)
+    all_places, all_lines, all_patterns, all_service = read_tram_stops(gtfs, LINES)
     people = read_population(population)
     nearby = read_places(osm, parking, stations) | read_jobs(sirene)
     points, count = people
     riders = points, count * tram_use(points, income, districts)
     matrix = densities(places, riders, nearby, service)
+    all_matrix = densities(all_places, riders, nearby, all_service)
     trips = read_survey(survey)
     with zipfile.ZipFile(io.BytesIO(archives)) as archive:
         people_2018 = read_population(archive.read("MMM_MMM_PopFine_2018.zip"))
     daily = daily_totals(trips, growth_around(places, people_2018, people))
     trips = free_fare(grow(trips, places, read_population(archives, POPULATION_SURVEY), people))
-    trips = build(places, lines, patterns, service, trips, matrix, daily)
+    extra = (all_places, all_lines, all_patterns, all_service, all_matrix)
+    trips = build(places, lines, patterns, service, trips, matrix, daily, extra=extra)
     data = {"school_holidays": school_holidays(calendar), "trips": trips}
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     DATA.write_text(text.replace('],["', '],\n["') + "\n", encoding="utf-8")

@@ -1,7 +1,7 @@
 import pytest
 
 from backend import motion
-from backend.motion import Track, estimate, match_route, orient
+from backend.motion import Track, estimate, foresee, match_route, orient, take_turns
 
 NOW = 1_800_000_000
 # Voie droite vers l'est : 0,01° de longitude font environ 805 m à cette latitude.
@@ -26,6 +26,23 @@ def test_route_is_matched_in_both_directions():
     assert (forward.backwards, back.backwards) == (False, True)
     distances = [d for _, d in back.stops]
     assert distances == sorted(distances)
+
+
+def test_each_direction_runs_on_its_own_track():
+    """Quais tous plus proches de la même voie, et voies numérisées dans n'importe quel sens."""
+    north, south = ([[lon, lat] for lon, _ in LINE] for lat in (43.60003, 43.6))
+    stops = {name: (43.59998, lon) for name, (_, lon) in STOPS.items()}
+    for paths in ([north, south], [north[::-1], south], [south, north[::-1]], [south, north]):
+        for pattern, expected in ((("A", "B", "C"), 43.6), (("C", "B", "A"), 43.60003)):
+            found = route(pattern, paths, stops)
+            assert paths[found.path_index][0][1] == expected
+            assert found.track.points[0][0] == (3.80 if pattern[0] == "A" else 3.84)
+
+
+def test_wrong_side_track_still_serves_when_the_other_misses_a_stop():
+    partial = [[lon, 43.60003] for lon, _ in LINE[:21]]
+    found = route(("C", "B", "A"), [LINE, partial])
+    assert (found.path_index, found.backwards) == (0, True)
 
 
 def test_route_rejects_a_track_missing_a_stop():
@@ -79,3 +96,77 @@ def test_late_prediction_never_exceeds_top_speed():
 
 def test_vehicle_off_the_track_is_not_estimated():
     assert estimate(route(("A", "B")), (43.61, 3.81, 5, NOW), [("B", NOW + 60, None)], NOW) is None
+
+
+# Deux voies aux extrémités (stations de croisement), une seule entre 3,81 et 3,83.
+def lane(lat):
+    return [[lon, 43.6 if 3.81 <= round(lon, 3) <= 3.83 else lat] for lon, _ in LINE]
+
+
+def pair(reverse=False):
+    paths = [lane(43.59998), lane(43.60002)[:: -1 if reverse else 1]]
+    return route(("A", "C"), paths), route(("C", "A"), paths)
+
+
+@pytest.mark.parametrize("reverse", [False, True])  # sens dans lequel la seconde voie est numérisée
+def test_single_track_is_found_in_both_directions(reverse):
+    east, west = pair(reverse)
+    assert (east.path_index, west.path_index) == (0, 1)
+    [there], [back] = east.track.singles, west.track.singles
+    assert there.ends == back.ends and there.entry != back.entry
+    assert there.end - there.start == pytest.approx(1610, abs=5)
+
+
+def test_branches_running_the_same_way_are_not_a_single_track():
+    """Deux branches partagent leur tronc commun dans le même sens : elles s'y suivent."""
+    trunk, back = lane(43.59998), lane(43.60002)
+    branch = [*trunk[:36], *([lon, 43.599] for lon, _ in LINE[36:])]
+    alone = {t[0]: t[2].singles for t in orient([trunk, back]) if t[2].singles}
+    found = {t[0]: t[2].singles for t in orient([trunk, back, branch]) if t[2].singles}
+    assert found[0] == alone[0] and found[1] == alone[1]
+    assert [s.ends for s in found[2]] == [s.ends for s in alone[0]]
+
+
+def test_opposite_trams_never_meet_on_a_single_track():
+    east, west = pair()
+    end = NOW + 85
+    # Le premier est déjà engagé ; le second arriverait en face de lui au milieu.
+    first = foresee(east, (43.6, 3.826, 10, NOW), [("C", NOW + 110, None)])
+    second = foresee(west, (43.60002, 3.834, 10, NOW), [("A", NOW + 270, None)])
+    alone = second.at(end)
+    take_turns([second, first], NOW)
+    assert not first.waits and second.waits
+    [there], [back] = east.track.singles, west.track.singles
+    for t in range(NOW, end):
+        engaged = there.start < first.at(t) < there.end, back.start < second.at(t) < back.end
+        assert not all(engaged)
+        assert second.at(t + 1) >= second.at(t)
+    assert back.start < second.at(end) < alone  # il est reparti une fois la voie libre
+
+
+def test_trams_following_each_other_share_a_single_track():
+    east, _ = pair()
+    moves = [foresee(east, (43.6, lon, 10, NOW), [("C", NOW + 200, None)]) for lon in (3.808, 3.815)]
+    take_turns(moves, NOW)
+    assert not any(move.waits for move in moves)
+
+
+def test_successive_waits_add_up():
+    move = foresee(route(("A", "C")), (43.6, 3.80, 10, NOW), [("C", NOW + 300, None)])
+    alone = {t: move.at(NOW + t) for t in range(0, 80)}
+    move.waits += [(NOW + 20, 10), (NOW + 40, 15)]
+    assert move.at(NOW + 29) == alone[20] and move.at(NOW + 54) == alone[30]
+    assert move.at(NOW + 70) == alone[45]
+
+
+def test_bustram_opposite_buses_do_not_wait_on_shared_road():
+    """Sur une route commune, deux bus de sens opposés se croisent sans attente mutuelle."""
+    paths = [lane(43.59998), lane(43.60002)]
+    tracks = orient(paths, single_track=False)
+    proj = lambda track, s: track.project(*STOPS[s], motion.MAX_STOP_OFFSET_M)
+    east, west = match_route(("A", "C"), tracks, proj), match_route(("C", "A"), tracks, proj)
+    assert east.track.singles == () and west.track.singles == ()
+    first = foresee(east, (43.6, 3.826, 10, NOW), [("C", NOW + 110, None)])
+    second = foresee(west, (43.60002, 3.834, 10, NOW), [("A", NOW + 270, None)])
+    take_turns([second, first], NOW)
+    assert not first.waits and not second.waits

@@ -37,6 +37,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage, signal, spatial
 
 from backend.gtfs import load_network
+from backend.sources import GTFS_URL, TRAM_TRACKS_URL
 from tools import model_light
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -586,10 +587,25 @@ def rail_heights(path, bare, surface):
         yield x[run], y[run], level
 
 
+def source(name: str, url: str) -> bytes:
+    """Fichier du réseau, téléchargé dans `data/` la première fois."""
+    path = ROOT / "data" / name
+    if not path.exists():
+        content = fetch(url)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f"{name}.partiel")
+        partial.write_bytes(content)
+        partial.replace(path)
+    return path.read_bytes()
+
+
 @functools.cache
 def tram_paths():
-    network = load_network((ROOT / "data" / "gtfs.zip").read_bytes(), (ROOT / "data" / "tram.json").read_bytes())
-    return [line for line in network.to_json()["lines"] if line["mode"] == "tram"]
+    network = load_network(source("gtfs.zip", GTFS_URL), source("tram.json", TRAM_TRACKS_URL))
+    return [
+        line for line in network.to_json()["lines"]
+        if line["mode"] == "tram" and line.get("vehicle") != "bustram"
+    ]
 
 
 def rails(bare, surface):
@@ -598,6 +614,8 @@ def rails(bare, surface):
     v, u = np.mgrid[-4:5, -4:5]
     near = u * u + v * v <= 17
     for line in tram_paths():
+        if line.get("vehicle") == "bustram":
+            continue
         for path in line["paths"]:
             for x, y, level in rail_heights(path, bare, surface):
                 profile = profiles.setdefault(line["id"], [])

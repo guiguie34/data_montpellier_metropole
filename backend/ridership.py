@@ -12,6 +12,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .parameters import DEFAULTS, Parameters, RidershipParams
+
 PARIS = ZoneInfo("Europe/Paris")
 DATA = Path(__file__).with_name("ridership.json")
 SEASON = Path(__file__).with_name("season.json")
@@ -19,14 +21,14 @@ SEASON = Path(__file__).with_name("season.json")
 # Tranches horaires de l'enquête : début de chacune, en heures. La journée va de 5 h à 0 h 30.
 BANDS = [5, 7, 8, 9, 11.5, 13.5, 15.5, 17, 18.5, 21, 24.5]
 
-# --- Hypothèses : aucune source ne les donne, à ajuster avec des observations. ---
-STUDY_ON_HOLIDAY = 0.15  # trajets d'études pendant les vacances
-OTHER_ON_HOLIDAY = 0.90
+# --- Hypothèses par défaut (modifiables en base dans `settings`, domaine `ridership.*`). ---
+STUDY_ON_HOLIDAY = DEFAULTS.ridership.study_on_holiday
+OTHER_ON_HOLIDAY = DEFAULTS.ridership.other_on_holiday
 # Loisirs dans « other » (le reste : santé, démarches…). Ils suivent le calendrier des achats, mesuré
 # en Île-de-France, et non celui du travail : en vacances, jeunes et familles sortent davantage.
-LEISURE_SHARE = 0.73
-SATURDAY = 0.75
-SUNDAY = 0.45
+LEISURE_SHARE = DEFAULTS.ridership.leisure_share
+SATURDAY = DEFAULTS.ridership.saturday
+SUNDAY = DEFAULTS.ridership.sunday
 # ---
 
 # Ce qui amène les voyageurs. Leurs nombres s'additionnent ; ceux qui
@@ -62,8 +64,8 @@ def day_kind(day: date, holidays: list) -> str:
     return f"{kind}_break" if any(a <= day < b for a, b in holidays) else kind
 
 
-def with_leisure(other: float, shopping: float) -> float:
-    return LEISURE_SHARE * shopping + (1 - LEISURE_SHARE) * other
+def with_leisure(other: float, shopping: float, leisure_share: float = LEISURE_SHARE) -> float:
+    return leisure_share * shopping + (1 - leisure_share) * other
 
 
 class Ridership:
@@ -72,24 +74,26 @@ class Ridership:
         self.holidays = [tuple(map(date.fromisoformat, p)) for p in data["school_holidays"]]
         self.trips = data["trips"]
 
-    def day_factors(self, day: date) -> tuple:
+    def day_factors(self, day: date, params: RidershipParams | None = None) -> tuple:
         """Coefficient de chaque motif selon le type de jour ; mesuré pour les achats."""
+        p = DEFAULTS.ridership if params is None else params
         kind = day_kind(day, self.holidays)
         if kind in ("holiday", "sunday", "sunday_break"):
-            study, other = 0.0, SUNDAY
+            study, other = 0.0, p.sunday
         else:
-            study = STUDY_ON_HOLIDAY if kind.endswith("break") else 1.0
-            other = OTHER_ON_HOLIDAY if kind.endswith("break") else 1.0
+            study = p.study_on_holiday if kind.endswith("break") else 1.0
+            other = p.other_on_holiday if kind.endswith("break") else 1.0
             if kind.startswith("saturday"):
-                study, other = 0.0, other * SATURDAY
+                study, other = 0.0, other * p.saturday
         kinds = self.season["kinds"]
         shopping = kinds[kind][1] / kinds["week"][1] if kinds else other
-        return other, study, shopping, with_leisure(other, shopping)
+        return other, study, shopping, with_leisure(other, shopping, p.leisure_share)
 
-    def season_factors(self, day: date) -> tuple:
+    def season_factors(self, day: date, params: RidershipParams | None = None) -> tuple:
         """Coefficient de chaque motif propre à cette date : Noël, Fête de la musique…"""
+        p = DEFAULTS.ridership if params is None else params
         other, shopping = self.season["dates"].get(f"{day:%m-%d}", (1.0, 1.0))
-        return other, 1.0, shopping, with_leisure(other, shopping)
+        return other, 1.0, shopping, with_leisure(other, shopping, p.leisure_share)
 
     def day_name(self, day: date) -> str | None:
         """Ce qui distingue ce jour d'un jour de semaine scolaire."""
@@ -130,15 +134,23 @@ class Demand:
         self.ridership = ridership
         self.context = context
         self.day = None
+        self._ridership_params: RidershipParams | None = None
+        self._params: Parameters = DEFAULTS
+        self._context = context
 
-    def prepare(self, now: float) -> bool:
-        """Fixe le jour de calcul ; False quand rien ne circule."""
+    def prepare(self, now: float, params: Parameters | None = None, context=None) -> bool:
+        """Fixe le jour et l'instantané de calcul ; False quand rien ne circule."""
+        active = DEFAULTS if params is None else params
+        ctx_active = self.context if context is None else context
+        self._params = active
+        self._context = ctx_active
         day, hour = service_time(now)
         self.midnight = datetime(day.year, day.month, day.day, tzinfo=PARIS).timestamp()
-        if day != self.day:
-            kinds = self.ridership.day_factors(day)
-            dates = self.ridership.season_factors(day)
+        if day != self.day or active.ridership != self._ridership_params:
+            kinds = self.ridership.day_factors(day, params=active.ridership)
+            dates = self.ridership.season_factors(day, params=active.ridership)
             self.day = day
+            self._ridership_params = active.ridership
             self.tables = {}
             for line, pairs in self.ridership.trips.items():
                 table = self.tables[line] = {}
@@ -150,7 +162,7 @@ class Demand:
                         today = sum(n * k for n, k in zip(usual, kinds))
                         # Par seconde : chaque motif à cette date, type de jour, puis le total.
                         rates.append((*usual, today - sum(usual), today))
-        self.surges = self.context.surges(self.ridership) if self.context else {}
+        self.surges = ctx_active.surges(self.ridership, params=active) if ctx_active else {}
         return band_at(hour) is not None
 
     def between(self, line: str, origin: str, target: str, start: float, end: float) -> tuple:
@@ -162,10 +174,10 @@ class Demand:
             if band is not None:
                 *parts, today = rates[band]
                 ordinary = tuple(rate * (end - start) for rate in parts)
-                if self.context:
-                    duration = self.context.rail_duration(origin, target, start, end)
+                if self._context:
+                    duration = self._context.rail_duration(origin, target, start, end, params=self._params)
                     trains = today * (duration - (end - start))
-                    weather = today * duration * (self.context.weather_factor(start, end) - 1)
+                    weather = today * duration * (self._context.weather_factor(start, end) - 1)
         events = 0.0
         for surge in self.surges.get((line, origin, target), ()):
             events += surge.between(start, end)

@@ -9,7 +9,6 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from backend import fleet, realtime
 from backend.gtfs import load_network
-from backend.sources import FeedUnavailable, LiveFeed
 
 NOW = 1_800_000_000
 
@@ -91,9 +90,96 @@ def test_official_bus_track_replaces_straight_lines_between_stops():
     }
     network = load_network(make_zip(), None, json.dumps(track).encode())
     assert network.lines["6"].paths == [[[3.1, 43.1], [3.2, 43.2]]]
-    bustram = json.dumps(track).replace('"num_exploitation": 6', '"nom_ligne": "Bustram 6 Nord > Sud"')
-    assert load_network(make_zip(), None, None, bustram.encode()).lines["6"].paths == network.lines["6"].paths
+    assert network.lines["6"].mode == "bus"
+    assert network.lines["6"].vehicle == "bus"
     assert network.lines["1"].paths  # le tram, lui, reste tracé d'arrêt en arrêt
+
+
+def test_bustram_promoted_to_tram_mode_with_routes_precision_and_order():
+    files = {
+        "routes": "route_id,route_short_name,route_long_name,route_type,route_color,route_text_color\n"
+        "1,1,Mosson - Gare,0,005CA9,FFFFFF\n"
+        "5,5,Lavérune - Clapiers,0,287431,FFFFFF\n"
+        "A,A,Sablassou - Europe,3,841932,FFFFFF\n"
+        "6,6,Six,3,E94190,FFFFFF\n"
+        "10,10,Dix,3,FBBA00,000000\n",
+        "trips": "route_id,service_id,trip_id,trip_headsign,direction_id\n"
+        "1,S,T1,Gare,0\n"
+        "5,S,T5,Clapiers,0\n"
+        "A,S,TA1,Sablassou,0\n"
+        "A,S,TA2,Europe,1\n"
+        "6,S,B6,Six,0\n"
+        "10,S,B10,Dix,0\n",
+        "stops": "stop_id,stop_name,stop_lat,stop_lon\n"
+        "e1,Place de l'Europe,43.6070166,3.8927384\n"
+        "s1,Sablassou,43.6270166,3.9227384\n",
+        "stop_times": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+        "T1,08:00:00,08:00:00,e1,1\nT1,08:10:00,08:10:00,s1,2\n"
+        "T5,08:00:00,08:00:00,e1,1\nT5,08:10:00,08:10:00,s1,2\n"
+        "TA1,08:00:00,08:00:00,e1,1\nTA1,08:10:00,08:10:00,s1,2\n"
+        "TA2,08:20:00,08:20:00,s1,1\nTA2,08:30:00,08:30:00,e1,2\n"
+        "B6,08:00:00,08:00:00,e1,1\nB6,08:10:00,08:10:00,s1,2\n"
+        "B10,08:00:00,08:00:00,e1,1\nB10,08:10:00,08:10:00,s1,2\n",
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(f"{name}.txt", content)
+    gtfs = buf.getvalue()
+
+    # Sans fichier Bustram, la ligne A reste un bus ordinaire, sans erreur.
+    without = load_network(gtfs)
+    assert without.lines["A"].mode == "bus"
+    assert without.lines["A"].vehicle == "bus"
+    assert without.trips["TA1"].route is None
+    assert [l["name"] for l in without.to_json()["lines"]] == ["1", "5", "6", "10", "A"]
+
+    # Avec fichier Bustram : mode="tram", vehicle="bustram", 7 décimales, courses calées, sans voie unique.
+    aller = [[3.89273841, 43.60701661], [3.90773841, 43.61701661], [3.92273841, 43.62701661]]
+    retour = list(reversed(aller))
+    bustram = json.dumps(
+        {
+            "features": [
+                {
+                    "properties": {"nom_ligne": "Bustram A Place de l'Europe > Notre Dame de Sablassou"},
+                    "geometry": {"type": "LineString", "coordinates": aller},
+                },
+                {
+                    "properties": {"nom_ligne": "Bustram A Notre Dame de Sablassou > Place de l'Europe"},
+                    "geometry": {"type": "LineString", "coordinates": retour},
+                },
+            ]
+        }
+    ).encode()
+    net = load_network(gtfs, bustram_geojson=bustram)
+    data = net.to_json()
+    assert [(l["name"], l["mode"], l["vehicle"]) for l in data["lines"]] == [
+        ("1", "tram", "tram"),
+        ("5", "tram", "tram"),
+        ("A", "tram", "bustram"),
+        ("6", "bus", "bus"),
+        ("10", "bus", "bus"),
+    ]
+    assert net.lines["A"].paths[0][0] == [3.8927384, 43.6070166]  # 7 décimales comme les trams
+    assert net.trips["TA1"].route is not None
+    assert net.trips["TA2"].route is not None
+    assert net.trips["TA1"].route.track.singles == ()
+    assert net.trips["TA2"].route.track.singles == ()
+    stop = next(s for s in data["stops"] if s["name"] == "Place de l'Europe")
+    assert stop["lines"] == ["1", "5", "A", "6", "10"]
+
+    # Le calcul de trajectoire fonctionne pour un bus de la ligne A.
+    feed = pb.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    v = feed.entity.add(id="705").vehicle
+    v.vehicle.id, v.trip.trip_id, v.trip.route_id = "705", "TA1", "A"
+    v.position.latitude, v.position.longitude, v.position.speed = 43.6070166, 3.8927384, 8.0
+    v.timestamp = NOW - 5
+    updates = {"TA1": trip_update("TA1", "A", ("e1", -5, 0), ("s1", 300, 0))}
+    vehicles = realtime.vehicles(feed, updates, net, NOW)
+    assert vehicles[0]["motion"] is not None
+    assert vehicles[0]["model"]["length"] == 12.2
+    assert vehicles[0]["model"]["livery"] == "ribbons"
 
 
 def test_stations_group_near_platforms_only(network):
@@ -168,32 +254,6 @@ def test_expired_alerts_are_hidden(network):
     assert [(a["id"], a["text"], a["lines"]) for a in result] == [("future", "Déviation", ["1"])]
 
 
-def test_live_feed_shares_calls_and_survives_outage():
-    async def scenario():
-        calls, broken = 0, False
-
-        def handler(request):
-            nonlocal calls
-            calls += 1
-            return httpx.Response(500 if broken else 200, content=b"ok")
-
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            feed = LiveFeed(client, "http://tam/feed", bytes.decode, ttl=60, max_stale=300)
-            assert await asyncio.gather(*(feed.get() for _ in range(20))) == ["ok"] * 20
-            assert calls == 1
-
-            broken = True
-            feed.tried_at -= 61
-            assert await feed.get() == "ok"  # panne : dernière valeur connue
-            assert calls == 2
-
-            feed.fetched_at -= 301
-            with pytest.raises(FeedUnavailable):
-                await feed.get()
-
-    asyncio.run(scenario())
-
-
 def test_fleet_numbers_are_unique_and_resolved():
     numbers = [n for spec, *_ in fleet.SERIES for n in fleet._numbers(spec)]
     assert len(numbers) == len(set(numbers))
@@ -203,9 +263,17 @@ def test_fleet_numbers_are_unique_and_resolved():
     assert fleet.model_of("") is None
     assert fleet.model_of("2102")["black"] and not fleet.model_of("2103")["black"]
     trams = [m for n, m in fleet.MODELS.items() if n.startswith("2") and len(n) == 4]
+    bustrams = [fleet.MODELS[str(n)] for n in range(701, 713)]
     assert all(m["livery"] for m in trams)  # aucune rame oubliée
+    assert all(
+        m["name"] == "Lion's City 12 E"
+        and m["length"] == 12.2
+        and m["livery"] == "ribbons"
+        and not m["black"]
+        for m in bustrams
+    )
     painted = [n for spec in fleet.LIVERIES.values() for n in fleet._numbers(spec)]
-    assert len(painted) == len(set(painted)) == len(trams)  # ni en double, ni inconnue
+    assert len(painted) == len(set(painted)) == len(trams) + len(bustrams)  # ni en double, ni inconnue
     assert {fleet.model_of(str(n))["maker"] for n in fleet._numbers(fleet.LIVERIES["black"])} == {
         "Alstom",
         "CAF",
