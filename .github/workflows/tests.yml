@@ -36,12 +36,14 @@ jobs:
           persist-credentials: false
       - run: for script in deploy/*.sh; do sh -n "$script"; done
       - run: sh deploy/secrets.sh localhost
-      - name: Seul Caddy est joignable de l'extérieur
+      - name: Seul Caddy est joignable de l'extérieur, et Docker ne l'est que par son filtre
         run: |
           docker compose config --format json > /tmp/compose.json
-          test "$(jq -c '[.services | to_entries[] | select(.value.ports) | .key]' /tmp/compose.json)" = '["caddy"]'
-          test "$(jq -c '[.networks | to_entries[] | select(.value.internal) | .key] | sort' /tmp/compose.json)" = '["donnees","vitrine"]'
+          test "$(jq -c '[.services | to_entries[] | select(any(.value.ports[]?; .host_ip != "127.0.0.1")) | .key]' /tmp/compose.json)" = '["caddy"]'
+          test "$(jq -c '[.services | to_entries[] | select(any(.value.volumes[]?; .source | endswith("docker.sock"))) | .key]' /tmp/compose.json)" = '["veille-docker"]'
+          test "$(jq -c '[.networks | to_entries[] | select(.value.internal) | .key] | sort' /tmp/compose.json)" = '["docker","donnees","mesures","vitrine"]'
       - name: Le Caddyfile est valide
         run: |
           docker compose build --quiet caddy
           docker compose run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+          docker compose run --rm --no-deps veille-docker caddy validate --adapter caddyfile --config /docker.Caddyfile

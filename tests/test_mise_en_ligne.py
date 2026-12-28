@@ -331,8 +331,13 @@ def test_secrets_are_created_once_and_never_shown(project):
     assert env["DOMAINE"] == "transports.exemple.fr"
     assert stat.S_IMODE((project / ".env").stat().st_mode) == 0o600
     assert stat.S_IMODE((project / "sauvegardes").stat().st_mode) == 0o700
+    assert stat.S_IMODE((project / "surveillance" / "id_ed25519").stat().st_mode) == 0o600
+    assert len(env["BESZEL_PASSWORD"]) == 32
+    passwords.append(env["BESZEL_PASSWORD"])
+    key = (project / "surveillance" / "id_ed25519").read_bytes()
 
     second = make_secrets(project, "transports.exemple.fr")
+    assert (project / "surveillance" / "id_ed25519").read_bytes() == key
     assert read_env(project) == env
     assert not any(p in first.stdout + first.stderr + second.stdout + second.stderr for p in passwords)
 
