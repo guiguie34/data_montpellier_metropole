@@ -93,7 +93,7 @@ for port in 5432 6379 8000; do nc -zvw3 transports.exemple.fr $port; done    # t
 plus de 26 heures. Faire surveiller cette adresse et la page d'accueil par un service **extérieur au serveur**
 (UptimeRobot, par exemple), qui envoie un e-mail.
 
-### Tableau de bord
+### Serveur et conteneurs
 
 [Beszel](https://beszel.dev) montre le processeur, la mémoire et le disque du serveur, et l'activité de chaque
 conteneur. Il n'est pas ouvert sur Internet : on y accède par un tunnel SSH, depuis sa machine.
@@ -105,6 +105,20 @@ ssh -L 8090:127.0.0.1:8090 debian@ADRESSE    # laisser ouvert, puis visiter http
 L'adresse de connexion est `veille@` suivi du domaine. Le mot de passe s'affiche sur le serveur avec
 `grep BESZEL_PASSWORD .env` ; il ne sert qu'à la première installation et se change ensuite dans Beszel.
 
+### Base de données et Redis
+
+[Grafana](https://grafana.com/oss/grafana/) montre le nombre de lignes et la taille de chaque table, les connexions,
+les écritures, et la mémoire et les clés de Redis, avec 90 jours d'historique. Lui aussi s'ouvre par un tunnel :
+
+```bash
+ssh -L 3000:127.0.0.1:3000 debian@ADRESSE    # laisser ouvert, puis visiter http://localhost:3000
+```
+
+Identifiant `veille`, mot de passe affiché par `grep GRAFANA_PASSWORD .env` ; comme celui de Beszel, il ne sert qu'à la
+première installation. Le tableau est décrit dans `deploy/grafana/provisioning/dashboards/donnees.json` : une
+modification faite dans Grafana ne peut pas y être enregistrée, il faut l'exporter vers ce fichier. Les nombres de lignes
+sont les estimations de PostgreSQL, sans lire les tables.
+
 ## Mettre à jour
 
 ```bash
@@ -112,16 +126,17 @@ git pull --ff-only
 sh deploy/secrets.sh transports.exemple.fr    # ajoute les secrets nouveaux, garde les autres
 docker compose build --pull && docker compose pull postgres redis
 docker compose up -d
-docker compose up -d --force-recreate --no-deps sauvegarde veille-docker
+docker compose up -d --force-recreate --no-deps sauvegarde veille-docker prometheus grafana
 docker image prune -f
 ```
 
-L'avant-dernière ligne est nécessaire : ces deux services lisent un fichier de `deploy/` à leur démarrage, et Docker ne
+L'avant-dernière ligne est nécessaire : ces services lisent un fichier de `deploy/` à leur démarrage, et Docker ne
 les relance pas de lui-même quand seul ce fichier change. Redis est dans le même cas : l'ajouter si `deploy/redis.sh`
 a changé, le direct s'interrompt alors une minute.
 
 À faire aussi une fois par mois sans changement du code : les images reçoivent des correctifs de sécurité.
-Les versions de Caddy (`deploy/caddy/Dockerfile`) et de Beszel (`compose.prod.yaml`) sont figées et se changent à la main.
+Les versions de Caddy (`deploy/caddy/Dockerfile`), de Beszel, de Grafana, de Prometheus et de ses deux
+services de mesure (`compose.prod.yaml`) sont figées et se changent à la main.
 
 ## Sauvegardes
 
@@ -164,7 +179,7 @@ docker compose exec -T postgres sh -c 'pg_dump -Fc --no-owner -U "$POSTGRES_USER
 | Trop de requêtes | 600 appels API et 6 000 requêtes par minute et par adresse (`deploy/caddy/Caddyfile`), 200 requêtes simultanées |
 | Faille dans l'API | Comptes en lecture seule (une seule table de la base), aucun accès à Internet, disque en lecture seule |
 | Source externe piégée ou en panne | Taille et durée des téléchargements bornées, HTTPS obligatoire même après une redirection |
-| Faille dans le tableau de bord | Fermé à Internet, sans accès aux données ; Docker n'est lisible que par un filtre à trois adresses (`deploy/caddy/docker.Caddyfile`) |
+| Faille dans un tableau de bord | Fermés à Internet, avec des comptes qui voient des statistiques mais aucune donnée ; Docker n'est lisible que par un filtre à trois adresses (`deploy/caddy/docker.Caddyfile`) |
 | Script injecté dans une page | Seuls nos scripts sont autorisés (`Content-Security-Policy`) |
 | Panne ou erreur de manipulation | Redémarrage automatique, sauvegarde quotidienne |
 

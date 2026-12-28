@@ -41,7 +41,11 @@ jobs:
           docker compose config --format json > /tmp/compose.json
           test "$(jq -c '[.services | to_entries[] | select(any(.value.ports[]?; .host_ip != "127.0.0.1")) | .key]' /tmp/compose.json)" = '["caddy"]'
           test "$(jq -c '[.services | to_entries[] | select(any(.value.volumes[]?; .source | endswith("docker.sock"))) | .key]' /tmp/compose.json)" = '["veille-docker"]'
-          test "$(jq -c '[.networks | to_entries[] | select(.value.internal) | .key] | sort' /tmp/compose.json)" = '["docker","donnees","mesures","vitrine"]'
+          test "$(jq -c '[.networks | to_entries[] | select(.value.internal) | .key] | sort' /tmp/compose.json)" = '["chiffres","docker","donnees","mesures","vitrine"]'
+      - name: La configuration de Prometheus et le tableau de Grafana sont valides
+        run: |
+          docker compose run --rm --no-deps --entrypoint promtool prometheus check config /prometheus.yml
+          jq -e '.uid == "donnees" and (.panels | length > 0)' deploy/grafana/provisioning/dashboards/donnees.json
       - name: Le Caddyfile est valide
         run: |
           docker compose build --quiet caddy
