@@ -368,3 +368,52 @@ def test_api_never_makes_external_http_calls(monkeypatch):
             await r.aclose()
 
     run_async(scenario())
+
+
+def test_sante_reports_stale_positions_and_missing_backup(pg_url):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock, mono = FakeClock(float(BASE)), FakeClock(100.0)
+        app = main.create_app(pool=pool, redis=r, clock=clock, monotonic=mono)
+
+        async def backup(age):
+            when = datetime.fromtimestamp(clock.now - age, UTC)
+            await db.save_document(pool, "sauvegarde", b"", None, when)
+
+        async def positions(read_age, vehicle_ages=()):
+            await live.set_status(r, "tam-live", True, clock.now - read_age)
+            vehicles = [{"id": str(i), "time": clock.now - age} for i, age in enumerate(vehicle_ages)]
+            await live.put(r, "live:vehicles", {"vehicles": vehicles})
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+
+            async def check(positions_ok, backup_ok):
+                mono.now += main.SONDE_CACHE_S
+                response = await client.get("/api/sante")
+                ok = positions_ok and backup_ok
+                assert response.json() == {"ok": ok, "positions": positions_ok, "sauvegarde": backup_ok}
+                assert response.status_code == (200 if ok else 503)
+                assert (await client.head("/api/sante")).status_code == response.status_code
+
+            await check(False, False)  # rien n'a encore été relevé ni copié
+            await backup(3600)
+            await positions(20, [30, 4000])
+            await check(True, True)
+            await positions(330)  # la nuit : un relevé toutes les 5 minutes, sans véhicule
+            await check(True, True)
+            await positions(1000, [30])  # le collecteur ne relève plus
+            await check(False, True)
+            await positions(20, [1000, 4000])  # la TaM renvoie toujours les mêmes positions
+            await check(False, True)
+            await positions(20, [30])
+            await backup(27 * 3600)
+            await check(True, False)
+
+            # Le résultat sert à tous pendant quelques secondes.
+            await backup(0)
+            assert (await client.get("/api/sante")).status_code == 503
+            await check(True, True)
+        await pool.close()
+
+    run_async(scenario())

@@ -40,4 +40,9 @@ if [ -n "$domaine" ]; then
   ajoute DOMAINE "$domaine"
   ajoute SAUVEGARDE_UID "$(id -u)"
   mkdir -p sauvegardes
+  # Beszel : mot de passe du tableau de bord, et clé par laquelle il se fait reconnaître de son agent.
+  ajoute BESZEL_PASSWORD "$(openssl rand -hex 16)"
+  mkdir -p surveillance
+  [ -s surveillance/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C beszel -f surveillance/id_ed25519
+  printf 'systems:\n  - name: %s\n    host: veille-agent\n    port: 45876\n' "$domaine" > surveillance/config.yml
 fi

@@ -20,5 +20,14 @@ while :; do
       rm -f "$essai"
     fi
   fi
+  # Date de la copie la plus récente, lue par /api/sante. Relue à chaque tour : si les copies
+  # disparaissent, la date vieillit et l'alerte part.
+  derniere=$(find "$dossier" -name 'transports-*.dump' | sort | tail -n 1)
+  if [ -n "$derniere" ]; then
+    psql -qX -v ON_ERROR_STOP=1 -v quand="$(stat -c %Y "$derniere")" <<'FIN' || echo "Date de sauvegarde non notée" >&2
+INSERT INTO documents (name, body, fetched_at) VALUES ('sauvegarde', '', to_timestamp(:quand))
+ON CONFLICT (name) DO UPDATE SET fetched_at = EXCLUDED.fetched_at;
+FIN
+  fi
   sleep 900 & wait $!
 done
