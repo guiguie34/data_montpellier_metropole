@@ -112,8 +112,13 @@ git pull --ff-only
 sh deploy/secrets.sh transports.exemple.fr    # ajoute les secrets nouveaux, garde les autres
 docker compose build --pull && docker compose pull postgres redis
 docker compose up -d
+docker compose up -d --force-recreate --no-deps sauvegarde veille-docker
 docker image prune -f
 ```
+
+L'avant-dernière ligne est nécessaire : ces deux services lisent un fichier de `deploy/` à leur démarrage, et Docker ne
+les relance pas de lui-même quand seul ce fichier change. Redis est dans le même cas : l'ajouter si `deploy/redis.sh`
+a changé, le direct s'interrompt alors une minute.
 
 À faire aussi une fois par mois sans changement du code : les images reçoivent des correctifs de sécurité.
 Les versions de Caddy (`deploy/caddy/Dockerfile`) et de Beszel (`compose.prod.yaml`) sont figées et se changent à la main.
