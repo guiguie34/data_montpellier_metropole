@@ -301,6 +301,30 @@ def test_the_api_account_only_reads_documents(pg_url, monkeypatch):  # noqa: F81
     run_with_pool(pg_url, scenario)
 
 
+def test_the_dashboard_account_sees_statistics_but_no_row(pg_url, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(db, "MONITOR_ROLE", "transports_veille_essai")
+
+    async def scenario(pool):
+        for _ in range(2):
+            await db.ensure_monitor_role(pool, PASSWORD)
+        async with pool.acquire() as conn:
+            tables = [r[0] for r in await conn.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
+            await conn.execute(f"SET ROLE {db.MONITOR_ROLE}")
+            try:
+                assert await conn.fetchval("SELECT count(*) FROM pg_stat_user_tables WHERE schemaname = 'public'")
+                assert await conn.fetchval("SELECT pg_database_size(current_database())") > 0
+                for query in [f'SELECT * FROM public."{t}"' for t in tables] + ["DELETE FROM public.documents"]:
+                    with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                        await conn.execute(query)
+            finally:
+                await conn.execute("RESET ROLE")
+            await conn.execute(f"DROP OWNED BY {db.MONITOR_ROLE}; DROP ROLE {db.MONITOR_ROLE}")
+        with pytest.raises(ValueError):
+            await db.ensure_monitor_role(pool, "court")
+
+    run_with_pool(pg_url, scenario)
+
+
 # Mots de passe
 
 
@@ -333,7 +357,8 @@ def test_secrets_are_created_once_and_never_shown(project):
     assert stat.S_IMODE((project / "sauvegardes").stat().st_mode) == 0o700
     assert stat.S_IMODE((project / "surveillance" / "id_ed25519").stat().st_mode) == 0o600
     assert len(env["BESZEL_PASSWORD"]) == 32
-    passwords.append(env["BESZEL_PASSWORD"])
+    assert len(env["VEILLE_PASSWORD"]) == 64 and len(env["GRAFANA_PASSWORD"]) == 32
+    passwords += [env[k] for k in ("BESZEL_PASSWORD", "VEILLE_PASSWORD", "GRAFANA_PASSWORD")]
     key = (project / "surveillance" / "id_ed25519").read_bytes()
 
     second = make_secrets(project, "transports.exemple.fr")

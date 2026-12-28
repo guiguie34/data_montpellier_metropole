@@ -15,6 +15,7 @@ MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 MIGRATE_LOCK = 7_419_101
 COLLECTOR_LOCK = 7_419_102
 API_ROLE = "transports_api"
+MONITOR_ROLE = "transports_veille"
 MIN_PASSWORD = 16
 POSITION_PARTITION_RE = re.compile(r"positions_(\d{4})_(\d{2})_(\d{2})")
 DB_ERRORS = (
@@ -78,31 +79,47 @@ async def migrate(pool: asyncpg.Pool, migrations_dir: Path = MIGRATIONS_DIR) -> 
     return applied_now
 
 
+async def _ensure_role(conn: asyncpg.Connection, role: str, password: str, limit: int) -> None:
+    """Crée ou met à jour un compte sans privilège, aux requêtes courtes et en lecture seule."""
+    if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+        await conn.execute(f"CREATE ROLE {role}")
+    # ALTER ROLE n'accepte pas de paramètre : PostgreSQL échappe lui-même le mot de passe.
+    await conn.execute(
+        await conn.fetchval(
+            f"SELECT format('ALTER ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            f"NOREPLICATION NOBYPASSRLS CONNECTION LIMIT {limit} PASSWORD %L', $1::text)",
+            password,
+        )
+    )
+    await conn.execute(
+        f"""
+        ALTER ROLE {role} SET default_transaction_read_only = on;
+        ALTER ROLE {role} SET statement_timeout = '5s';
+        REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role};
+        """
+    )
+
+
 async def ensure_api_role(pool: asyncpg.Pool, password: str) -> None:
     """Compte de l'API, seule partie exposée aux visiteurs : il ne peut que lire `documents`."""
     if len(password) < MIN_PASSWORD:
         raise ValueError(f"API_PASSWORD doit compter au moins {MIN_PASSWORD} caractères")
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", MIGRATE_LOCK)
-        if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", API_ROLE):
-            await conn.execute(f"CREATE ROLE {API_ROLE}")
-        # ALTER ROLE n'accepte pas de paramètre : PostgreSQL échappe lui-même le mot de passe.
+        await _ensure_role(conn, API_ROLE, password, 20)
         await conn.execute(
-            await conn.fetchval(
-                f"SELECT format('ALTER ROLE {API_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
-                "NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD %L', $1::text)",
-                password,
-            )
+            f"GRANT USAGE ON SCHEMA public TO {API_ROLE}; GRANT SELECT ON documents TO {API_ROLE}"
         )
-        await conn.execute(
-            f"""
-            ALTER ROLE {API_ROLE} SET default_transaction_read_only = on;
-            ALTER ROLE {API_ROLE} SET statement_timeout = '5s';
-            GRANT USAGE ON SCHEMA public TO {API_ROLE};
-            REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {API_ROLE};
-            GRANT SELECT ON documents TO {API_ROLE};
-            """
-        )
+
+
+async def ensure_monitor_role(pool: asyncpg.Pool, password: str) -> None:
+    """Compte du tableau de bord : il voit les statistiques de PostgreSQL, jamais le contenu des tables."""
+    if len(password) < MIN_PASSWORD:
+        raise ValueError(f"VEILLE_PASSWORD doit compter au moins {MIN_PASSWORD} caractères")
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", MIGRATE_LOCK)
+        await _ensure_role(conn, MONITOR_ROLE, password, 5)
+        await conn.execute(f"GRANT pg_monitor TO {MONITOR_ROLE}")
 
 
 def _to_date(value: date) -> date:
@@ -751,6 +768,8 @@ async def _cli_migrate() -> None:
         applied = await migrate(pool)
         if api_password := os.environ.get("API_PASSWORD"):
             await ensure_api_role(pool, api_password)
+        if monitor_password := os.environ.get("VEILLE_PASSWORD"):
+            await ensure_monitor_role(pool, monitor_password)
     finally:
         await pool.close()
     if applied:

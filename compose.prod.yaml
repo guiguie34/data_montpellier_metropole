@@ -7,6 +7,7 @@
 #
 # Tableau de bord, ouvert depuis le serveur seulement (tunnel SSH) :
 #   127.0.0.1:8090 ── veille ──(mesures)── veille-agent ──(docker)── veille-docker ── Docker
+#   127.0.0.1:3000 ── grafana ──(chiffres)── prometheus ── mesures-postgres, mesures-redis ──(donnees)
 x-durci: &durci
   read_only: true
   cap_drop: [ALL]
@@ -29,10 +30,14 @@ services:
     <<: *durci
     ports: !reset []
     networks: [donnees]
+    environment:
+      VEILLE_PASSWORD: &veille-mdp ${VEILLE_PASSWORD:?Lancer « sh deploy/secrets.sh votre-domaine »}
     mem_limit: 256m
 
   migrate:
     <<: *durci
+    environment:
+      VEILLE_PASSWORD: *veille-mdp
     networks: [donnees]
     tmpfs: [/tmp]
     mem_limit: 256m
@@ -178,6 +183,95 @@ services:
     mem_limit: 64m
     logging: *logs
 
+  # Traduisent l'état de PostgreSQL et de Redis en chiffres, avec des comptes qui ne lisent aucune donnée.
+  mesures-postgres:
+    <<: *durci
+    image: prometheuscommunity/postgres-exporter:v0.21.1
+    restart: unless-stopped
+    command: [--no-collector.roles, --no-collector.replication, --no-collector.replication_slots, --no-collector.wal]
+    environment:
+      DATA_SOURCE_URI: postgres:5432/${POSTGRES_DB:-transports}?sslmode=disable
+      DATA_SOURCE_USER: transports_veille
+      DATA_SOURCE_PASS: *veille-mdp
+    networks: [donnees, chiffres]
+    mem_limit: 64m
+    logging: *logs
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  mesures-redis:
+    <<: *durci
+    image: oliver006/redis_exporter:v1.100.0-alpine
+    restart: unless-stopped
+    command: [-check-keys=*, -disable-exporting-key-values, -config-command=-, -exclude-slowlog-metrics, -exclude-latency-histogram-metrics]
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_USER: veille
+      REDIS_PASSWORD: *veille-mdp
+    networks: [donnees, chiffres]
+    mem_limit: 64m
+    logging: *logs
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  prometheus:
+    <<: *durci
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=90d
+      - --storage.tsdb.retention.size=1GB
+    networks: [chiffres]
+    volumes:
+      - ./deploy/grafana/prometheus.yml:/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    mem_limit: 256m
+    logging: *logs
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"]
+      interval: 1m
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+
+  grafana:
+    <<: *durci
+    image: grafana/grafana:13.4.1
+    restart: unless-stopped
+    environment:
+      GF_SERVER_ROOT_URL: http://localhost:3000
+      GF_SECURITY_ADMIN_USER: veille
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Lancer « sh deploy/secrets.sh votre-domaine »}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/donnees.json
+      GF_USERS_DEFAULT_LANGUAGE: fr-FR
+      # Aucun échange avec les serveurs de Grafana.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks: [tableau, chiffres]
+    tmpfs: [/tmp]
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    mem_limit: 512m
+    logging: *logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || curl -fsS http://127.0.0.1:3000/api/health"]
+      interval: 1m
+      timeout: 5s
+      start_period: 1m
+      start_interval: 2s
+    depends_on: [prometheus]
+
 networks:
   entree:
     # Sans IPv6 ici, tous les visiteurs en IPv6 arriveraient avec la même adresse et partageraient
@@ -193,7 +287,12 @@ networks:
     internal: true
   docker:
     internal: true
+  tableau:
+  chiffres:
+    internal: true
 
 volumes:
   caddy_data:
   caddy_config:
+  prometheus_data:
+  grafana_data:
