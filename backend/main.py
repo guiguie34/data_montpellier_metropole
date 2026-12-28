@@ -18,6 +18,7 @@ import asyncpg
 import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 
@@ -29,6 +30,9 @@ DOC_RETRY_S = 5  # après un échec, délai avant de solliciter à nouveau la ba
 DB_TIMEOUT_S = 2.0
 REDIS_TIMEOUT_S = 1.5
 MAX_DEPARTURES = 20
+SONDE_CACHE_S = 10
+LIVE_MAX_AGE_S = 15 * 60  # la nuit, le collecteur relève encore toutes les 5 minutes
+BACKUP_MAX_AGE_S = 26 * 3600
 
 DB_ERRORS = db.DB_ERRORS
 REDIS_ERRORS = (aioredis.RedisError, OSError, asyncio.TimeoutError)
@@ -176,6 +180,8 @@ def create_app(
         app.state.doc_retry_at = {}  # {nom: monotonic}
         app.state.doc_locks = defaultdict(asyncio.Lock)
         app.state.station_ids = None  # (monotonic, set[str])
+        app.state.sonde = None  # (monotonic, dict)
+        app.state.sonde_lock = asyncio.Lock()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -298,6 +304,43 @@ def create_app(
     @app.get("/api/health")
     async def get_health():
         return {"ok": True}
+
+    async def positions_fresh(state) -> bool:
+        """Le collecteur relève, et la TaM ne renvoie pas toujours les mêmes positions."""
+        try:
+            r = get_redis(state)
+            job = await asyncio.wait_for(live.get_field(r, live.STATUS_KEY, "tam-live"), timeout=REDIS_TIMEOUT_S)
+            payload = await asyncio.wait_for(live.get(r, "live:vehicles"), timeout=REDIS_TIMEOUT_S)
+        except (HTTPException, *REDIS_ERRORS):
+            return False
+        if payload is None or not (job or {}).get("last_success"):
+            return False
+        # Aucun véhicule : c'est la nuit, ou un jour sans service.
+        times = [v["time"] for v in payload["vehicles"] if v.get("time")]
+        oldest = min(job["last_success"], max(times, default=job["last_success"]))
+        return state.clock() - oldest < LIVE_MAX_AGE_S
+
+    async def backup_fresh(state) -> bool:
+        """`deploy/sauvegarde.sh` note en base la date de la dernière copie."""
+        try:
+            info = await asyncio.wait_for(
+                db.load_document_info(await get_pool(state), "sauvegarde"), timeout=DB_TIMEOUT_S
+            )
+        except (HTTPException, *DB_ERRORS):
+            return False
+        return info is not None and state.clock() - info[2].timestamp() < BACKUP_MAX_AGE_S
+
+    @app.api_route("/api/sante", methods=["GET", "HEAD"])
+    async def get_sante(request: Request):
+        """Pour une alerte externe : 503 en cas de panne, sans rien dire de sa cause."""
+        state = request.app.state
+        async with state.sonde_lock:
+            now_m = state.monotonic()
+            if state.sonde is None or now_m - state.sonde[0] >= SONDE_CACHE_S:
+                positions, backup = await asyncio.gather(positions_fresh(state), backup_fresh(state))
+                state.sonde = (now_m, {"ok": positions and backup, "positions": positions, "sauvegarde": backup})
+            result = state.sonde[1]
+        return JSONResponse(result, 200 if result["ok"] else 503, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/network")
     async def get_network(request: Request):

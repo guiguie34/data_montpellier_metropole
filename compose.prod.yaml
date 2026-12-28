@@ -4,6 +4,9 @@
 #                                            └── collector ──(sortie)── Internet
 #
 # « vitrine » et « donnees » n'ont aucun accès à Internet.
+#
+# Tableau de bord, ouvert depuis le serveur seulement (tunnel SSH) :
+#   127.0.0.1:8090 ── veille ──(mesures)── veille-agent ──(docker)── veille-docker ── Docker
 x-durci: &durci
   read_only: true
   cap_drop: [ALL]
@@ -108,6 +111,73 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  veille:
+    <<: *durci
+    image: henrygd/beszel:0.21.2
+    restart: unless-stopped
+    user: "${SAUVEGARDE_UID:-1000}"
+    environment:
+      APP_URL: http://localhost:8090
+      USER_EMAIL: veille@${DOMAINE}
+      USER_PASSWORD: ${BESZEL_PASSWORD:?Lancer « sh deploy/secrets.sh votre-domaine »}
+      CONTAINER_DETAILS: "false" # ni journaux, ni réglages des conteneurs
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks: [veille, mesures]
+    tmpfs: [/tmp]
+    volumes:
+      - ./surveillance:/beszel_data
+    mem_limit: 256m
+    logging: *logs
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+      interval: 2m
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+
+  veille-agent:
+    <<: *durci
+    image: henrygd/beszel-agent:0.21.2
+    restart: unless-stopped
+    user: "${SAUVEGARDE_UID:-1000}"
+    environment:
+      KEY_FILE: /cle.pub
+      DOCKER_HOST: tcp://veille-docker:2375
+      DOCKER_IMAGE_CHECK: "false"
+      PACKAGE_UPDATES_INTERVAL: "0"
+      SKIP_GPU: "true"
+      SKIP_SYSTEMD: "true"
+    networks: [mesures, docker]
+    tmpfs: ["/tmp:mode=1777", /var/lib/beszel-agent]
+    volumes:
+      - ./surveillance/id_ed25519.pub:/cle.pub:ro
+    mem_limit: 128m
+    logging: *logs
+    healthcheck:
+      test: ["CMD", "/agent", "health"]
+      interval: 2m
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+    depends_on: [veille-docker]
+
+  # Qui parle librement à Docker commande tout le serveur : ce filtre ne laisse passer que trois lectures.
+  veille-docker:
+    <<: *durci
+    build: deploy/caddy
+    image: transports-mtp-caddy:local
+    restart: unless-stopped
+    cap_add: [NET_BIND_SERVICE] # sans quoi le programme refuse de démarrer
+    command: ["caddy", "run", "--config", "/docker.Caddyfile", "--adapter", "caddyfile"]
+    networks: [docker]
+    tmpfs: [/data, /config]
+    volumes:
+      - ./deploy/caddy/docker.Caddyfile:/docker.Caddyfile:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    mem_limit: 64m
+    logging: *logs
+
 networks:
   entree:
     # Sans IPv6 ici, tous les visiteurs en IPv6 arriveraient avec la même adresse et partageraient
@@ -117,6 +187,11 @@ networks:
   vitrine:
     internal: true
   donnees:
+    internal: true
+  veille:
+  mesures:
+    internal: true
+  docker:
     internal: true
 
 volumes:

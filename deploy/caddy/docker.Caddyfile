@@ -1,0 +1,19 @@
+# Filtre devant Docker, pour Beszel : trois lectures, sans les réglages ni les mots de passe des conteneurs.
+{
+	admin off
+	persist_config off
+	auto_https off
+}
+
+:2375 {
+	@permis {
+		method GET
+		path_regexp ^(/v[0-9.]+)?/(version|containers/json|containers/[0-9a-f]{12,64}/stats)$
+	}
+	handle @permis {
+		reverse_proxy unix//var/run/docker.sock
+	}
+	handle {
+		respond 403
+	}
+}

@@ -12,4 +12,5 @@ tools/
 web/maquette/tiles/
 deploy/
 sauvegardes/
+surveillance/
 .github/
