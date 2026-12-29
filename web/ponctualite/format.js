@@ -61,9 +61,9 @@ export function recommendedMinute(plannedMinute, earlySeconds) {
   return plannedMinute + Math.floor(earlySeconds / 60);
 }
 
-/** Heure habituelle médiane, arrondie à la minute la plus proche. */
+/** Heure d'un passage, secondes coupées comme sur une horloge. */
 export function typicalMinute(plannedMinute, typicalSeconds) {
-  return plannedMinute + Math.round(typicalSeconds / 60);
+  return plannedMinute + Math.floor(typicalSeconds / 60);
 }
 
 /** Convertit une entrée compacte de /api/punctuality/{station} en objet départ. */
@@ -136,7 +136,7 @@ export function describeDeparture(dep) {
   }
 
   const advise = formatMinute(recommendedMinute(dep.minute, dep.early));
-  const late = formatMinute(dep.minute + Math.round(dep.late / 60));
+  const late = formatMinute(typicalMinute(dep.minute, dep.late));
   const lead = `Sois à l’arrêt à ${advise}`;
   const rest = ` pour l’avoir 9 jours sur 10. Un jour sur dix, il passe après ${late} (${dep.days} jours observés).`;
   return {
@@ -180,7 +180,7 @@ export function formatObservedDate(iso) {
 }
 
 export function formatDelayTag(seconds) {
-  const minutes = Math.round(seconds / 60);
+  const minutes = Math.floor(seconds / 60);
   if (minutes === 0) return 'à l’heure';
   return minutes > 0 ? `+${minutes} min` : `−${Math.abs(minutes)} min`;
 }

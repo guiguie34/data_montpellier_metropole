@@ -8,6 +8,7 @@ const CLOUD_MIN_M = -3;
 const CLOUD_SPAN_M = 14; // -3 min à +11 min
 const DAY_START_M = 270; // 4 h 30
 const DAY_END_M = 1530; // 1 h 30
+const MIN_STEM_PX = 5;
 
 function setupCanvas(canvas) {
   const rect = canvas.getBoundingClientRect();
@@ -209,8 +210,12 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
         ctx.globalAlpha = selected ? 1 : 0.6;
         ctx.lineWidth = selected ? 4 : baseWidth;
         ctx.beginPath();
-        ctx.moveTo(x, yOf(Math.max(-1.5, info.rangeLowMin)));
-        ctx.lineTo(x, yOf(Math.min(11.5, info.rangeHighMin)));
+        // Retards presque identiques : un trait trop court ne se verrait pas.
+        const bottom = yOf(Math.max(-1.5, info.rangeLowMin));
+        const top = yOf(Math.min(11.5, info.rangeHighMin));
+        const pad = Math.max(0, MIN_STEM_PX - (bottom - top)) / 2;
+        ctx.moveTo(x, bottom + pad);
+        ctx.lineTo(x, top - pad);
         ctx.stroke();
       } else {
         // Départ sans assez de jours : simple repère discret sur la ligne d'horaire prévu.

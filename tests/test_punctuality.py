@@ -648,3 +648,16 @@ def test_loop_way_survives_the_new_headsigns():
         "g", history, day, holidays, today_schedule=[["4", "obs", [[540, "g"]], "A"]]
     )
     assert [out["types"][t][0]["loop"] for t in ("week", "sunday")] == ["A", "A"]
+
+
+def test_the_advice_never_comes_after_a_tram_on_time():
+    """Tram prévu à 16:28:39 : affiché 16:28, comme sur une horloge, et le conseil n'est pas 16:29."""
+    passages = []
+    for i in range(10):
+        day = date(2027, 1, 11 + i)
+        at = paris_dt(day, 16, 28, 39)
+        passages.append((day, "t", "A", at, at, False))
+        passages.append((day, "t", "B", at + timedelta(minutes=2), None, False))
+    [row] = punctuality.compute_day_type_delays("week", "2", passages)
+    assert row[5] == 16 * 60 + 28
+    assert row[8:11] == (39, 39, 39)  # passe 39 s après la minute affichée
