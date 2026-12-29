@@ -237,12 +237,14 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   jours de service terminés les plus récents ayant des passages tram, écarte les courses annulées, les
   arrêts ignorés, les arrivées au terminus et les écarts au-delà de ±30 min, puis rattache chaque passage
   au départ de référence le plus proche à 2 min près au plus (au plus un passage par jour et par départ).
+  Les départs de référence viennent du jour le plus récent, complété par les quatre précédents du même type :
+  une panne d'un jour n'efface donc rien.
   Le résultat remplace le type dans `typical_delays` en une transaction. L'heure réelle retenue est la
   dernière estimation publiée par la TaM avant le passage.
 - **Affichage** : sous 3 jours observés, seul l'horaire prévu est affiché (aucun nuage ni médiane) ; entre
   3 et 9 jours, les bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 »
   (10e et 90e centiles), toujours arrondi vers le bas à la minute. Pour le type du jour courant, les
-  départs prévus du jour (`tram_schedule`) complètent les horaires encore sans historique.
+  départs affichés sont ceux de l'horaire publié (`tram_schedule`), chacun avec son historique s'il existe.
 - **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
   dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
   ```sql

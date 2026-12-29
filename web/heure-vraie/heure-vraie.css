@@ -8,6 +8,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -29,7 +30,8 @@ body {
   padding: 12px 24px calc(36px + env(safe-area-inset-bottom));
 }
 
-.vue button {
+/* :where : les styles propres à chaque bouton gardent la priorité. */
+:where(.vue button) {
   all: unset;
   cursor: pointer;
   box-sizing: border-box;

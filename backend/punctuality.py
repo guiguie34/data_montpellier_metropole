@@ -31,10 +31,10 @@ DAY_TYPE_LABELS = {
     "week": "Semaine scolaire",
     "week_break": "Semaine de vacances",
     "week_summer": "Semaine d’été",
-    "saturday": "Samedi scolaire",
+    "saturday": "Samedi hors vacances",
     "saturday_break": "Samedi de vacances",
     "saturday_summer": "Samedi d’été",
-    "sunday": "Dimanche scolaire",
+    "sunday": "Dimanche hors vacances",
     "sunday_break": "Dimanche de vacances",
     "sunday_summer": "Dimanche d’été",
     "holiday": "Jour férié",
@@ -42,6 +42,7 @@ DAY_TYPE_LABELS = {
 
 MAX_DAYS_PER_TYPE = 30
 MATCH_WINDOW_MIN = 2
+REFERENCE_DAYS = 5
 MAX_ABS_DELAY_S = 30 * 60
 MIN_DAYS_FOR_STATS = 3
 
@@ -193,6 +194,20 @@ def match_day_passages(
     return matched
 
 
+def reference_minutes(days: list[list[tuple[int, int, str]]]) -> list[int]:
+    """Départs habituels : ceux du jour le plus récent, complétés par les jours juste avant.
+
+    Un seul jour ne suffit pas : une panne du collecteur ou une course supprimée effacerait des départs.
+    """
+    minutes: list[int] = []
+    for passages in days:
+        known = list(minutes)
+        for minute in sorted({m for m, _, _ in passages}):
+            if all(abs(minute - other) > MATCH_WINDOW_MIN for other in known):
+                minutes.append(minute)
+    return sorted(minutes)
+
+
 def compute_day_type_delays(day_type: str, passages: list[tuple]) -> list[tuple]:
     """Agrège les passages d'un type de jour en lignes prêtes pour `typical_delays`."""
     if day_type not in DAY_TYPE_LABELS:
@@ -215,10 +230,10 @@ def compute_day_type_delays(day_type: str, passages: list[tuple]) -> list[tuple]
             continue
         grouped[station_id, line_id, headsign][service_day].append((p_min, delay_s, trip_id))
 
+    recent = sorted({day for by_day in grouped.values() for day in by_day}, reverse=True)[:REFERENCE_DAYS]
     result: list[tuple] = []
     for (station_id, line_id, headsign), by_day in sorted(grouped.items()):
-        ref_day = max(by_day)
-        ref_minutes = sorted({m for m, _, _ in by_day[ref_day]})
+        ref_minutes = reference_minutes([by_day[day] for day in recent if day in by_day])
         buckets: dict[int, list[tuple[date, int]]] = {m: [] for m in ref_minutes}
 
         for day in sorted(by_day):
@@ -348,7 +363,6 @@ def build_station_payload(
     by_type: dict[str, dict[tuple[str, str], dict[int, list]]] = defaultdict(
         lambda: defaultdict(dict)
     )
-    date_set: set[str] = set()
 
     for row in rows:
         day_type = row["day_type"]
@@ -360,7 +374,6 @@ def build_station_payload(
             by_type[day_type][line_id, headsign][minute] = [minute, days_count]
             continue
         obs_iso = [d.isoformat() for d in row["observed_on"]]
-        date_set.update(obs_iso)
         by_type[day_type][line_id, headsign][minute] = [
             minute,
             days_count,
@@ -371,19 +384,21 @@ def build_station_payload(
             obs_iso,
         ]
 
-    # Pour le type du jour courant, complète avec les départs prévus absents de l'historique.
+    # Aujourd'hui, l'horaire publié fait foi : chaque départ prévu reçoit l'historique du même départ.
     if today_type is not None and today_schedule:
-        target = by_type[today_type]
+        history = by_type[today_type]
+        planned: dict[tuple[str, str], dict[int, list]] = {}
         for line_id, headsign, minutes in today_schedule:
-            series = target[line_id, headsign]
-            existing = list(series)
-            for minute in minutes:
-                m = int(minute)
-                if not any(abs(m - prev) <= 1 for prev in existing):
-                    series[m] = [m, 0]
-                    existing.append(m)
+            known = history.get((line_id, headsign), {})
+            matched = match_day_passages(sorted(minutes), [(m, m, "") for m in sorted(known)])
+            planned[line_id, headsign] = {
+                m: [m, *known[matched[m]][1:]] if m in matched else [m, 0] for m in minutes
+            }
+        by_type[today_type] = planned
 
-    dates = sorted(date_set)
+    dates = sorted(
+        {iso for series in by_type.values() for deps in series.values() for d in deps.values() if len(d) > 2 for iso in d[6]}
+    )
     date_index = {iso: idx for idx, iso in enumerate(dates)}
 
     types_out: dict[str, list[dict]] = {}

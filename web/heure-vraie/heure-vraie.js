@@ -344,6 +344,7 @@ async function loadStation(station, { preserveChoice = false } = {}) {
 }
 
 function selectStation(station) {
+  closeSearch();
   state.headsign = null;
   loadStation(station, { preserveChoice: false });
 }

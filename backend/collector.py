@@ -1736,6 +1736,7 @@ class Collector:
             excluded = await db.load_excluded_days(self.pool)
             all_days = await db.load_completed_trip_days(self.pool, today_service)
 
+            line_ids = await db.load_tram_line_ids(self.pool)
             by_type: dict[str, list[date]] = {dt: [] for dt in punctuality.DAY_TYPES}
             for day in all_days:
                 if day in excluded or punctuality.is_auto_excluded(day):
@@ -1755,17 +1756,19 @@ class Collector:
                     if candidates
                     else []
                 )
-                if chosen:
+                rows = []
+                # Une ligne à la fois : trente jours de toutes les lignes prendraient plus de 500 Mo.
+                for line_id in line_ids if chosen else ():
                     passages = await db.load_tram_passages_for_days(
                         self.pool,
                         chosen,
+                        line_id,
                         max_abs_delay_s=punctuality.MAX_ABS_DELAY_S,
                     )
-                    rows = await asyncio.to_thread(
+                    rows += await asyncio.to_thread(
                         punctuality.compute_day_type_delays, day_type, passages
                     )
-                else:
-                    rows = []
+                    del passages
                 await db.replace_typical_delays(self.pool, day_type, rows)
 
             await self._record_status("ponctualite", started, True, None, continuous=False)

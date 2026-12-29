@@ -545,3 +545,39 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
             await db.close_pool(pool, timeout=2.0)
 
     run_async(scenario())
+
+
+def test_a_nearly_empty_day_does_not_erase_departures():
+    """Collecteur en panne le dernier jour : les départs des jours précédents restent."""
+    days = [date(2027, 1, 11) + timedelta(days=i) for i in range(4)]
+    passages = []
+    for i, day in enumerate(days):
+        for minute in (480, 484, 488) if i < 3 else (484,):
+            at = paris_dt(day, minute // 60, minute % 60)
+            passages.append((day, f"{i}-{minute}", "S", "1", "1", "Mosson", at, at + timedelta(seconds=60)))
+    rows = punctuality.compute_day_type_delays("week", passages)
+    assert [(r[4], r[10]) for r in rows] == [(480, 3), (484, 4), (488, 3)]
+
+
+def test_reference_departures_forget_an_old_timetable_and_never_double():
+    days = [date(2027, 1, 4) + timedelta(days=i) for i in range(5)] + [date(2027, 1, 11 + i) for i in range(3)]
+    passages = []
+    for i, day in enumerate(days):
+        for minute in (480, 500) if i < 3 else (481,):
+            at = paris_dt(day, minute // 60, minute % 60)
+            passages.append((day, f"{i}-{minute}", "S", "1", "1", "Mosson", at, at))
+    rows = punctuality.compute_day_type_delays("week", passages)
+    assert [(r[4], r[10]) for r in rows] == [(481, 8)]
+
+
+def test_today_follows_the_published_timetable():
+    """Horaire décalé de 2 min : un seul départ, à l'heure d'aujourd'hui, avec son historique."""
+    row = {"day_type": "week", "line_id": "1", "headsign": "Mosson", "typical": 60, "early": 0, "late": 120,
+           "days": 3, "delays": [0, 60, 120], "observed_on": [date(2027, 1, d) for d in (11, 12, 13)]}
+    rows = [{**row, "planned_minute": 480}, {**row, "planned_minute": 600}]
+    out = punctuality.build_station_payload(
+        "S", rows, date(2027, 1, 14), [(date(2026, 12, 19), date(2027, 1, 4)), (date(2027, 2, 6), date(2027, 2, 22))],
+        today_schedule=[["1", "Mosson", [482, 490]]],
+    )
+    [series] = out["types"]["week"]
+    assert series["departures"] == [[482, 3, 60, 0, 120, [0, 60, 120], [0, 1, 2]], [490, 0]]

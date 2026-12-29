@@ -640,6 +640,12 @@ async def load_completed_trip_days(
     return [row["service_day"] for row in rows]
 
 
+async def load_tram_line_ids(pool: asyncpg.Pool, *, timeout: float = 30.0) -> list[str]:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT id FROM lines WHERE mode = 'tram' ORDER BY id", timeout=timeout)
+    return [row["id"] for row in rows]
+
+
 async def filter_days_with_tram_passages(
     pool: asyncpg.Pool,
     candidate_days: list[date],
@@ -693,11 +699,12 @@ async def filter_days_with_tram_passages(
 async def load_tram_passages_for_days(
     pool: asyncpg.Pool,
     days: list[date],
+    line_id: str,
     *,
     max_abs_delay_s: int = 1800,
     timeout: float = 60.0,
 ) -> list[tuple]:
-    """Passages tram exploitables pour ces jours, hors terminus, annulés, ignorés et aberrants."""
+    """Passages exploitables d'une ligne pour ces jours, hors terminus, annulés, ignorés et aberrants."""
     if not days:
         return []
     min_day, max_day = min(days), max(days)
@@ -727,6 +734,7 @@ async def load_tram_passages_for_days(
                 WHERE p.service_day = ANY($1::date[])
                   AND p.service_day >= $2
                   AND p.service_day <= $3
+                  AND t.line_id = $5
                   AND l.mode = 'tram'
                   AND NOT t.canceled
                   AND t.headsign IS NOT NULL
@@ -753,6 +761,7 @@ async def load_tram_passages_for_days(
             min_day,
             max_day,
             float(max_abs_delay_s),
+            line_id,
             timeout=timeout,
         )
     return [
