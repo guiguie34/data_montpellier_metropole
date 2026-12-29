@@ -1,5 +1,6 @@
 """Décodage des flux GTFS-RT de la TaM en structures JSON simples."""
 
+import logging
 import math
 from collections import defaultdict
 from statistics import median
@@ -10,6 +11,8 @@ from .fleet import model_of
 from .gtfs import Network
 from .habits import Habits, track_key
 from .motion import DEFAULT_DWELL_S, Move, foresee, take_turns
+
+log = logging.getLogger(__name__)
 
 # Au-delà, la position est trop ancienne pour être affichée.
 MAX_POSITION_AGE_S = 600
@@ -166,9 +169,15 @@ def movement(v, trip_update, network: Network, dwell_of=None, habits=None) -> Mo
     position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
     move = foresee(trip.route, position, predictions, dwell_of)
     if move and habits:
-        still = habits.still(v.trip.trip_id, move.distance, v.timestamp)
-        key = track_key(trip.line_id, trip.route)
-        move.advances = habits.advances(key, move.distance, v.position.speed, still)
+        try:
+            still = habits.still(v.trip.trip_id, move.distance, v.timestamp)
+            key = track_key(trip.line_id, trip.route)
+            move.advances = habits.advances(key, move.distance, v.position.speed, still)
+        except Exception:
+            # Ce tram suit les prévisions ; les autres véhicules ne doivent pas en pâtir.
+            if not habits.has_failed:
+                habits.has_failed = True
+                log.exception("Allure apprise inutilisable pour la course %s", v.trip.trip_id)
     return move
 
 

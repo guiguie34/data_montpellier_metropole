@@ -4,11 +4,20 @@ Un tram vu ici, à cette vitesse et arrêté depuis tant de secondes : on cherch
 dans la même situation et on regarde où ils étaient ensuite (méthode des plus proches voisins).
 """
 
+import math
 from itertools import groupby
 
 import numpy as np
 
-from .motion import MAX_EXTRAPOLATION_S, MAX_VEHICLE_OFFSET_M, STEP_S, Route, Track, _meters
+from .motion import (
+    MAX_EXTRAPOLATION_S,
+    MAX_SPEED,
+    MAX_VEHICLE_OFFSET_M,
+    STEP_S,
+    Route,
+    Track,
+    _meters,
+)
 
 NEIGHBORS = 15
 WINDOW_M = 60  # on ne compare qu'à des trams vus à cette distance au plus
@@ -17,7 +26,7 @@ DISTANCE_SCALE_M = 15
 SPEED_SCALE = 1.5  # m/s
 STILL_SCALE_S = 12
 HORIZON_SCALE_S = 2
-MAX_SPEED = 15  # au-delà, les trams se ressemblent
+FAST = 15  # m/s ; au-delà, les trams se ressemblent
 MAX_STILL_S = 60
 TOO_DIFFERENT = 9  # écart total au-delà duquel le dernier voisin ne ressemble plus
 STILL_M = 15  # déplacement en dessous duquel un tram n'a pas bougé (imprécision de la position)
@@ -88,7 +97,9 @@ def _examples(run: list) -> list:
             horizon = later - time
             if horizon > MAX_EXTRAPOLATION_S:
                 break
-            if horizon >= MIN_HORIZON_S:
+            # Plus vite que le plus rapide des trams : l'une des deux positions est fausse.
+            possible = further - distance <= MAX_SPEED * horizon + STILL_M
+            if horizon >= MIN_HORIZON_S and possible:
                 result.append((distance, speed, still, horizon, further - distance))
     return result
 
@@ -123,6 +134,7 @@ class Habits:
         for key in {key for day in examples for key in day}:
             rows = np.concatenate([day[key] for day in examples if key in day])
             self.tracks[key] = rows[np.argsort(rows[:, 0], kind="stable")].T
+        self.has_failed = False  # une erreur déjà signalée ne l'est pas à chaque relevé
         self._since = {}  # {course: (distance, heure)} où le tram s'est arrêté
 
     def __len__(self) -> int:
@@ -140,7 +152,7 @@ class Habits:
 
     def advances(self, key: tuple, distance: float, speed: float, still: float) -> list | None:
         """Avance prévue toutes les STEP_S secondes, ou None si trop peu de trams se ressemblent."""
-        if key not in self.tracks:
+        if key not in self.tracks or not math.isfinite(speed):
             return None
         rows = self.tracks[key]
         low, high = np.searchsorted(rows[0], (distance - WINDOW_M, distance + WINDOW_M))
@@ -149,7 +161,7 @@ class Habits:
         distances, speeds, stills, horizons, advances = rows[:, low:high]
         gap = (
             ((distances - distance) / DISTANCE_SCALE_M) ** 2
-            + ((np.minimum(speeds, MAX_SPEED) - min(speed, MAX_SPEED)) / SPEED_SCALE) ** 2
+            + ((np.minimum(speeds, FAST) - min(speed, FAST)) / SPEED_SCALE) ** 2
             + ((np.minimum(stills, MAX_STILL_S) - min(still, MAX_STILL_S)) / STILL_SCALE_S) ** 2
         )
         wanted = np.arange(STEP_S, MAX_EXTRAPOLATION_S + 1, STEP_S)[:, None]

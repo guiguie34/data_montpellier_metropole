@@ -1,15 +1,18 @@
 import asyncio
+import math
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
 import numpy as np
 import pytest
+from google.transit import gtfs_realtime_pb2 as pb
 
 from backend import db, motion
 from backend.collector import Collector
 from backend.habits import Habits, learn, project_all, track_key
 from backend.motion import Move, Track
+from backend.realtime import movement
 from tests.test_punctuality import _fresh_pool, pg_url  # noqa: F401
 
 M = 1 / 80_527  # degrés de longitude pour un mètre à cette latitude
@@ -131,3 +134,34 @@ def test_collector_learns_from_the_last_days_and_keeps_working_without(pg_url):
             await pool.close()
 
     asyncio.run(scenario())
+
+
+def test_unreadable_speed_is_left_to_the_forecast():
+    habits = learned(passing(40))
+    assert habits.advances(KEY, 100, 10, 0) is not None
+    for speed in (math.nan, math.inf):
+        assert habits.advances(KEY, 100, speed, 0) is None
+
+
+def test_impossible_jumps_are_not_learned():
+    jumps = [
+        row
+        for i in range(40)
+        for row in ride(f"T{i}", [(0, 100, 10), (10, 2600, 10)], start=100_000 + 1000 * i)
+    ]
+    assert not learned(jumps)
+    expected = learned(passing(40)).advances(KEY, 100, 10, 0)
+    assert learned(passing(40) + jumps).advances(KEY, 100, 10, 0) == expected
+
+
+def test_an_unexpected_error_only_costs_the_learned_advance(caplog):
+    network = SimpleNamespace(trips={"T0": SimpleNamespace(line_id="1", route=ROUTE)})
+    vehicle = pb.VehiclePosition(timestamp=1000)
+    vehicle.trip.trip_id = "T0"
+    vehicle.position.latitude, vehicle.position.longitude = 43.6, 3.81
+    habits = learned(passing(40))
+    habits.tracks[KEY] = habits.tracks[KEY][:3]  # colonnes manquantes
+    for _ in range(3):
+        move = movement(vehicle, pb.TripUpdate(), network, None, habits)
+        assert move is not None and move.advances is None
+    assert caplog.text.count("Allure apprise inutilisable") == 1
