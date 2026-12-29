@@ -21,7 +21,7 @@ MAX_TURNS = 30  # attentes calculées au plus pour un même relevé
 
 MAX_SPEED = 19.0  # m/s, environ 70 km/h
 CRUISE_SPEED = 8.0  # vitesse supposée quand la prévision est inutilisable
-MIN_DWELL_S = 15
+DEFAULT_DWELL_S = 24  # arrêt à quai, faute de durées observées
 RAMP_S = 8  # durée d'une accélération ou d'un freinage
 MAX_EXTRAPOLATION_S = 90  # sans nouvelle position, le véhicule se fige
 
@@ -186,10 +186,11 @@ def match_route(pattern: tuple, tracks: list, project) -> Route | None:
     return best[1] if best else None
 
 
-def upcoming_stops(route: Route, predictions: list) -> list:
-    """Associe les prévisions aux arrêts : [(distance, arrivée, départ)].
+def upcoming_stops(route: Route, predictions: list, dwell_of=None) -> list:
+    """Associe les prévisions aux arrêts : [(distance, arrivée, départ, durée d'arrêt habituelle)].
 
-    `predictions` : [(stop_id, arrivée ou None, départ ou None)], dans l'ordre du parcours.
+    `predictions` : [(stop_id, arrivée ou None, départ ou None)], dans l'ordre du parcours ;
+    `dwell_of(stop_id)` : durée habituelle d'un arrêt, en secondes.
     """
     result = []
     end = len(route.stops)
@@ -197,7 +198,8 @@ def upcoming_stops(route: Route, predictions: list) -> list:
     for stop_id, arrival, departure in reversed(predictions):
         for i in range(end - 1, -1, -1):
             if route.stops[i][0] == stop_id:
-                result.append((route.stops[i][1], arrival, departure))
+                dwell = dwell_of(stop_id) if dwell_of else DEFAULT_DWELL_S
+                result.append((route.stops[i][1], arrival, departure, dwell))
                 end = i
                 break
     return result[::-1]
@@ -212,7 +214,7 @@ def locate(route: Route, lat: float, lon: float, stops: list, time: float) -> fl
         return candidates[0][0]
     # La voie passe plusieurs fois ici : on retient le passage juste avant le prochain arrêt.
     following = next(
-        (d for d, arrival, departure in stops if (departure or arrival or 0) >= time), None
+        (d for d, arrival, departure, _ in stops if (departure or arrival or 0) >= time), None
     )
     if following is not None:
         before = [c for c in candidates if c[0] <= following + AT_STOP_M]
@@ -226,7 +228,9 @@ def plan(distance: float, speed: float, time: float, stops: list) -> list:
     legs = []
     limit = time + MAX_EXTRAPOLATION_S
     rolling = speed > 1
-    for stop, arrival, departure in stops:
+    for stop, arrival, departure, dwell in stops:
+        # Pour un arrêt à venir, la TaM annonce la même heure d'arrivée et de départ.
+        announced = departure if departure and (not arrival or departure > arrival) else None
         if stop < distance - AT_STOP_M:
             continue
         if time >= limit:
@@ -240,10 +244,11 @@ def plan(distance: float, speed: float, time: float, stops: list) -> list:
             duration = max(min(duration, slowest), fastest, 1)
             legs.append((time, time + duration, distance, stop, not rolling, True))
             time += duration
-            dwell_until = max(departure or 0, time + MIN_DWELL_S)
+            dwell_until = max(announced, time) if announced else time + dwell
         else:
-            # Déjà à quai : il repart à l'heure prévue.
-            dwell_until = max(departure or 0, time + (0 if departure else MIN_DWELL_S))
+            # Déjà à quai : il repart après l'arrêt habituel, sauf s'il roule déjà au-delà.
+            leaving = announced or (arrival or time) + dwell
+            dwell_until = time if rolling else max(leaving, time)
             stop = max(stop, distance)
             legs.append((time, time, distance, distance, True, True))
         time = dwell_until
@@ -286,13 +291,20 @@ class Move:
 
     def __init__(self, route: Route, distance: float, time: float, legs: list):
         self.route, self.distance, self.time, self.legs = route, distance, time, legs
+        self.advances = None  # avance apprise toutes les STEP_S secondes, préférée aux étapes prévues
         self.waits = []  # [(début, durée)], du plus ancien au plus récent
 
     def at(self, time: float) -> float:
         for start, duration in reversed(self.waits):
             if time > start:
                 time = max(start, time - duration)
-        return distance_at(self.legs, self.distance, min(time, self.time + MAX_EXTRAPOLATION_S))
+        time = min(time, self.time + MAX_EXTRAPOLATION_S)
+        if self.advances is None:
+            return distance_at(self.legs, self.distance, time)
+        position = max(time - self.time, 0) / STEP_S
+        index = min(int(position), len(self.advances) - 2)
+        before, after = self.advances[index : index + 2]
+        return self.distance + before + (after - before) * min(position - index, 1)
 
     def sample(self, now: float) -> dict:
         """Distances prévues sur la voie toutes les STEP_S secondes, à partir de maintenant."""
@@ -301,16 +313,17 @@ class Move:
         return {
             "path": self.route.path_index,
             "backwards": self.route.backwards,
+            "learned": self.advances is not None,
             "start": start,
             "step": STEP_S,
             "distances": [round(self.at(t)) for t in times],
         }
 
 
-def foresee(route: Route, vehicle, predictions: list) -> Move | None:
+def foresee(route: Route, vehicle, predictions: list, dwell_of=None) -> Move | None:
     """`vehicle` : (lat, lon, vitesse en m/s, heure de la position) ; None s'il n'est pas sur la voie."""
     lat, lon, speed, time = vehicle
-    stops = upcoming_stops(route, predictions)
+    stops = upcoming_stops(route, predictions, dwell_of)
     distance = locate(route, lat, lon, stops, time)
     if distance is None:
         return None

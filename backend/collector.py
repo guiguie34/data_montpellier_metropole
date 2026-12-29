@@ -21,7 +21,7 @@ import redis.asyncio as aioredis
 from google.protobuf.message import DecodeError
 
 from . import context as ctx
-from . import db, events as ev, history, jobs, live, parameters, punctuality, realtime, sources
+from . import db, events as ev, habits, history, jobs, live, parameters, punctuality, realtime, sources
 from .crowding import CANCELED, Crowding
 from .download import MAX_GTFS_BYTES, https_only, open_zip
 from .gtfs import Network, check_tracks, load_network
@@ -44,6 +44,7 @@ LIVE_SUMMARY_S = 300  # résumé de tam-live dans le journal
 WEATHER_PERIOD_S = 3600
 SHOWS_PERIOD_S = 6 * 3600
 GTFS_MAX_AGE_S = 24 * 3600
+HABIT_DAYS = 7  # jours complets dont on apprend l'allure des trams : une semaine entière
 TRACKS_MAX_AGE_S = 7 * 86400
 VENUES_PERIOD_S = 30 * 86400
 RETRY_DELAYS_S = (5 * 60, 15 * 60, 60 * 60)
@@ -267,6 +268,7 @@ def _compute_live_payloads(
     updates_fresh: bool,
     now: float,
     params: parameters.Parameters = parameters.DEFAULTS,
+    learned: habits.Habits | None = None,
 ) -> tuple[dict | None, dict | None, dict | None]:
     """Exécute Crowding.refresh puis prépare les structures Redis (thread-safe)."""
     lengths = {
@@ -280,7 +282,9 @@ def _compute_live_payloads(
 
     vehicles_payload = None
     if vehicles_fresh and feed is not None:
-        v_list = realtime.vehicles(feed, updates, network, now, model_of=params.model_of)
+        v_list = realtime.vehicles(
+            feed, updates, network, now, model_of=params.model_of, habits=learned
+        )
         for vehicle in v_list:
             vehicle["crowding"] = crowding.on_board(vehicle["trip"], now)
             vehicle["why"] = crowding.why_on_board(vehicle["trip"], network, now)
@@ -348,6 +352,7 @@ class Collector:
         self.network: Network | None = None
         self.starts: dict[str, int] = {}
         self.tracker = history.PassageTracker(self.starts)
+        self.habits: habits.Habits | None = None  # None : trajectoires d'après les seules prévisions
         self.trains: dict[date, list] = {}
         self._sncf_feed = None
         self._sncf_feed_day: date | None = None
@@ -1417,6 +1422,7 @@ class Collector:
                 updates_fresh=updates_fresh,
                 now=now,
                 params=params_snap,
+                learned=self.habits,
             )
 
             self._live_vehicles = len(vehicles_payload["vehicles"]) if vehicles_payload is not None else 0
@@ -1773,6 +1779,42 @@ class Collector:
                 "ponctualite", started, False, short_error(err), continuous=False
             )
 
+    async def run_habits(self) -> None:
+        """Apprend l'allure habituelle des trams dans les positions des derniers jours."""
+        started = self.clock()
+        if self.pool is None or self.network is None or await self.check_lock() != "held":
+            await self._record_status(
+                "allures", started, False, "PostgreSQL ou réseau indisponible", continuous=False
+            )
+            return
+        try:
+            routes = {
+                trip_id: (trip.line_id, trip.route)
+                for trip_id, trip in self.network.trips.items()
+                if trip.route is not None
+            }
+            today = _utc(self.clock()).date()
+            learned = []
+            for line_id in await db.load_tram_line_ids(self.pool):
+                # Un jour et une ligne à la fois, pour ne pas charger toutes les positions en mémoire.
+                for back in range(HABIT_DAYS + 1):  # aujourd'hui compris
+                    positions = await db.load_line_positions(
+                        self.pool, today - timedelta(days=back), line_id
+                    )
+                    learned.append(await asyncio.to_thread(habits.learn, positions, routes))
+                    del positions
+            self.habits = await asyncio.to_thread(habits.Habits, learned)
+            log.info(
+                "Allure des trams apprise : %d exemples en %.0f s",
+                len(self.habits),
+                self.clock() - started,
+            )
+            await self._record_status("allures", started, True, None, continuous=False)
+        except Exception as err:
+            # L'apprentissage précédent, ou à défaut les prévisions, continue de servir.
+            log.warning("Apprentissage des allures impossible : %r", err)
+            await self._record_status("allures", started, False, short_error(err), continuous=False)
+
     async def maybe_run_punctuality_at_startup(self) -> bool:
         """Lance le calcul de ponctualité au démarrage si la table est vide ou en retard."""
         if self.pool is None or await self.check_lock() != "held":
@@ -2019,6 +2061,7 @@ class Collector:
         sched.add_daily("jour-service", 5, 0, self.refresh_service_day)
         sched.add_daily("matchs", 5, 0, lambda: self.run_matches(force=True))
         sched.add_daily("ponctualite", 5, 10, self.run_punctuality)
+        sched.add_daily("allures", 5, 20, self.run_habits)
         sched.add_daily("marches", 6, 0, lambda: self.run_fairs(force=True))
         sched.add_weekly("traces", 0, 4, 30, lambda: self.run_tracks(force=True))
         venues_cached = self._doc_cache.get("lieux")
@@ -2066,6 +2109,7 @@ class Collector:
             run_one("matchs", self.run_matches(force=False)),
             run_one("marches", self.run_fairs(force=False)),
             self.maybe_run_punctuality_at_startup(),
+            self.run_habits(),
             return_exceptions=True,
         )
 
