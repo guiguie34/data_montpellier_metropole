@@ -1,4 +1,4 @@
-/* Vue « Heure vraie » : même palette que la ville élastique, dessin épuré autour de l'horloge. */
+/* Vue « Ponctualité » : même palette que la ville élastique, dessin épuré autour de l'horloge. */
 :root {
   --bar-ground: #0b2a33;
   --bar-ink: #f3f1d6;
@@ -149,25 +149,12 @@ body {
   cursor: default;
 }
 
-#sens { align-items: stretch; }
-
-#sens button {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-
-#sens small {
-  font-size: 12.5px;
-  color: var(--g);
-}
-
 .terminus {
   margin: 24px 0 -12px;
   color: var(--g);
 }
 
-/* Prévu / heure vraie en grand */
+/* Prévu / heure habituelle en grand */
 .hero {
   display: flex;
   align-items: flex-end;
@@ -213,6 +200,13 @@ body {
   display: grid;
   place-items: center;
   font-size: 20px;
+}
+
+.fl #maintenant {
+  width: auto;
+  padding: 0 16px;
+  border-radius: 22px;
+  font-size: 14px;
 }
 
 .fl button:hover:not(:disabled) {

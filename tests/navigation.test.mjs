@@ -329,14 +329,14 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
   assert.equal(readStop('?arret=Corum', '/'), 'Corum');
   assert.equal(readStop('?arret=Corum', '/relief/'), 'Corum');
   assert.equal(readStop('?de=Gare+Saint-Roch', '/elastique/'), 'Gare Saint-Roch');
-  assert.equal(readStop('?arret=Corum', '/heure-vraie/'), 'Corum');
+  assert.equal(readStop('?arret=Corum', '/ponctualite/'), 'Corum');
   assert.equal(readStop('?vue=Place+de+l%27Europe', '/maquette/'), "Place de l'Europe");
   assert.equal(readStop('', '/'), null);
 
   assert.equal(tabHref('./', 'Corum', `${ORIGIN}/`), './?arret=Corum');
   assert.equal(tabHref('relief/', 'Corum', `${ORIGIN}/`), 'relief/?arret=Corum');
   assert.equal(tabHref('elastique/', 'Corum', `${ORIGIN}/`), 'elastique/?de=Corum');
-  assert.equal(tabHref('heure-vraie/', 'Corum', `${ORIGIN}/`), 'heure-vraie/?arret=Corum');
+  assert.equal(tabHref('ponctualite/', 'Corum', `${ORIGIN}/`), 'ponctualite/?arret=Corum');
   assert.equal(tabHref('maquette/', 'Corum', `${ORIGIN}/`), 'maquette/?vue=Corum');
   assert.equal(
     tabHref('../elastique/', 'Comédie & <script>', `${ORIGIN}/relief/`),
@@ -359,7 +359,7 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
     makeLink('./', true),
     makeLink('relief/'),
     makeLink('elastique/'),
-    makeLink('heure-vraie/'),
+    makeLink('ponctualite/'),
     makeLink('maquette/'),
   ];
   setStop('Odysseum', links, `${ORIGIN}/`);
@@ -367,7 +367,7 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
     './',
     'relief/?arret=Odysseum',
     'elastique/?de=Odysseum',
-    'heure-vraie/?arret=Odysseum',
+    'ponctualite/?arret=Odysseum',
     'maquette/?vue=Odysseum',
   ]);
   setStop(null, links, `${ORIGIN}/`);
@@ -375,7 +375,7 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
     './',
     'relief/',
     'elastique/',
-    'heure-vraie/',
+    'ponctualite/',
     'maquette/',
   ]);
 });
@@ -385,7 +385,7 @@ test('les cinq vues partagent la même barre et les mêmes règles de spéculati
     'index.html',
     'relief/index.html',
     'elastique/index.html',
-    'heure-vraie/index.html',
+    'ponctualite/index.html',
     'maquette/index.html',
   ];
 
@@ -399,7 +399,7 @@ test('les cinq vues partagent la même barre et les mêmes règles de spéculati
     assert.ok(nav, path);
     assert.ok(nav.includes('<span class="site-name">tramontpel</span>'), path);
     const tabs = [...nav.matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map((m) => m[1]);
-    assert.deepEqual(tabs, ['En direct', 'Relief', 'Élastique', 'Heure vraie', 'Maquette'], path);
+    assert.deepEqual(tabs, ['En direct', 'Relief', 'Élastique', 'Ponctualité', 'Maquette'], path);
     assert.ok(nav.indexOf('<span class="site-name">') < nav.indexOf('<a '), path);
     assert.equal(nav.match(/aria-current="page"/g)?.length, 1, path);
 
@@ -426,9 +426,9 @@ test('le programme de chaque vue est lisible par le navigateur', () => {
     'app.js',
     'relief/relief.js',
     'elastique/elastique.js',
-    'heure-vraie/heure-vraie.js',
-    'heure-vraie/format.js',
-    'heure-vraie/canvas.js',
+    'ponctualite/ponctualite.js',
+    'ponctualite/format.js',
+    'ponctualite/canvas.js',
     'maquette/maquette.js',
   ]) {
     const check = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: read(path), encoding: 'utf8' });

@@ -4,7 +4,7 @@ export const PARAM_BY_VIEW = {
   '/': 'arret',
   '/relief/': 'arret',
   '/elastique/': 'de',
-  '/heure-vraie/': 'arret',
+  '/ponctualite/': 'arret',
   '/maquette/': 'vue',
 };
 

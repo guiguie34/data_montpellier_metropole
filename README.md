@@ -181,7 +181,7 @@ Le backend est nécessaire : les flux TaM sont en Protobuf et n'autorisent pas l
 depuis un navigateur (pas de CORS). Le collecteur unique garantit que le nombre d'appels à la TaM ne
 dépend pas du nombre d'utilisateurs.
 
-Les cinq vues (`/`, `/relief/`, `/elastique/`, `/heure-vraie/`, `/maquette/`) partagent la même barre de navigation, écrite dans
+Les cinq vues (`/`, `/relief/`, `/elastique/`, `/ponctualite/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
 
 La vue « En direct » (`web/app.js`) orchestre cinq modules ES sans build : `web/corridors.js` (faisceaux de
@@ -225,9 +225,9 @@ minutes.
 
 Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
 
-## L'heure vraie
+## La ponctualité
 
-`/heure-vraie/` montre, pour un arrêt, une ligne de tram ou de Bustram, une direction et un type de jour,
+`/ponctualite/` montre, pour un arrêt, une ligne de tram ou de Bustram, une direction et un type de jour,
 à quelle heure la rame passe habituellement par rapport à l'horaire prévu (`/api/punctuality/{station_id}`).
 
 - **Dix types de jour jamais mélangés** : semaine, samedi et dimanche en période scolaire, petites vacances
@@ -255,7 +255,7 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   ON CONFLICT (day) DO UPDATE SET reason = EXCLUDED.reason;
   ```
 
-Adresse directe : `/heure-vraie/?arret=Corum`.
+Adresse directe : `/ponctualite/?arret=Corum`.
 
 ## La maquette 3D
 

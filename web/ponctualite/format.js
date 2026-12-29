@@ -1,4 +1,4 @@
-// Logique pure de la vue « Heure vraie » : formats, textes selon le nombre de jours et couleurs.
+// Logique pure de la vue « Ponctualité » : formats, textes selon le nombre de jours et couleurs.
 
 export const MIN_DAYS_FOR_STATS = 3;
 export const MIN_DAYS_FOR_9_OF_10 = 10;
@@ -61,7 +61,7 @@ export function recommendedMinute(plannedMinute, earlySeconds) {
   return plannedMinute + Math.floor(earlySeconds / 60);
 }
 
-/** Heure vraie médiane, arrondie à la minute la plus proche. */
+/** Heure habituelle médiane, arrondie à la minute la plus proche. */
 export function typicalMinute(plannedMinute, typicalSeconds) {
   return plannedMinute + Math.round(typicalSeconds / 60);
 }
@@ -91,9 +91,9 @@ export function parseDeparture(raw, dates = []) {
 
 /**
  * Règle d'affichage :
- * - < 3 jours : horaire prévu seul, pas de nuage ni d'heure vraie.
- * - 3 à 9 jours : heure vraie + nuage + bornes réelles (min/max), jamais « 9 jours sur 10 ».
- * - >= 10 jours : heure vraie + nuage + « 9 jours sur 10 » (10e et 90e centiles).
+ * - < 3 jours : horaire prévu seul, pas de nuage ni d'heure habituelle.
+ * - 3 à 9 jours : heure habituelle + nuage + bornes réelles (min/max), jamais « 9 jours sur 10 ».
+ * - >= 10 jours : heure habituelle + nuage + « 9 jours sur 10 » (10e et 90e centiles).
  */
 export function describeDeparture(dep) {
   const planned = formatMinute(dep.minute);
@@ -160,17 +160,14 @@ export function mainTermini({ termini, departures }) {
 }
 
 /**
- * Textes des boutons de sens d'une ligne : les terminus, puis le prochain arrêt. Sur une boucle, les deux
- * sens ont le même terminus : c'est alors le prochain arrêt qui les distingue.
+ * Textes des boutons de sens d'une ligne : ses terminus. Sur une boucle, les deux sens ont le même : c'est
+ * alors le prochain arrêt qui les distingue.
  */
 export function directionLabels(series, nameOf) {
   const ends = series.map((s) => mainTermini(s).map(nameOf).join(' · '));
   return series.map((s, i) => {
-    const next = nameOf(s.next);
-    if (!ends[i]) return { main: `Vers ${next}`, sub: 'prochain arrêt' };
-    return ends.filter((e) => e === ends[i]).length > 1
-      ? { main: `Vers ${next}`, sub: `terminus ${ends[i]}` }
-      : { main: ends[i], sub: ends[i] === next ? 'prochain arrêt' : `prochain arrêt ${next}` };
+    const alone = ends[i] && ends.filter((e) => e === ends[i]).length === 1;
+    return `Vers ${alone ? ends[i] : nameOf(s.next)}`;
   });
 }
 
@@ -215,6 +212,12 @@ export function nearestDepartureIndex(departures, targetMinute) {
     }
   }
   return best;
+}
+
+/** Premier départ pas encore passé, à son heure habituelle ; le dernier de la journée s'il n'en reste pas. */
+export function nextDepartureIndex(departures, now) {
+  const index = departures.findIndex((d) => typicalMinute(d.minute, d.hasStats ? d.typical : 0) >= now);
+  return index < 0 ? departures.length - 1 : index;
 }
 
 export function chooseDefaultDayType(payload) {

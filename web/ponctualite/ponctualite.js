@@ -1,4 +1,4 @@
-// Page « Heure vraie » : horaires habituels réels des trams et du Bustram par arrêt et type de jour.
+// Page « Ponctualité » : horaires habituels réels des trams et du Bustram par arrêt et type de jour.
 
 import { serviceHour } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
@@ -14,6 +14,7 @@ import {
   formatObservedDate,
   lineTone,
   nearestDepartureIndex,
+  nextDepartureIndex,
   normalizeSearch,
   parseDeparture,
   typicalMinute,
@@ -80,10 +81,11 @@ function setContentVisible(visible) {
   $('contenu').hidden = !visible;
 }
 
+/** Heure à garder en changeant de choix, ou null pour suivre l'heure actuelle. */
 function currentTargetMinute() {
   if (state.departures[state.index]) return state.departures[state.index].minute;
   if (!kept.moved && typeof kept.minute === 'number') return kept.minute;
-  return Math.round(serviceHour(Date.now()) * 60);
+  return null;
 }
 
 // ---------- Recherche d'arrêt ----------
@@ -219,12 +221,7 @@ function renderLinesAndDirections(series) {
 
   const labels = directionLabels(dirs, stationName);
   $('sens').replaceChildren(...dirs.map((dir, i) => {
-    const btn = el(
-      'button',
-      { type: 'button' },
-      el('span', { textContent: labels[i].main }),
-      el('small', { textContent: labels[i].sub }),
-    );
+    const btn = el('button', { type: 'button', textContent: labels[i] });
     btn.setAttribute('aria-pressed', String(dir.next === state.next));
     btn.addEventListener('click', () => {
       state.next = dir.next;
@@ -313,7 +310,9 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
 
   showStatus('');
   setContentVisible(true);
-  const idx = nearestDepartureIndex(state.departures, targetMinute);
+  const idx = targetMinute === null
+    ? nextDepartureIndex(state.departures, Math.floor(serviceHour(Date.now()) * 60))
+    : nearestDepartureIndex(state.departures, targetMinute);
   renderDeparture(idx, { resetCloud });
 }
 
@@ -416,6 +415,12 @@ function wireEvents() {
 
   $('av').addEventListener('click', () => renderDeparture(state.index - 1));
   $('ap').addEventListener('click', () => renderDeparture(state.index + 1));
+
+  $('maintenant').addEventListener('click', () => {
+    const { today, types } = state.payload;
+    if (types[today]?.length) state.dayType = today;
+    applySelection(null);
+  });
 
   $('jour-toggle').addEventListener('click', () => {
     const panel = $('jours-panel');
