@@ -39,9 +39,34 @@
   <link rel="stylesheet" href="sheets.css">
   <link rel="stylesheet" href="views.css">
   <link rel="modulepreload" href="app.js">
+  <script type="speculationrules">
+    {
+      "prerender": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "not": { "selector_matches": "[href*='maquette/']" } }
+          ]
+        },
+        "eagerness": "moderate"
+      }],
+      "prefetch": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "selector_matches": "[href*='maquette/']" }
+          ]
+        },
+        "eagerness": "moderate"
+      }]
+    }
+  </script>
 </head>
 <body>
   <nav class="views" aria-label="Vues">
+    <span class="site-name">tramontpel</span>
     <a href="./" aria-current="page">En direct</a>
     <a href="relief/">Relief</a>
     <a href="elastique/">Élastique</a>

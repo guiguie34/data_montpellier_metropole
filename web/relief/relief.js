@@ -1,6 +1,7 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
 import { follow } from '../motion.js';
+import { breathe, everyVisible, pageShown, recall, remember, whenVisible } from '../nav.js';
 import { Ridges } from './ridges.js';
 
 const REFRESH_MS = 10_000;
@@ -80,7 +81,8 @@ function daylight(date) {
 const sunAt = (hour) => (hour >= state.daylight[0] && hour < state.daylight[1] ? 'up' : 'down');
 
 /** Heure demandée dans l'adresse (?h=18), sinon rien : on suit le direct. */
-const asked = Number(new URLSearchParams(location.search).get('h'));
+const kept = recall();
+const asked = Number(new URLSearchParams(location.search).get('h')) || kept.hour;
 if (asked) {
   state.live = false;
   state.wanted = Math.max(DAY_START, Math.min(DAY_END, asked));
@@ -546,9 +548,18 @@ function say(text) {
 // ---------- Animation ----------
 
 let last = performance.now();
+let animation = 0;
 const toward = (from, to, rate, elapsed) => (reducedMotion ? to : from + (to - from) * (1 - Math.exp(-rate * elapsed)));
 
+function startLoop() {
+  if (!pageShown() || animation) return;
+  last = performance.now();
+  animation = requestAnimationFrame(frame);
+}
+
 function frame(time) {
+  animation = 0;
+  if (!pageShown()) return;
   const elapsed = Math.min(1, (time - last) / 1000);
   last = time;
   if (state.playing) {
@@ -586,7 +597,7 @@ function frame(time) {
   });
   moveTrams(elapsed);
   map.triggerRepaint();
-  requestAnimationFrame(frame);
+  animation = requestAnimationFrame(frame);
 }
 
 function play(on) {
@@ -657,6 +668,7 @@ async function start() {
   try {
     const loaded = new Promise((resolve) => { map.once('style.load', resolve); });
     const [network, relief] = await Promise.all([api('network'), api('relief'), loaded]);
+    await breathe();
     state.relief = relief;
     for (const line of network.lines) state.lines.set(line.id, line);
     const { bands } = relief;
@@ -674,15 +686,29 @@ async function start() {
     });
     state.stopPlaces = relief.stops.map(({ lon, lat }) => ridges.local([lon, lat]));
     setSun(firstSun);
-    setLine(null);
+    setLine(state.lines.has(kept.line) ? kept.line : null);
     showHour(asked ? state.wanted : currentHour());
     bindControls();
-    await refresh();
-    setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+    if (state.line) setLine(state.line); // les boutons viennent d'être créés
     const mode = new URLSearchParams(location.search).get('mode');
-    setMode(mode === 'chaleur' ? 'heat' : 'relief');
-    last = performance.now();
-    requestAnimationFrame(frame);
+    setMode(mode === 'chaleur' || (!mode && kept.mode === 'heat') ? 'heat' : 'relief');
+    if (kept.camera) map.jumpTo(kept.camera);
+    remember(() => ({
+      hour: state.live ? null : state.wanted,
+      sun: state.sun,
+      mode: state.mode,
+      line: state.line,
+      camera: { center: map.getCenter().toArray(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() },
+    }));
+    const onShow = () => {
+      if (!pageShown()) return;
+      map.resize();
+      startLoop();
+    };
+    document.addEventListener('prerenderingchange', onShow, { once: true });
+    document.addEventListener('visibilitychange', onShow);
+    everyVisible(REFRESH_MS, refresh);
+    whenVisible(onShow);
   } catch (error) {
     console.error(error);
     say('La maquette n’a pas pu se charger. Vérifiez la connexion, puis rechargez la page.');

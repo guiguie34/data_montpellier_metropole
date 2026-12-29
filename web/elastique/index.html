@@ -23,9 +23,34 @@
   <link rel="stylesheet" href="elastique.css">
   <link rel="stylesheet" href="../views.css">
   <link rel="modulepreload" href="elastique.js">
+  <script type="speculationrules">
+    {
+      "prerender": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "not": { "selector_matches": "[href*='maquette/']" } }
+          ]
+        },
+        "eagerness": "moderate"
+      }],
+      "prefetch": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "selector_matches": "[href*='maquette/']" }
+          ]
+        },
+        "eagerness": "moderate"
+      }]
+    }
+  </script>
 </head>
 <body>
   <nav class="views" aria-label="Vues">
+    <span class="site-name">tramontpel</span>
     <a href="../">En direct</a>
     <a href="../relief/">Relief</a>
     <a href="../elastique/" aria-current="page">Élastique</a>

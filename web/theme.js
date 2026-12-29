@@ -192,16 +192,30 @@ function setTheme(next) {
   for (const fn of listeners) fn(current);
 }
 
+function sync() {
+  const nextStored = readStored();
+  manual = nextStored !== null;
+  setTheme(nextStored ?? (media?.matches ? 'night' : 'day'));
+}
+
 applyDocument(current);
 
 media?.addEventListener('change', (event) => {
   if (!manual) setTheme(event.matches ? 'night' : 'day');
 });
+if (typeof addEventListener === 'function') {
+  addEventListener('storage', (event) => { if (event.key === STORAGE_KEY) sync(); });
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('prerenderingchange', sync);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+}
 
 export const theme = {
   get name() {
     return current;
   },
+  sync,
   toggle() {
     manual = true;
     const next = current === 'night' ? 'day' : 'night';

@@ -17,15 +17,54 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Le centre de Montpellier en 3D, la nuit">
   <meta name="twitter:card" content="summary_large_image">
+  <script>
+    // Lever et coucher du soleil approchés, en heure UTC : sans cela, la page s'ouvre claire la nuit puis s'assombrit.
+    (() => {
+      const now = new Date();
+      const day = (now - Date.UTC(now.getUTCFullYear(), 0, 0)) / 86_400_000;
+      const hour = now.getUTCHours() + now.getUTCMinutes() / 60;
+      const half = 6.1 - 1.57 * Math.cos((2 * Math.PI * (day + 10)) / 365);
+      document.documentElement.dataset.sun = Math.abs(hour - 11.74) < half ? 'up' : 'down';
+      try { // une heure choisie plus tôt dans la visite, voir remember() dans nav.js
+        const kept = JSON.parse(sessionStorage.getItem('vue:/relief/'));
+        if (kept?.hour && now - kept.at < 3_600_000) document.documentElement.dataset.sun = kept.sun;
+      } catch { /* stockage indisponible */ }
+    })();
+  </script>
   <link rel="icon" href="../icons/icon-192.png">
   <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="relief.css">
   <link rel="stylesheet" href="../views.css">
   <link rel="modulepreload" href="relief.js">
+  <script type="speculationrules">
+    {
+      "prerender": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "not": { "selector_matches": "[href*='maquette/']" } }
+          ]
+        },
+        "eagerness": "moderate"
+      }],
+      "prefetch": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "selector_matches": "[href*='maquette/']" }
+          ]
+        },
+        "eagerness": "moderate"
+      }]
+    }
+  </script>
 </head>
 <body>
   <nav class="views" aria-label="Vues">
+    <span class="site-name">tramontpel</span>
     <a href="../">En direct</a>
     <a href="../relief/" aria-current="page">Relief</a>
     <a href="../elastique/">Élastique</a>

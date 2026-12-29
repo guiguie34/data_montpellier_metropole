@@ -9,6 +9,7 @@ export const REACH = 165; // mètres dessinés par minute de trajet
 const COLUMNS = Math.floor((SHEET.east - SHEET.west) / SHEET.step) + 1;
 const ROWS = Math.floor((SHEET.south - SHEET.north) / SHEET.step) + 1;
 const NEAREST = 8;
+const BLOCK = 4; // côté, en points, des carrés où l'on cherche ensemble les arrêts proches
 const ANGLES = 360;
 const RINGS = 160;
 const PASSES = 3;
@@ -17,7 +18,8 @@ const FAR = 37_000;
 const FASTEST = 2500; // mètres par minute : pente minimale, pour que rien ne s'écrase en un trait
 const BLUR = [0,0.05,0.25,0.4,0.25,0.05,0];
 
-const radius = (ring) => FAR * (ring / RINGS) ** 1.6;
+const RADII = Float64Array.from({ length: RINGS + 2 }, (_, ring) => FAR * (ring / RINGS) ** 1.6);
+const radius = (ring) => RADII[ring];
 
 export class Sheet {
   /** `supports` : points de voie qui comptent comme des arrêts, voir tracks.js. */
@@ -37,21 +39,57 @@ export class Sheet {
     this.stations = stations;
     this.fix = new Float32Array(count); // retouche qui ramène les arrêts à leur temps exact
     this.table = new Float32Array(ANGLES * (RINGS + 1));
-    for (let n = 0; n < count; n += 1) {
-      const x = SHEET.west + (n % COLUMNS) * SHEET.step;
-      const y = SHEET.north + Math.floor(n / COLUMNS) * SHEET.step;
-      this.true.set([x, y], 2 * n);
-      // Les arrêts les plus proches, tenus dans l'ordre au fil de la lecture.
+    this.pulls = new Float64Array(count * NEAREST); // poids de chaque arrêt proche
+    for (let row = 0; row < ROWS; row += BLOCK) {
+      for (let column = 0; column < COLUMNS; column += BLOCK) this.closest(row, column);
+    }
+  }
+
+  /**
+   * Les arrêts les plus proches de chaque point d'un petit carré de la grille. Seuls ceux qui peuvent en
+   * faire partie sont comparés : ils sont choisis une fois, depuis le milieu du carré.
+   */
+  closest(top, left) {
+    const { stations, walks, near } = this;
+    const half = ((BLOCK - 1) * SHEET.step) / 2;
+    const middleX = SHEET.west + left * SHEET.step + half;
+    const middleY = SHEET.north + top * SHEET.step + half;
+    const gaps = new Float64Array(stations.length);
+    const least = new Float64Array(NEAREST).fill(Infinity);
+    for (let i = 0; i < gaps.length; i += 1) {
+      const dx = stations[i].x - middleX;
+      const dy = stations[i].y - middleY;
+      const gap = Math.sqrt(dx * dx + dy * dy);
+      gaps[i] = gap;
+      let k = NEAREST - 1;
+      if (gap >= least[k]) continue;
+      while (k > 0 && least[k - 1] > gap) { least[k] = least[k - 1]; k -= 1; }
+      least[k] = gap;
+    }
+    const limit = least[NEAREST - 1] + 2 * Math.SQRT2 * half + 1;
+    const ranks = [];
+    for (let i = 0; i < gaps.length; i += 1) if (gaps[i] <= limit) ranks.push(i);
+
+    const [bottom, right] = [Math.min(ROWS, top + BLOCK), Math.min(COLUMNS, left + BLOCK)];
+    for (let row = top; row < bottom; row += 1) for (let column = left; column < right; column += 1) {
+      const n = row * COLUMNS + column;
+      const x = SHEET.west + column * SHEET.step;
+      const y = SHEET.north + row * SHEET.step;
+      this.true[2 * n] = x;
+      this.true[2 * n + 1] = y;
+      // Tenus dans l'ordre au fil de la lecture.
       const base = n * NEAREST;
-      const { walks, near } = this;
       walks.fill(Infinity, base, base + NEAREST);
-      for (let i = 0; i < stations.length; i += 1) {
+      for (const i of ranks) {
         const walk = Math.sqrt((stations[i].x - x) ** 2 + (stations[i].y - y) ** 2) / WALK;
         let k = base + NEAREST - 1;
         if (walk >= walks[k]) continue;
         while (k > base && walks[k - 1] > walk) { walks[k] = walks[k - 1]; near[k] = near[k - 1]; k -= 1; }
         walks[k] = walk;
         near[k] = i;
+      }
+      for (let k = base; k < base + NEAREST; k += 1) {
+        this.pulls[k] = this.tram[near[k]] / (walks[k] * walks[k] + 0.5) ** 2;
       }
       this.weights[n] = 0.004 + Math.exp(-walks[base] / 1.5);
     }
@@ -63,7 +101,7 @@ export class Sheet {
     minutes.set(stopMinutes);
     this.supports.forEach((p, i) => { minutes[this.stops + i] = trackTime(p, origin, minutes); });
     this.origin = origin;
-    const { times, near, walks, table } = this;
+    const { times, near, walks, pulls, table } = this;
     for (let n = 0; n < times.length; n += 1) {
       // Une surface qui passe par les arrêts. Y ajouter la marche entre deux arrêts éloignerait les
       // arrêts eux-mêmes ; elle ne compte que loin de tout arrêt.
@@ -71,7 +109,7 @@ export class Sheet {
       let sum = 0;
       let total = 0;
       for (let k = n * NEAREST; k < (n + 1) * NEAREST; k += 1) {
-        const pull = this.tram[near[k]] / (walks[k] * walks[k] + 0.5) ** 2;
+        const pull = pulls[k];
         sum += pull * minutes[near[k]];
         total += pull;
       }
@@ -92,7 +130,7 @@ export class Sheet {
 
   /** Retouche locale : ce qui sépare encore chaque arrêt de son temps, étalé autour de lui. */
   settle(minutes) {
-    const { fix, near, walks, stations } = this;
+    const { fix, near, pulls, stations } = this;
     fix.fill(0);
     const rest = new Float32Array(stations.length);
     for (let pass = 0; pass < PASSES; pass += 1) {
@@ -101,7 +139,7 @@ export class Sheet {
         let sum = 0;
         let total = 0.02;
         for (let k = n * NEAREST; k < (n + 1) * NEAREST; k += 1) {
-          const pull = this.tram[near[k]] / (walks[k] * walks[k] + 0.5) ** 2;
+          const pull = pulls[k];
           sum += pull * rest[near[k]];
           total += pull;
         }

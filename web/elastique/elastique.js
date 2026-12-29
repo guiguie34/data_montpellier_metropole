@@ -1,4 +1,5 @@
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
+import { askedStop, breathe, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
 import { Drawing, unfold } from './draw.js';
 import { Journeys } from './journeys.js';
 import { REACH, SHEET, Sheet } from './sheet.js';
@@ -19,13 +20,14 @@ const colors = { ramp: RAMP.map(rgb), ink: rgb(INK), beyond: rgb(INK) };
 const white = [1, 1, 1];
 
 const asked = new URLSearchParams(location.search);
+const kept = recall();
 const state = {
   origin: null, // { x, y, name, station }
-  hour: Number(asked.get('h')) || null,
-  live: !asked.get('h'),
-  tramOnly: asked.has('trams'),
-  wait: asked.has('attente'), // compter l'attente moyenne au départ, ou partir juste à temps
-  pull: asked.has('vraie') ? 0 : 1,
+  hour: Number(asked.get('h')) || kept.hour || null,
+  live: !asked.get('h') && !kept.hour,
+  tramOnly: asked.has('trams') || Boolean(kept.tramOnly),
+  wait: asked.has('attente') || Boolean(kept.wait), // compter l'attente moyenne au départ, ou partir juste à temps
+  pull: asked.has('vraie') || kept.pull === 0 ? 0 : 1,
   round: 0, // part d'anneaux ronds, qui suit l'étirement en douceur
   minutes: null,
   playing: false,
@@ -469,12 +471,14 @@ function flushOrigin() {
   const [x, y] = state.pending;
   state.pending = null;
   setOrigin(x, y);
+  setStop(null);
 }
 
 function leaveFrom(station) {
   state.hover = null;
   state.chosen = null;
   setOrigin(station.x, station.y, station);
+  setStop(station.name);
   centre();
   drawProfile();
 }
@@ -584,6 +588,12 @@ function centre() {
   dirty = true;
 }
 
+/** Cadrage de l'ouverture : celui de la dernière visite, sauf si un autre arrêt a été choisi depuis. */
+function open() {
+  centre();
+  if (kept.view && !kept.moved) Object.assign(state.view, kept.view);
+}
+
 function resize() {
   const { view } = state;
   const box = $('stage').getBoundingClientRect();
@@ -613,7 +623,17 @@ function render() {
 
 let last = performance.now();
 let played = 0;
+let animation = 0;
+
+function startLoop() {
+  if (!pageShown() || animation) return;
+  last = performance.now();
+  animation = requestAnimationFrame(frame);
+}
+
 function frame(time) {
+  animation = 0;
+  if (!pageShown()) return;
   const elapsed = Math.min(0.05, (time - last) / 1000);
   last = time;
   flushOrigin();
@@ -630,7 +650,7 @@ function frame(time) {
     send();
   }
   if (dirty) { dirty = false; render(); }
-  requestAnimationFrame(frame);
+  animation = requestAnimationFrame(frame);
 }
 
 async function start() {
@@ -653,12 +673,17 @@ async function start() {
     });
     for (const [pattern] of times.trips) for (const stop of times.patterns[pattern].stops) stations[stop].passages += 1;
     byImportance = [...stations].sort((a, b) => b.passages - a.passages);
+    await breathe();
     journeys = new Journeys(times, stations, (id) => lines.get(id).mode === 'tram');
-    tracks = network.lines.filter((l) => l.mode === 'tram').flatMap((l) => {
-      return l.paths.map((path) => Object.assign(
-        new Track(l.id, path.map(local), stations, served(l.id)), { color: rgb(l.color) },
-      ));
-    });
+    tracks = [];
+    for (const line of network.lines.filter((l) => l.mode === 'tram')) {
+      const color = rgb(line.color);
+      for (const path of line.paths) {
+        await breathe();
+        tracks.push(Object.assign(new Track(line.id, path.map(local), stations, served(line.id)), { color }));
+      }
+    }
+    await breathe();
     sheet = new Sheet(stations, supports(tracks));
     stops = sheet.times.length;
     for (const track of tracks) {
@@ -668,28 +693,54 @@ async function start() {
     }
     streets = stops + stations.length;
     [shown, target, speed] = Array.from({ length: 3 }, () => new Float32Array(4 * (streets + STREETS)));
+    await breathe();
     drawing = new Drawing($('city'), sheet, city);
     strokes = Object.fromEntries(['minor', 'medium', 'major'].map((kind) => [kind, drawing.lines(city[kind].map(unfold))]));
     for (const track of tracks) track.lines = drawing.lines();
 
+    await breathe();
     bindControls();
     bindStage();
     new ResizeObserver(resize).observe($('stage'));
     resize();
     state.hour = Math.max(DAY_START, Math.min(DAY_END, state.hour ?? serviceHour(Date.now())));
-    const first = stations.find((s) => s.name === asked.get('de')) ?? stations.find((s) => s.name === 'Comédie') ?? byImportance[0];
-    // On ouvre sur la vraie carte, qui s'étire aussitôt.
+    const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+    const matched = askedStop
+      ? (stations.find((s) => s.name === askedStop)
+        ?? stations.find((s) => plain(s.name) === plain(askedStop)))
+      : null;
+    // Le départ peut être un point quelconque de la ville, pas seulement un arrêt.
+    const left = kept.origin && !kept.moved ? { ...kept.origin, station: stations.find((s) => s.name === kept.origin.stop) } : null;
+    const first = matched ?? left ?? stations.find((s) => s.name === 'Comédie') ?? byImportance[0];
+    if (matched) setStop(matched.name);
+    // On ouvre sur la vraie carte, qui s'étire aussitôt à l'affichage (pas pendant un prérendu).
     const { pull } = state;
     state.pull = 0;
-    setOrigin(first.x, first.y, first);
+    setOrigin(first.x, first.y, first === left ? left.station : first);
     shown.set(target);
     send();
-    centre();
+    open();
+    render();
+    dirty = false;
     state.pull = pull;
     $('message').hidden = true;
-    last = performance.now();
-    requestAnimationFrame(frame);
-    setTimeout(() => { aim(); drawProfile(); }, reducedMotion ? 0 : 700);
+    remember(() => ({
+      hour: state.live ? null : state.hour,
+      tramOnly: state.tramOnly,
+      wait: state.wait,
+      pull: state.pull,
+      origin: { x: state.origin.x, y: state.origin.y, stop: state.origin.station?.name },
+      view: { x: state.view.x, y: state.view.y, scale: state.view.scale },
+    }));
+    document.addEventListener('visibilitychange', () => { if (pageShown()) startLoop(); });
+    whenVisible(() => {
+      resize();
+      open();
+      render();
+      dirty = false;
+      startLoop();
+      setTimeout(() => { aim(); drawProfile(); }, reducedMotion ? 0 : 700);
+    });
   } catch (error) {
     console.error(error);
     $('message').textContent = 'La carte n’a pas pu se charger. Vérifiez la connexion, puis rechargez la page.';

@@ -49,6 +49,9 @@ function mixHex(a, b, t) {
   return `#${u.map((x, i) => Math.round(x + (v[i] - x) * t).toString(16).padStart(2, '0')).join('')}`;
 }
 
+// Ces images sont aussitôt relues : les dessiner hors de la carte graphique évite d'attendre à chacune.
+const READ_BACK = { willReadFrequently: true };
+
 function makeCanvas(width, height) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -66,7 +69,7 @@ function badgeImage(label, color, textColor, black = false) {
   const logical = 28;
   const size = logical * RATIO;
   const c = makeCanvas(size, size);
-  const g = c.getContext('2d');
+  const g = c.getContext('2d', READ_BACK);
   const cx = size / 2;
   const cy = size / 2;
   const r = BADGE_R * RATIO;
@@ -107,7 +110,7 @@ function noseImage(color) {
   const logical = 40;
   const size = logical * RATIO;
   const c = makeCanvas(size, size);
-  const g = c.getContext('2d');
+  const g = c.getContext('2d', READ_BACK);
   const cx = size / 2;
   const cy = size / 2;
   const r = BADGE_R * RATIO;
@@ -140,7 +143,7 @@ function stopPillImage(count, themeName) {
   const logicalW = Math.ceil((halfSpan + outerR + 3) * 2);
   const logicalH = Math.ceil((outerR + 3) * 2);
   const c = makeCanvas(logicalW * RATIO, logicalH * RATIO);
-  const g = c.getContext('2d');
+  const g = c.getContext('2d', READ_BACK);
   const cx = (logicalW * RATIO) / 2;
   const cy = (logicalH * RATIO) / 2;
   const h = halfSpan * RATIO;
