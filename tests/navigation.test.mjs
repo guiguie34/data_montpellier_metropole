@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
@@ -368,26 +368,11 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
   ]);
 });
 
-test('les quatre vues partagent la même barre, les mêmes règles de spéculation, pagereveal et les masques', () => {
-  const views = [
-    { path: 'index.html', prefix: '' },
-    { path: 'relief/index.html', prefix: '../' },
-    { path: 'elastique/index.html', prefix: '../' },
-    { path: 'maquette/index.html', prefix: '../' },
-  ];
-
-  // Masques alpha légers (< 30 Ko au total).
-  let maskBytes = 0;
-  for (const name of ['rafale-droite.png', 'rafale-gauche.png']) {
-    const size = statSync(new URL(name, web)).size;
-    assert.ok(size > 0 && size < 30_000, `${name} : ${size} o`);
-    maskBytes += size;
-  }
-  assert.ok(maskBytes < 30_000, `masques trop lourds : ${maskBytes} o`);
+test('les quatre vues partagent la même barre et les mêmes règles de spéculation', () => {
+  const views = ['index.html', 'relief/index.html', 'elastique/index.html', 'maquette/index.html'];
 
   const specs = new Set();
-  const reveals = new Set();
-  for (const { path, prefix } of views) {
+  for (const path of views) {
     const html = read(path);
     const head = html.slice(0, html.indexOf('</head>'));
 
@@ -400,10 +385,6 @@ test('les quatre vues partagent la même barre, les mêmes règles de spéculati
     assert.ok(nav.indexOf('<span class="site-name">') < nav.indexOf('<a '), path);
     assert.equal(nav.match(/aria-current="page"/g)?.length, 1, path);
 
-    // Préchargement des deux masques dans le head.
-    assert.ok(head.includes(`<link rel="preload" href="${prefix}rafale-droite.png" as="image" crossorigin>`), path);
-    assert.ok(head.includes(`<link rel="preload" href="${prefix}rafale-gauche.png" as="image" crossorigin>`), path);
-
     // Règles de spéculation identiques dans les quatre vues.
     const specMatch = head.match(/<script type="speculationrules">([\s\S]*?)<\/script>/);
     assert.ok(specMatch, `speculationrules absent de ${path}`);
@@ -411,22 +392,13 @@ test('les quatre vues partagent la même barre, les mêmes règles de spéculati
     assert.equal(parsed.prerender?.[0]?.eagerness, 'moderate', path);
     assert.equal(parsed.prefetch?.[0]?.eagerness, 'moderate', path);
     specs.add(specMatch[1]);
-
-    // Script pagereveal identique dans le head avant le premier affichage.
-    const revealMatch = [...head.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-      .map((m) => m[1])
-      .find((s) => s.includes('pagereveal'));
-    assert.ok(revealMatch, `pagereveal absent du head de ${path}`);
-    reveals.add(revealMatch);
   }
 
   assert.equal(specs.size, 1, 'les règles de spéculation doivent être identiques dans les 4 vues');
-  assert.equal(reveals.size, 1, 'le script pagereveal doit être identique dans les 4 vues');
 
-  // Les pages hors des quatre vues gardent le fondu court sans rafale.
+  // Les pages hors des quatre vues ne préparent rien d'avance.
   for (const extra of ['a-propos/index.html', 'mentions-legales/index.html']) {
     const html = read(extra);
-    assert.ok(!html.includes('pagereveal'), extra);
     assert.ok(!html.includes('speculationrules'), extra);
   }
 });

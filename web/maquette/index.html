@@ -19,8 +19,6 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="../icons/icon-192.png">
   <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="../rafale-droite.png" as="image" crossorigin>
-  <link rel="preload" href="../rafale-gauche.png" as="image" crossorigin>
   <link rel="stylesheet" href="maquette.css">
   <link rel="stylesheet" href="../views.css">
   <link rel="stylesheet" href="../sheets.css">
@@ -49,24 +47,6 @@
         "eagerness": "moderate"
       }]
     }
-  </script>
-  <script>
-    addEventListener('pagereveal', (e) => {
-      if (!e.viewTransition?.types) return;
-      const views = ['/', '/relief/', '/elastique/', '/maquette/'];
-      const norm = (u) => { const p = new URL(u, location.href).pathname.replace(/\/index\.html$/, '/'); return p.endsWith('/') ? p : `${p}/`; };
-      const to = views.indexOf(norm(location.href));
-      if (to < 0) return;
-      const fromUrl = globalThis.navigation?.activation?.from?.url || document.referrer;
-      if (!fromUrl) { e.viewTransition.types.add('rafale-droite'); return; }
-      let from = -1;
-      try {
-        const u = new URL(fromUrl, location.href);
-        if (u.origin === location.origin) from = views.indexOf(norm(u.href));
-      } catch {}
-      if (from < 0 || from === to) return;
-      e.viewTransition.types.add(to > from ? 'rafale-droite' : 'rafale-gauche');
-    });
   </script>
 </head>
 <body>

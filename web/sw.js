@@ -9,7 +9,7 @@ const SHELL = [
   './', 'relief/', 'elastique/', 'maquette/',
   'style.css', 'sheets.css', 'views.css',
   'relief/relief.css', 'elastique/elastique.css', 'maquette/maquette.css',
-  'nav.js', 'rafale-droite.png', 'rafale-gauche.png',
+  'nav.js',
   'vendor/archivo/archivo.woff2', 'manifest.webmanifest', 'icons/icon-192.png',
   'app.js', 'panel.js', 'corridors.js', 'theme.js', 'basemap.js', 'layers.js',
   'sheets.js', 'drawings.js', 'bus.js', 'motion.js', 'clock.js',
