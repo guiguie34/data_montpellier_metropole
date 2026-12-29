@@ -101,16 +101,13 @@ def test_day_types_cover_all_ten_kinds_and_keep_holidays_in_summer(caplog):
     assert not punctuality.is_auto_excluded(date(2027, 5, 2))
 
 
-def test_headsign_normalization_handles_line4_and_abbreviations():
-    assert punctuality.normalize_headsign("4", "Garcia Lorca A") == "Boucle A · par Observatoire"
-    assert punctuality.normalize_headsign("4", "Garcia Lorca B") == "Boucle B · par Les Aubes"
-    assert punctuality.normalize_headsign("4", "Gare Saint-Roch B") == "Gare Saint-Roch (boucle B)"
-    assert punctuality.normalize_headsign("1", "Gare Sud France") == "Gare Sud de France"
-    assert punctuality.normalize_headsign("A", "Pl. de L'Europe") == "Place de l’Europe"
-    assert punctuality.normalize_headsign("5", "Gres de Montp.") == "Grés de Montpellier"
-    assert punctuality.normalize_headsign("1", "Mosson") == "Mosson"
-    assert punctuality.normalize_headsign("1", "   ") is None
-    assert punctuality.normalize_headsign("1", None) is None
+def test_direction_comes_from_the_next_stop_even_on_a_loop():
+    assert punctuality.legs(["A", "B", "C"]) == [(0, "B", "C"), (1, "C", "C")]
+    # Boucle : le départ du terminus compte, l'arrivée au même terminus non.
+    assert punctuality.legs(["G", "B", "G"]) == [(0, "B", "G"), (1, "G", "G")]
+    # Deux quais du même arrêt à la suite ; course à un seul arrêt connu.
+    assert punctuality.legs(["A", "A", "B"]) == [(0, "B", "B"), (1, "B", "B")]
+    assert punctuality.legs(["A"]) == []
 
 
 # ---------- Rattachement ±2 min, trams rapprochés, unicité, minuit et changement d'heure ----------
@@ -122,17 +119,17 @@ def test_matching_within_2_min_closely_spaced_and_one_per_day():
 
     # Exact match gagne toujours : 483 (dist 0) va à 483, laissant 482 (dist 2) à 480.
     m1 = punctuality.match_day_passages(refs, [(482, 30, "tA"), (483, 90, "tB")])
-    assert m1 == {480: 30, 483: 90}
+    assert m1 == {480: (30, "tA"), 483: (90, "tB")}
 
     # Égalité parfaite (485 à 2 min de 483 et de 487) : choix déterministe (le plus tôt, 483), utilisé une seule fois.
     m2 = punctuality.match_day_passages([483, 487], [(485, 45, "tC")])
-    assert m2 == {483: 45}
+    assert m2 == {483: (45, "tC")}
     m2_rev = punctuality.match_day_passages([483, 487], [(485, 45, "tC")])
     assert m2_rev == m2
 
     # Deux passages le même jour proches d'un même départ : un jour compte AU PLUS une fois par départ.
     m3 = punctuality.match_day_passages([480], [(479, 10, "t1"), (481, 80, "t2")])
-    assert m3 == {480: 10}
+    assert m3 == {480: (10, "t1")}
 
     # Écart > 2 min (483 vs 480 = 3 min) : non rattaché.
     assert punctuality.match_day_passages([480], [(483, 15, "t3")]) == {}
@@ -170,24 +167,24 @@ def test_midnight_and_dst_transitions():
 def test_thresholds_2_vs_3_days_and_outliers():
     # 2 jours : typical/early/late doivent être None ; 3 jours : calculés.
     d1, d2, d3 = date(2027, 1, 11), date(2027, 1, 12), date(2027, 1, 13)
-    rows_two = [
-        (d1, "t1", "st1", "1", "1", "Mosson", paris_dt(d1, 8, 0), paris_dt(d1, 8, 1)),
-        (d2, "t2", "st1", "1", "1", "Mosson", paris_dt(d2, 8, 0), paris_dt(d2, 8, 3)),
-        # Écart aberrant (> 30 min) : doit être ignoré, donc ne compte pas comme 3e jour !
-        (d3, "t3", "st1", "1", "1", "Mosson", paris_dt(d3, 8, 0), paris_dt(d3, 8, 35)),
-    ]
-    res2 = punctuality.compute_day_type_delays("week", rows_two)
+    def trip(day, trip_id, delay_min):
+        at = paris_dt(day, 8, 0)
+        end = paris_dt(day, 8, 10)
+        return [(day, trip_id, "st1", at, at + timedelta(minutes=delay_min), False),
+                (day, trip_id, "st2", end, end, False)]
+
+    # Écart aberrant (> 30 min) : ignoré, donc ne compte pas comme 3e jour.
+    rows_two = trip(d1, "t1", 1) + trip(d2, "t2", 3) + trip(d3, "t3", 35)
+    res2 = punctuality.compute_day_type_delays("week", "1", rows_two)
     assert len(res2) == 1
-    assert res2[0][4] == 480
-    assert res2[0][7:11] == (None, None, None, 2)
+    assert res2[0][:6] == ("st1", "1", "st2", "st2", "week", 480)
+    assert res2[0][8:12] == (None, None, None, 2)
 
     # Ajoute un 3e jour valide (delay = +120 s) : passe le seuil des 3 jours.
-    rows_three = rows_two[:2] + [
-        (d3, "t3", "st1", "1", "1", "Mosson", paris_dt(d3, 8, 0), paris_dt(d3, 8, 2)),
-    ]
-    res3 = punctuality.compute_day_type_delays("week", rows_three)
+    rows_three = rows_two[:4] + trip(d3, "t3", 2)
+    res3 = punctuality.compute_day_type_delays("week", "1", rows_three)
     assert len(res3) == 1
-    typical, early, late, count = res3[0][7:11]
+    typical, early, late, count = res3[0][8:12]
     assert count == 3
     assert typical == 120
     assert early <= typical <= late
@@ -205,7 +202,7 @@ def test_migration_005_constraints(pg_url):
             await pool.execute(
                 """
                 INSERT INTO typical_delays
-                VALUES ('st1', '1', 'Mosson', 'week', 480, ARRAY[60, 120], ARRAY[$1::date, $2::date], NULL, NULL, NULL, 2)
+                VALUES ('st1', '1', 'st2', 'st2', 'week', 480, ARRAY[60, 120], ARRAY[$1::date, $2::date], NULL, NULL, NULL, 2)
                 """,
                 d,
                 d + timedelta(days=1),
@@ -215,7 +212,7 @@ def test_migration_005_constraints(pg_url):
                 await pool.execute(
                     """
                     INSERT INTO typical_delays
-                    VALUES ('st1', '1', 'Mosson', 'invalide', 480, ARRAY[60], ARRAY[$1::date], NULL, NULL, NULL, 1)
+                    VALUES ('st1', '1', 'st2', 'st2', 'invalide', 480, ARRAY[60], ARRAY[$1::date], NULL, NULL, NULL, 1)
                     """,
                     d,
                 )
@@ -224,7 +221,7 @@ def test_migration_005_constraints(pg_url):
                 await pool.execute(
                     """
                     INSERT INTO typical_delays
-                    VALUES ('st1', '1', 'Mosson', 'week', 485, ARRAY[60, 90], ARRAY[$1::date], NULL, NULL, NULL, 2)
+                    VALUES ('st1', '1', 'st2', 'st2', 'week', 485, ARRAY[60, 90], ARRAY[$1::date], NULL, NULL, NULL, 2)
                     """,
                     d,
                 )
@@ -233,7 +230,7 @@ def test_migration_005_constraints(pg_url):
                 await pool.execute(
                     """
                     INSERT INTO typical_delays
-                    VALUES ('st1', '1', 'Mosson', 'week', 490, ARRAY[60, 90], ARRAY[$1::date, $2::date], 75, 60, 90, 2)
+                    VALUES ('st1', '1', 'st2', 'st2', 'week', 490, ARRAY[60, 90], ARRAY[$1::date, $2::date], 75, 60, 90, 2)
                     """,
                     d,
                     d + timedelta(days=1),
@@ -444,7 +441,7 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                     """
                 )
                 assert row_s1 is not None
-                assert row_s1["headsign"] == "Gare Sud de France"
+                assert (row_s1["next_station"], row_s1["terminus"]) == ("s2", "s2")
                 assert row_s1["days"] == 30
                 assert excluded_day not in row_s1["observed_on"]
                 assert today not in row_s1["observed_on"]
@@ -454,12 +451,10 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                 assert await pool.fetchval("SELECT count(*) FROM typical_delays WHERE station = 's2'") == 0
                 g_station = next(s.id for s in col.network.stations.values() if s.name == "Garcia Lorca")
                 l4_rows = await pool.fetch(
-                    "SELECT headsign, planned_minute FROM typical_delays WHERE station = $1 AND line_id = '4'",
+                    "SELECT next_station, terminus, planned_minute FROM typical_delays WHERE station = $1 AND line_id = '4'",
                     g_station,
                 )
-                assert [(r["headsign"], r["planned_minute"]) for r in l4_rows] == [
-                    ("Boucle A · par Observatoire", 540)
-                ]
+                assert [tuple(r) for r in l4_rows] == [("obs", g_station, 540)]
 
                 # 1er mai exclu d'office : aucune ligne holiday générée à partir du 1er mai.
                 assert await pool.fetchval("SELECT count(*) FROM typical_delays WHERE day_type = 'holiday'") == 0
@@ -477,15 +472,15 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
 
                 # Panne lors d'une exécution ultérieure : ne vide pas typical_delays et journalise l'échec.
                 before_count = await pool.fetchval("SELECT count(*) FROM typical_delays")
-                orig_load = db.load_tram_passages_for_days
+                orig_load = db.load_line_passages
                 try:
                     async def boom(*args, **kwargs):
                         raise OSError("panne simulée")
 
-                    db.load_tram_passages_for_days = boom
+                    db.load_line_passages = boom
                     await col.run_punctuality()
                 finally:
-                    db.load_tram_passages_for_days = orig_load
+                    db.load_line_passages = orig_load
 
                 assert await pool.fetchval("SELECT count(*) FROM typical_delays") == before_count
                 assert (
@@ -517,12 +512,12 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                 week_series = data["types"]["week"]
                 assert len(week_series) == 1
                 deps_week = week_series[0]["departures"]
-                assert deps_week[0][0] == 480 and deps_week[0][1] == 30 and len(deps_week[0]) == 7
-                assert deps_week[1] == [500, 0]  # 08:20 prévu sans historique : pas de médiane
+                assert deps_week[0][0] == 480 and deps_week[0][1] == 30 and len(deps_week[0]) == 8
+                assert deps_week[1] == [500, 0, 0]  # 08:20 prévu sans historique : pas de médiane
 
-                # En week_break (2 jours observés) : pas de médiane dans l'API (tableau à 2 éléments).
+                # En week_break (2 jours observés) : pas de médiane dans l'API (tableau à 3 éléments).
                 deps_break = data["types"]["week_break"][0]["departures"]
-                assert deps_break == [[480, 2]]
+                assert deps_break == [[480, 2, 0]]
 
                 # ETag / 304.
                 not_mod = await client.get("/api/punctuality/s1", headers={"If-None-Match": etag})
@@ -554,9 +549,10 @@ def test_a_nearly_empty_day_does_not_erase_departures():
     for i, day in enumerate(days):
         for minute in (480, 484, 488) if i < 3 else (484,):
             at = paris_dt(day, minute // 60, minute % 60)
-            passages.append((day, f"{i}-{minute}", "S", "1", "1", "Mosson", at, at + timedelta(seconds=60)))
-    rows = punctuality.compute_day_type_delays("week", passages)
-    assert [(r[4], r[10]) for r in rows] == [(480, 3), (484, 4), (488, 3)]
+            passages.append((day, f"{i}-{minute}", "S", at, at + timedelta(seconds=60), False))
+            passages.append((day, f"{i}-{minute}", "T", at + timedelta(minutes=9), None, False))
+    rows = punctuality.compute_day_type_delays("week", "1", passages)
+    assert [(r[5], r[11]) for r in rows] == [(480, 3), (484, 4), (488, 3)]
 
 
 def test_reference_departures_forget_an_old_timetable_and_never_double():
@@ -565,22 +561,24 @@ def test_reference_departures_forget_an_old_timetable_and_never_double():
     for i, day in enumerate(days):
         for minute in (480, 500) if i < 3 else (481,):
             at = paris_dt(day, minute // 60, minute % 60)
-            passages.append((day, f"{i}-{minute}", "S", "1", "1", "Mosson", at, at))
-    rows = punctuality.compute_day_type_delays("week", passages)
-    assert [(r[4], r[10]) for r in rows] == [(481, 8)]
+            passages.append((day, f"{i}-{minute}", "S", at, at, False))
+            passages.append((day, f"{i}-{minute}", "T", at + timedelta(minutes=9), None, False))
+    rows = punctuality.compute_day_type_delays("week", "1", passages)
+    assert [(r[5], r[11]) for r in rows] == [(481, 8)]
 
 
 def test_today_follows_the_published_timetable():
     """Horaire décalé de 2 min : un seul départ, à l'heure d'aujourd'hui, avec son historique."""
-    row = {"day_type": "week", "line_id": "1", "headsign": "Mosson", "typical": 60, "early": 0, "late": 120,
+    row = {"day_type": "week", "line_id": "1", "next_station": "N", "terminus": "ancien", "typical": 60, "early": 0, "late": 120,
            "days": 3, "delays": [0, 60, 120], "observed_on": [date(2027, 1, d) for d in (11, 12, 13)]}
     rows = [{**row, "planned_minute": 480}, {**row, "planned_minute": 600}]
     out = punctuality.build_station_payload(
         "S", rows, date(2027, 1, 14), [(date(2026, 12, 19), date(2027, 1, 4)), (date(2027, 2, 6), date(2027, 2, 22))],
-        today_schedule=[["1", "Mosson", [482, 490]]],
+        today_schedule=[["1", "N", [[482, "T"], [490, "T"], [495, "U"]]]],
     )
     [series] = out["types"]["week"]
-    assert series["departures"] == [[482, 3, 60, 0, 120, [0, 60, 120], [0, 1, 2]], [490, 0]]
+    assert (series["next"], series["termini"]) == ("N", ["T", "U"])
+    assert series["departures"] == [[482, 3, 0, 60, 0, 120, [0, 60, 120], [0, 1, 2]], [490, 0, 0], [495, 0, 1]]
 
 
 def test_embedded_calendar_knows_the_ascension_bridge():
@@ -588,3 +586,44 @@ def test_embedded_calendar_knows_the_ascension_bridge():
     assert punctuality.punctuality_day_type(date(2027, 5, 6), holidays) == "holiday"
     assert punctuality.punctuality_day_type(date(2027, 5, 7), holidays) == "week_break"
     assert punctuality.punctuality_day_type(date(2027, 5, 10), holidays) == "week"
+
+
+def test_loop_directions_stay_apart_and_termini_of_a_same_way_come_together():
+    days = [date(2027, 1, 11 + i) for i in range(3)]
+    passages = []
+    for day in days:
+        for trip_id, start, stops in (
+            ("a", 480, "GXYG"),  # la boucle, dans un sens
+            ("b", 480, "GYXG"),  # et dans l'autre, à la même minute et avec le même terminus
+            ("c", 490, "GXY"),  # course plus courte, même sens que « a »
+        ):
+            for i, stop in enumerate(stops):
+                at = paris_dt(day, 8, 0) + timedelta(minutes=start - 480 + 5 * i)
+                passages.append((day, trip_id, stop, at, at + timedelta(seconds=60), False))
+    rows = punctuality.compute_day_type_delays("week", "4", passages)
+    assert [(r[2], r[3], r[5], r[11]) for r in rows if r[0] == "G"] == [
+        ("X", "G", 480, 3), ("X", "Y", 490, 3), ("Y", "G", 480, 3),
+    ]
+
+
+def test_a_missing_passage_does_not_invent_a_direction():
+    passages = []
+    for i in range(12):
+        day = date(2027, 1, 11 + i)
+        for j, stop in enumerate("ABC"):
+            at = paris_dt(day, 8, 5 * j)
+            if not (i == 4 and stop == "B"):
+                passages.append((day, "t", stop, at, at, False))
+    rows = punctuality.compute_day_type_delays("week", "1", passages)
+    assert [(r[0], r[2], r[11]) for r in rows] == [("A", "B", 11), ("B", "C", 11)]
+
+
+def test_a_trip_lost_on_the_way_does_not_invent_a_terminus():
+    day = date(2027, 1, 11)
+    passages = []
+    for n in range(50):
+        for j, stop in enumerate("ABCD" if n < 49 else "AB"):
+            at = paris_dt(day, 8, 0) + timedelta(minutes=10 * n + 2 * j)
+            passages.append((day, f"t{n:02}", stop, at, at, False))
+    rows = [r for r in punctuality.compute_day_type_delays("week", "1", passages) if r[0] == "A"]
+    assert [r[3] for r in rows] == ["D"] * 49 + [None]

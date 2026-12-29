@@ -1759,14 +1759,9 @@ class Collector:
                 rows = []
                 # Une ligne à la fois : trente jours de toutes les lignes prendraient plus de 500 Mo.
                 for line_id in line_ids if chosen else ():
-                    passages = await db.load_tram_passages_for_days(
-                        self.pool,
-                        chosen,
-                        line_id,
-                        max_abs_delay_s=punctuality.MAX_ABS_DELAY_S,
-                    )
+                    passages = await db.load_line_passages(self.pool, chosen, line_id)
                     rows += await asyncio.to_thread(
-                        punctuality.compute_day_type_delays, day_type, passages
+                        punctuality.compute_day_type_delays, day_type, line_id, passages
                     )
                     del passages
                 await db.replace_typical_delays(self.pool, day_type, rows)

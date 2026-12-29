@@ -70,18 +70,20 @@ export function typicalMinute(plannedMinute, typicalSeconds) {
 export function parseDeparture(raw, dates = []) {
   const minute = Number(raw[0]);
   const days = Number(raw[1]);
-  if (raw.length < 7 || days < MIN_DAYS_FOR_STATS) {
-    return { minute, days, hasStats: false };
+  const terminus = raw[2] ?? null; // rang dans la liste du sens, ou inconnu
+  if (raw.length < 8 || days < MIN_DAYS_FOR_STATS) {
+    return { minute, days, terminus, hasStats: false };
   }
-  const delays = raw[5].map(Number);
-  const obsDates = raw[6].map((idx) => dates[idx] ?? '');
+  const delays = raw[6].map(Number);
+  const obsDates = raw[7].map((idx) => dates[idx] ?? '');
   return {
     minute,
     days,
+    terminus,
     hasStats: true,
-    typical: Number(raw[2]),
-    early: Number(raw[3]),
-    late: Number(raw[4]),
+    typical: Number(raw[3]),
+    early: Number(raw[4]),
+    late: Number(raw[5]),
     delays,
     dates: obsDates,
   };
@@ -149,10 +151,27 @@ export function describeDeparture(dep) {
   };
 }
 
-export function directionLabel(headsign) {
-  if (headsign.startsWith('Boucle ')) return headsign;
-  if (headsign.startsWith('par ')) return `Boucle ${headsign}`;
-  return `Vers ${headsign}`;
+const MAIN_TERMINUS_SHARE = 0.1;
+
+/** Terminus à écrire sur le bouton d'un sens : ceux d'au moins un départ sur dix. */
+export function mainTermini({ termini, departures }) {
+  const counts = termini.map((_, i) => departures.filter((d) => d[2] === i).length);
+  return termini.filter((_, i) => counts[i] >= departures.length * MAIN_TERMINUS_SHARE);
+}
+
+/**
+ * Textes des boutons de sens d'une ligne : les terminus, puis le prochain arrêt. Sur une boucle, les deux
+ * sens ont le même terminus : c'est alors le prochain arrêt qui les distingue.
+ */
+export function directionLabels(series, nameOf) {
+  const ends = series.map((s) => mainTermini(s).map(nameOf).join(' · '));
+  return series.map((s, i) => {
+    const next = nameOf(s.next);
+    if (!ends[i]) return { main: `Vers ${next}`, sub: 'prochain arrêt' };
+    return ends.filter((e) => e === ends[i]).length > 1
+      ? { main: `Vers ${next}`, sub: `terminus ${ends[i]}` }
+      : { main: ends[i], sub: ends[i] === next ? 'prochain arrêt' : `prochain arrêt ${next}` };
+  });
 }
 
 export function formatObservedDate(iso) {

@@ -1,7 +1,8 @@
 CREATE TABLE typical_delays (
   station text NOT NULL,
   line_id text NOT NULL,
-  headsign text NOT NULL,
+  next_station text NOT NULL,
+  terminus text,
   day_type text NOT NULL,
   planned_minute smallint NOT NULL,
   delays integer[] NOT NULL,
@@ -10,7 +11,7 @@ CREATE TABLE typical_delays (
   early integer,
   late integer,
   days smallint NOT NULL,
-  PRIMARY KEY (station, line_id, headsign, day_type, planned_minute),
+  PRIMARY KEY (station, line_id, next_station, day_type, planned_minute),
   CHECK (day_type IN (
     'week', 'week_break', 'week_summer',
     'saturday', 'saturday_break', 'saturday_summer',

@@ -677,8 +677,6 @@ async def filter_days_with_tram_passages(
                     WHERE p.service_day = d
                       AND l.mode = 'tram'
                       AND NOT t.canceled
-                      AND t.headsign IS NOT NULL
-                      AND t.headsign <> ''
                       AND NOT p.skipped
                       AND p.planned_at IS NOT NULL
                       AND p.estimated_at IS NOT NULL
@@ -696,87 +694,33 @@ async def filter_days_with_tram_passages(
     return found[:limit]
 
 
-async def load_tram_passages_for_days(
-    pool: asyncpg.Pool,
-    days: list[date],
-    line_id: str,
-    *,
-    max_abs_delay_s: int = 1800,
-    timeout: float = 60.0,
+async def load_line_passages(
+    pool: asyncpg.Pool, days: list[date], line_id: str, *, timeout: float = 60.0
 ) -> list[tuple]:
-    """Passages exploitables d'une ligne pour ces jours, hors terminus, annulés, ignorés et aberrants."""
+    """Passages d'une ligne pour ces jours, course par course et dans l'ordre, hors courses annulées."""
     if not days:
         return []
-    min_day, max_day = min(days), max(days)
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            WITH trip_passages AS (
-                SELECT
-                    p.service_day,
-                    p.trip_id,
-                    s.station_id,
-                    t.line_id,
-                    l.name AS line_name,
-                    t.headsign,
-                    p.planned_at,
-                    p.estimated_at,
-                    MAX(COALESCE(p.planned_at, p.estimated_at))
-                        OVER (PARTITION BY p.service_day, p.trip_id) AS last_at
-                FROM passages p
-                JOIN trips t
-                  ON t.service_day = p.service_day
-                 AND t.trip_id = p.trip_id
-                JOIN lines l
-                  ON l.id = t.line_id
-                JOIN stops s
-                  ON s.id = p.stop_id
-                WHERE p.service_day = ANY($1::date[])
-                  AND p.service_day >= $2
-                  AND p.service_day <= $3
-                  AND t.line_id = $5
-                  AND l.mode = 'tram'
-                  AND NOT t.canceled
-                  AND t.headsign IS NOT NULL
-                  AND t.headsign <> ''
-                  AND NOT p.skipped
-                  AND (p.planned_at IS NOT NULL OR p.estimated_at IS NOT NULL)
-            )
-            SELECT
-                service_day,
-                trip_id,
-                station_id,
-                line_id,
-                line_name,
-                headsign,
-                planned_at,
-                estimated_at
-            FROM trip_passages
-            WHERE planned_at IS NOT NULL
-              AND estimated_at IS NOT NULL
-              AND COALESCE(planned_at, estimated_at) < last_at
-              AND ABS(EXTRACT(EPOCH FROM (estimated_at - planned_at))) <= $4
+            SELECT p.service_day, p.trip_id, s.station_id, p.planned_at, p.estimated_at, p.skipped
+            FROM passages p
+            JOIN trips t ON t.service_day = p.service_day AND t.trip_id = p.trip_id
+            JOIN stops s ON s.id = p.stop_id
+            WHERE p.service_day = ANY($1::date[])
+              AND p.service_day BETWEEN $2 AND $3
+              AND t.line_id = $4
+              AND NOT t.canceled
+              AND COALESCE(p.planned_at, p.estimated_at) IS NOT NULL
+            ORDER BY p.service_day, p.trip_id, COALESCE(p.planned_at, p.estimated_at), p.stop_id
             """,
             days,
-            min_day,
-            max_day,
-            float(max_abs_delay_s),
+            min(days),
+            max(days),
             line_id,
             timeout=timeout,
         )
-    return [
-        (
-            r["service_day"],
-            r["trip_id"],
-            r["station_id"],
-            r["line_id"],
-            r["line_name"],
-            r["headsign"],
-            r["planned_at"],
-            r["estimated_at"],
-        )
-        for r in rows
-    ]
+    return [tuple(row) for row in rows]
 
 
 async def replace_typical_delays(
@@ -800,7 +744,8 @@ async def replace_typical_delays(
                 columns=(
                     "station",
                     "line_id",
-                    "headsign",
+                    "next_station",
+                    "terminus",
                     "day_type",
                     "planned_minute",
                     "delays",
@@ -821,7 +766,8 @@ async def load_typical_delays(pool: asyncpg.Pool, station_id: str) -> list:
             """
             SELECT
                 line_id,
-                headsign,
+                next_station,
+                terminus,
                 day_type,
                 planned_minute,
                 delays,
@@ -832,7 +778,7 @@ async def load_typical_delays(pool: asyncpg.Pool, station_id: str) -> list:
                 days
             FROM typical_delays
             WHERE station = $1
-            ORDER BY day_type, line_id, headsign, planned_minute
+            ORDER BY day_type, line_id, next_station, planned_minute
             """,
             station_id,
         )

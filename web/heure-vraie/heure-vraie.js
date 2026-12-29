@@ -8,7 +8,7 @@ import {
   DAY_TYPE_MAP,
   chooseDefaultDayType,
   describeDeparture,
-  directionLabel,
+  directionLabels,
   formatDelayTag,
   formatMinute,
   formatObservedDate,
@@ -25,12 +25,14 @@ const kept = recall();
 
 const state = {
   lines: new Map(), // id -> line
+  names: new Map(), // id d'arrêt -> nom
   stations: [], // arrêts tram / bustram triés
   station: null,
   payload: null, // réponse de /api/punctuality/{station_id}
   dayType: null,
   lineId: null,
-  headsign: null,
+  next: null, // prochain arrêt : c'est lui qui donne le sens
+  termini: [],
   departures: [],
   index: 0,
   searchActive: 0,
@@ -47,6 +49,8 @@ function el(tag, props = {}, ...children) {
   }
   return node;
 }
+
+const stationName = (id) => state.names.get(id) ?? 'arrêt inconnu';
 
 function makeBadge(lineId) {
   const line = state.lines.get(lineId);
@@ -202,28 +206,34 @@ function renderLinesAndDirections(series) {
     btn.setAttribute('aria-pressed', String(id === state.lineId));
     btn.addEventListener('click', () => {
       state.lineId = id;
-      state.headsign = null;
+      state.next = null;
       applySelection(currentTargetMinute());
     });
     return btn;
   }));
 
   const dirs = series.filter((s) => s.line === state.lineId);
-  if (!dirs.some((d) => d.headsign === state.headsign)) {
-    state.headsign = dirs[0]?.headsign ?? null;
+  if (!dirs.some((d) => d.next === state.next)) {
+    state.next = dirs[0]?.next ?? null;
   }
 
-  $('sens').replaceChildren(...dirs.map((dir) => {
-    const btn = el('button', { type: 'button', textContent: directionLabel(dir.headsign) });
-    btn.setAttribute('aria-pressed', String(dir.headsign === state.headsign));
+  const labels = directionLabels(dirs, stationName);
+  $('sens').replaceChildren(...dirs.map((dir, i) => {
+    const btn = el(
+      'button',
+      { type: 'button' },
+      el('span', { textContent: labels[i].main }),
+      el('small', { textContent: labels[i].sub }),
+    );
+    btn.setAttribute('aria-pressed', String(dir.next === state.next));
     btn.addEventListener('click', () => {
-      state.headsign = dir.headsign;
+      state.next = dir.next;
       applySelection(currentTargetMinute());
     });
     return btn;
   }));
 
-  return dirs.find((d) => d.headsign === state.headsign) ?? null;
+  return dirs.find((d) => d.next === state.next) ?? null;
 }
 
 function renderDeparture(nextIndex, { resetCloud = false } = {}) {
@@ -233,6 +243,11 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   const info = describeDeparture(dep);
 
   $('prevu').textContent = info.planned;
+  // Utile seulement quand les départs de ce sens ne vont pas tous au même endroit.
+  $('terminus').hidden = state.termini.length < 2;
+  $('terminus').textContent = dep.terminus === null
+    ? 'Terminus inconnu'
+    : `Ce tram va jusqu’à ${stationName(state.termini[dep.terminus])}`;
   if (info.trueTime !== null) {
     $('vrai').textContent = info.trueTime;
     $('vrai').hidden = false;
@@ -288,6 +303,7 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
 
   const chosen = renderLinesAndDirections(series);
   const dates = state.payload?.dates ?? [];
+  state.termini = chosen?.termini ?? [];
   state.departures = (chosen?.departures ?? []).map((raw) => parseDeparture(raw, dates));
   if (!state.departures.length) {
     setContentVisible(false);
@@ -345,7 +361,7 @@ async function loadStation(station, { preserveChoice = false } = {}) {
 
 function selectStation(station) {
   closeSearch();
-  state.headsign = null;
+  state.next = null;
   loadStation(station, { preserveChoice: false });
 }
 
@@ -487,7 +503,7 @@ function wireEvents() {
   remember(() => ({
     station: state.station?.name ?? null,
     line: state.lineId,
-    headsign: state.headsign,
+    next: state.next,
     dayType: state.dayType,
     minute: state.departures[state.index]?.minute ?? null,
   }));
@@ -501,6 +517,7 @@ async function boot() {
     const net = await response.json();
 
     state.lines = new Map(net.lines.map((line) => [line.id, line]));
+    state.names = new Map(net.stops.map((stop) => [stop.id, stop.name]));
     const tramIds = new Set(net.lines.filter((line) => line.mode === 'tram').map((line) => line.id));
     state.stations = net.stops
       .map((stop) => ({
@@ -519,7 +536,7 @@ async function boot() {
 
     if (!kept.moved) {
       state.lineId = kept.line ?? null;
-      state.headsign = kept.headsign ?? null;
+      state.next = kept.next ?? null;
       state.dayType = kept.dayType ?? null;
     }
 

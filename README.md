@@ -237,6 +237,8 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   jours de service terminés les plus récents ayant des passages tram, écarte les courses annulées, les
   arrêts ignorés, les arrivées au terminus et les écarts au-delà de ±30 min, puis rattache chaque passage
   au départ de référence le plus proche à 2 min près au plus (au plus un passage par jour et par départ).
+  Le sens est donné par l'arrêt suivant : la TaM réécrit les noms de terminus au fil des périodes, et la
+  ligne 4 porte le même dans les deux sens.
   Les départs de référence viennent du jour le plus récent, complété par les quatre précédents du même type :
   une panne d'un jour n'efface donc rien.
   Le résultat remplace le type dans `typical_delays` en une transaction. L'heure réelle retenue est la
