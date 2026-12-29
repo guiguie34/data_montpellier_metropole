@@ -81,7 +81,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
 | `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
 | `ponctualite` | Retards habituels des trams et du Bustram depuis `passages` (par type de jour) | Quotidienne, 05 h 10 (Paris), et au démarrage si la table est vide ou en retard |
-| `allures` | Allure habituelle des trams, apprise des positions des 5 derniers jours et gardée en mémoire | Quotidienne, 05 h 20 (Paris), et à chaque démarrage |
+| `allures` | Allure habituelle des trams, apprise des positions des 7 derniers jours et du jour en cours, et gardée en mémoire | Quotidienne, 05 h 20 (Paris), et à chaque démarrage |
 | `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
 | `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |

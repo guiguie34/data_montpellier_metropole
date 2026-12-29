@@ -44,7 +44,7 @@ LIVE_SUMMARY_S = 300  # résumé de tam-live dans le journal
 WEATHER_PERIOD_S = 3600
 SHOWS_PERIOD_S = 6 * 3600
 GTFS_MAX_AGE_S = 24 * 3600
-HABIT_DAYS = 5  # derniers jours dont on apprend l'allure des trams
+HABIT_DAYS = 7  # jours complets dont on apprend l'allure des trams : une semaine entière
 TRACKS_MAX_AGE_S = 7 * 86400
 VENUES_PERIOD_S = 30 * 86400
 RETRY_DELAYS_S = (5 * 60, 15 * 60, 60 * 60)
@@ -1797,7 +1797,7 @@ class Collector:
             learned = []
             for line_id in await db.load_tram_line_ids(self.pool):
                 # Un jour et une ligne à la fois, pour ne pas charger toutes les positions en mémoire.
-                for back in range(HABIT_DAYS):
+                for back in range(HABIT_DAYS + 1):  # aujourd'hui compris
                     positions = await db.load_line_positions(
                         self.pool, today - timedelta(days=back), line_id
                     )

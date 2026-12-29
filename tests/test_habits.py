@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -100,20 +100,24 @@ def test_collector_learns_from_the_last_days_and_keeps_working_without(pg_url):
                 )
                 hours = now.timestamp() - 3 * 3600
                 rows = passing(8)
-                await db.save_positions(
-                    pool,
-                    [
-                        (datetime.fromtimestamp(hours + t, timezone.utc), v, trip, "1", lat, lon, None, speed)
-                        for trip, v, t, lat, lon, speed in rows
-                    ],
-                )
+                old = ride("T39", [(0, 100, 10), (30, 400, 10)])
+                for back, seen in ((0, rows), (7, old), (8, old)):  # le huitième jour est trop ancien
+                    await db.ensure_partitions(pool, now.date() - timedelta(days=back))
+                    start = hours - back * 86400
+                    await db.save_positions(
+                        pool,
+                        [
+                            (datetime.fromtimestamp(start + t, timezone.utc), v, trip, "1", lat, lon, None, speed)
+                            for trip, v, t, lat, lon, speed in seen
+                        ],
+                    )
                 await col.run_habits()  # pas encore de réseau
                 assert col.habits is None
                 col.network = SimpleNamespace(
                     trips={trip: SimpleNamespace(line_id=line, route=route) for trip, (line, route) in ROUTES.items()}
                 )
                 await col.run_habits()
-                assert len(col.habits) == len(learned(rows))
+                assert len(col.habits) == len(learned(rows)) + 1
                 assert col.habits.advances(KEY, 100, 10, 0)[6] > 150
 
                 known = col.habits
