@@ -1,7 +1,7 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
 import { follow } from '../motion.js';
-import { everyVisible, pageShown, whenVisible } from '../nav.js';
+import { breathe, everyVisible, pageShown, recall, remember, whenVisible } from '../nav.js';
 import { Ridges } from './ridges.js';
 
 const REFRESH_MS = 10_000;
@@ -81,7 +81,8 @@ function daylight(date) {
 const sunAt = (hour) => (hour >= state.daylight[0] && hour < state.daylight[1] ? 'up' : 'down');
 
 /** Heure demandée dans l'adresse (?h=18), sinon rien : on suit le direct. */
-const asked = Number(new URLSearchParams(location.search).get('h'));
+const kept = recall();
+const asked = Number(new URLSearchParams(location.search).get('h')) || kept.hour;
 if (asked) {
   state.live = false;
   state.wanted = Math.max(DAY_START, Math.min(DAY_END, asked));
@@ -667,6 +668,7 @@ async function start() {
   try {
     const loaded = new Promise((resolve) => { map.once('style.load', resolve); });
     const [network, relief] = await Promise.all([api('network'), api('relief'), loaded]);
+    await breathe();
     state.relief = relief;
     for (const line of network.lines) state.lines.set(line.id, line);
     const { bands } = relief;
@@ -684,11 +686,20 @@ async function start() {
     });
     state.stopPlaces = relief.stops.map(({ lon, lat }) => ridges.local([lon, lat]));
     setSun(firstSun);
-    setLine(null);
+    setLine(state.lines.has(kept.line) ? kept.line : null);
     showHour(asked ? state.wanted : currentHour());
     bindControls();
+    if (state.line) setLine(state.line); // les boutons viennent d'être créés
     const mode = new URLSearchParams(location.search).get('mode');
-    setMode(mode === 'chaleur' ? 'heat' : 'relief');
+    setMode(mode === 'chaleur' || (!mode && kept.mode === 'heat') ? 'heat' : 'relief');
+    if (kept.camera) map.jumpTo(kept.camera);
+    remember(() => ({
+      hour: state.live ? null : state.wanted,
+      sun: state.sun,
+      mode: state.mode,
+      line: state.line,
+      camera: { center: map.getCenter().toArray(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() },
+    }));
     const onShow = () => {
       if (!pageShown()) return;
       map.resize();

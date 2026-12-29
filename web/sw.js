@@ -2,6 +2,9 @@
 const CACHE = 'mtp-__VERSION__';
 const NETWORK_CACHE = 'mtp-network';
 const NETWORK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// Documents calculés pour un jour de service : jamais resservis le lendemain.
+const DAILY = new Set(['/api/timetable', '/api/relief']);
+const DAY_CHANGES_H = 5;
 const SHELL = [
   './', 'relief/', 'elastique/', 'maquette/',
   'style.css', 'sheets.css', 'views.css',
@@ -60,8 +63,8 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === '/sw.js') return;
   // 1,5 Go de tuiles : le cache du navigateur s'en charge, et fait le ménage lui-même.
   if (url.pathname.startsWith('/maquette/tiles/')) return;
-  if (url.pathname === '/api/network') {
-    event.respondWith(networkCache(event));
+  if (url.pathname === '/api/network' || DAILY.has(url.pathname)) {
+    event.respondWith(networkCache(event, DAILY.has(url.pathname)));
     return;
   }
   if (url.pathname.startsWith('/api/')) return;
@@ -84,39 +87,57 @@ async function cacheFirst(event, url) {
   return response;
 }
 
-async function stamp(response) {
+/** Jour de service à Montpellier : la nuit appartient encore à la veille. */
+function serviceDay(now) {
+  const part = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Paris', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23',
+  }).formatToParts(now).map((p) => [p.type, Number(p.value)]));
+  const day = new Date(Date.UTC(part.year, part.month - 1, part.day - (part.hour < DAY_CHANGES_H ? 1 : 0)));
+  return day.toISOString().slice(0, 10);
+}
+
+async function stamp(response, daily) {
   const headers = new Headers(response.headers);
   headers.delete('Content-Encoding');
   headers.delete('Content-Length');
   headers.delete('Vary');
   headers.set('X-Cached-At', String(Date.now()));
-  return new Response(await response.arrayBuffer(), {
+  const body = await response.text();
+  if (daily) headers.set('X-Service-Day', String(JSON.parse(body).date));
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,
   });
 }
 
-async function networkCache(event) {
+async function networkCache(event, daily) {
   const cache = await caches.open(NETWORK_CACHE);
   const key = event.request.url;
   const cached = await cache.match(key);
   const savedAt = Number(cached?.headers.get('X-Cached-At') || 0);
-  const fresh = Boolean(cached && savedAt > 0 && Date.now() - savedAt < NETWORK_MAX_AGE_MS);
+  const fresh = Boolean(cached && savedAt > 0 && Date.now() - savedAt < NETWORK_MAX_AGE_MS)
+    && (!daily || cached.headers.get('X-Service-Day') === serviceDay(Date.now()));
 
-  const update = fetch(event.request, { cache: 'no-cache' }).then(async (response) => {
-    if (cacheable(response)) await cache.put(key, await stamp(response.clone()));
-    return response;
-  });
+  // La réponse part sans attendre son enregistrement, qui peut échouer sans gêner la page.
+  const load = async () => {
+    const response = await fetch(event.request, { cache: 'no-cache' });
+    const saved = cacheable(response)
+      ? stamp(response.clone(), daily).then((copy) => cache.put(key, copy)).catch(() => {})
+      : null;
+    return { response, saved };
+  };
 
   if (fresh) {
-    event.waitUntil(update.catch(() => {}));
+    event.waitUntil(load().then(({ saved }) => saved).catch(() => {}));
     return cached;
   }
   try {
-    return await update;
+    const { response, saved } = await load();
+    if (saved) event.waitUntil(saved);
+    return response;
   } catch (error) {
-    if (cached) return cached;
+    if (cached && !daily) return cached;
     throw error;
   }
 }

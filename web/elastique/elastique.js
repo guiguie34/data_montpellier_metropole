@@ -1,5 +1,5 @@
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
-import { askedStop, pageShown, setStop, whenVisible } from '../nav.js';
+import { askedStop, breathe, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
 import { Drawing, unfold } from './draw.js';
 import { Journeys } from './journeys.js';
 import { REACH, SHEET, Sheet } from './sheet.js';
@@ -20,13 +20,14 @@ const colors = { ramp: RAMP.map(rgb), ink: rgb(INK), beyond: rgb(INK) };
 const white = [1, 1, 1];
 
 const asked = new URLSearchParams(location.search);
+const kept = recall();
 const state = {
   origin: null, // { x, y, name, station }
-  hour: Number(asked.get('h')) || null,
-  live: !asked.get('h'),
-  tramOnly: asked.has('trams'),
-  wait: asked.has('attente'), // compter l'attente moyenne au départ, ou partir juste à temps
-  pull: asked.has('vraie') ? 0 : 1,
+  hour: Number(asked.get('h')) || kept.hour || null,
+  live: !asked.get('h') && !kept.hour,
+  tramOnly: asked.has('trams') || Boolean(kept.tramOnly),
+  wait: asked.has('attente') || Boolean(kept.wait), // compter l'attente moyenne au départ, ou partir juste à temps
+  pull: asked.has('vraie') || kept.pull === 0 ? 0 : 1,
   round: 0, // part d'anneaux ronds, qui suit l'étirement en douceur
   minutes: null,
   playing: false,
@@ -587,6 +588,12 @@ function centre() {
   dirty = true;
 }
 
+/** Cadrage de l'ouverture : celui de la dernière visite, sauf si un autre arrêt a été choisi depuis. */
+function open() {
+  centre();
+  if (kept.view && !kept.moved) Object.assign(state.view, kept.view);
+}
+
 function resize() {
   const { view } = state;
   const box = $('stage').getBoundingClientRect();
@@ -646,9 +653,6 @@ function frame(time) {
   animation = requestAnimationFrame(frame);
 }
 
-/** Rend la main au navigateur entre deux gros calculs, pour que la page ne se fige pas. */
-const breathe = () => new Promise((resolve) => { setTimeout(resolve, 0); });
-
 async function start() {
   try {
     const load = async (path) => {
@@ -705,23 +709,33 @@ async function start() {
       ? (stations.find((s) => s.name === askedStop)
         ?? stations.find((s) => plain(s.name) === plain(askedStop)))
       : null;
-    const first = matched ?? stations.find((s) => s.name === 'Comédie') ?? byImportance[0];
+    // Le départ peut être un point quelconque de la ville, pas seulement un arrêt.
+    const left = kept.origin && !kept.moved ? { ...kept.origin, station: stations.find((s) => s.name === kept.origin.stop) } : null;
+    const first = matched ?? left ?? stations.find((s) => s.name === 'Comédie') ?? byImportance[0];
     if (matched) setStop(matched.name);
     // On ouvre sur la vraie carte, qui s'étire aussitôt à l'affichage (pas pendant un prérendu).
     const { pull } = state;
     state.pull = 0;
-    setOrigin(first.x, first.y, first);
+    setOrigin(first.x, first.y, first === left ? left.station : first);
     shown.set(target);
     send();
-    centre();
+    open();
     render();
     dirty = false;
     state.pull = pull;
     $('message').hidden = true;
+    remember(() => ({
+      hour: state.live ? null : state.hour,
+      tramOnly: state.tramOnly,
+      wait: state.wait,
+      pull: state.pull,
+      origin: { x: state.origin.x, y: state.origin.y, stop: state.origin.station?.name },
+      view: { x: state.view.x, y: state.view.y, scale: state.view.scale },
+    }));
     document.addEventListener('visibilitychange', () => { if (pageShown()) startLoop(); });
     whenVisible(() => {
       resize();
-      centre();
+      open();
       render();
       dirty = false;
       startLoop();

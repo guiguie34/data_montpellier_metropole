@@ -25,12 +25,15 @@ export function tabHref(baseHref, stop, origin = 'https://tramontpel.fr/') {
   return `${clean}?${new URLSearchParams([[param, stop]])}`;
 }
 
+let chosenStop = null;
+
 export function setStop(
   stop,
   links = typeof document !== 'undefined' ? document.querySelectorAll('.views a') : [],
   origin = typeof location !== 'undefined' ? location.href : 'https://tramontpel.fr/',
 ) {
   const value = typeof stop === 'string' ? stop.trim() : '';
+  chosenStop = value || null;
   for (const link of links) {
     if (link.hasAttribute('aria-current')) continue;
     const base = link.dataset.baseHref ??= (link.getAttribute('href') ?? '').split('?')[0];
@@ -74,6 +77,40 @@ export function everyVisible(ms, task) {
   document.addEventListener('visibilitychange', run);
   document.addEventListener('prerenderingchange', run, { once: true });
   return run();
+}
+
+/** Rend la main au navigateur entre deux gros calculs, pour que la page ne se fige pas. */
+export const breathe = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+
+// Réglages de chaque vue, le temps de la visite : l'onglet les oublie en se fermant.
+const KEEP_MS = 60 * 60 * 1000;
+const drawer = (pathname) => `vue:${viewPath(pathname)}`;
+
+/** Note les réglages rendus par `read` à chaque départ de la page. */
+export function remember(read) {
+  addEventListener('pagehide', () => {
+    if (document.prerendering) return;
+    try {
+      const kept = { ...read(), stop: chosenStop, at: Date.now() };
+      sessionStorage.setItem(drawer(location.pathname), JSON.stringify(kept));
+    } catch {
+      // Stockage indisponible : la vue s'ouvrira avec ses réglages habituels.
+    }
+  });
+}
+
+/**
+ * Réglages laissés dans cette vue il y a moins d'une heure, ou un objet vide. `moved` : un autre arrêt a été
+ * choisi depuis, dans une autre vue ; c'est alors lui qu'il faut montrer.
+ */
+export function recall(pathname = location.pathname, stop = askedStop, now = Date.now()) {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(drawer(pathname)));
+    if (!kept || !(now - kept.at < KEEP_MS)) return {};
+    return { ...kept, moved: Boolean(stop && stop !== kept.stop) };
+  } catch {
+    return {};
+  }
 }
 
 export const askedStop = typeof location !== 'undefined'

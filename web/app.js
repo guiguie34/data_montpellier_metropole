@@ -5,7 +5,7 @@ import {
   addLayers, drawVehicles, filterLayers, hit, paintLayers, selectStop, stripeWidth,
 } from './layers.js';
 import { follow } from './motion.js';
-import { askedStop, everyVisible, pageShown, setStop, whenVisible } from './nav.js';
+import { askedStop, breathe, everyVisible, pageShown, recall, remember, setStop, whenVisible } from './nav.js';
 import {
   dot, mountPanel, renderAlertsSheet, renderOverview, renderStopSheet, renderVehicleSheet,
 } from './panel.js';
@@ -29,12 +29,14 @@ const $ = (id) => document.getElementById(id);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const isDesktop = () => matchMedia('(min-width: 720px)').matches;
 
+const kept = recall();
+
 const state = {
   official: new Map(), // couleurs et tracés officiels, conservés à part pour lineColors et layers
   lines: new Map(), // couleurs calculées pour l'ambiance en cours
   stops: new Map(),
   vehicles: new Map(),
-  modes: new Set(['tram']), // bus masqués au départ
+  modes: new Set(kept.modes ?? ['tram']), // bus masqués au départ
   line: null, // ligne isolée
   selection: null, // { type: 'vehicle' | 'stop' | 'alerts', id }
   alerts: [],
@@ -120,6 +122,7 @@ function createMap(style) {
       style,
       center: MONTPELLIER,
       zoom: 12.5,
+      ...(kept.moved ? {} : kept.camera),
       attributionControl: false,
     });
   } catch (error) {
@@ -708,12 +711,25 @@ async function start() {
   state.stops = new Map(network.stops.map((s) => [s.id, s]));
 
   const tramLines = [...state.official.values()].filter((l) => l.mode === 'tram');
-  corridors = buildCorridors(tramLines);
+  if (!kept.moved && state.official.has(kept.line)) state.line = kept.line;
+  await breathe();
+  const lanes = buildCorridors(tramLines);
+  await breathe();
+  corridors = lanes;
   addLayers(map, { lines: state.official, stops: state.stops, corridors, theme: theme.name });
   bindMapEvents();
   bindControls();
+  await breathe();
   applyFilter();
   theme.sync();
+  remember(() => {
+    const { lng, lat } = map.getCenter();
+    return {
+      modes: [...state.modes],
+      line: state.line,
+      camera: { center: [lng, lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() },
+    };
+  });
 
   if (askedStop) {
     const stops = [...state.stops.values()];
@@ -726,7 +742,8 @@ async function start() {
       }
       whenVisible(() => {
         map.resize();
-        map.jumpTo({ center: [found.lon, found.lat], zoom: 15.5, offset: flyOffset() });
+        // Le même arrêt qu'en partant : la carte est déjà cadrée comme on l'avait laissée.
+        if (!kept.camera || kept.moved) map.jumpTo({ center: [found.lon, found.lat], zoom: 15.5, offset: flyOffset() });
         select({ type: 'stop', id: found.id });
       });
     }

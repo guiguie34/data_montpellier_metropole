@@ -25,12 +25,16 @@
       const hour = now.getUTCHours() + now.getUTCMinutes() / 60;
       const half = 6.1 - 1.57 * Math.cos((2 * Math.PI * (day + 10)) / 365);
       document.documentElement.dataset.sun = Math.abs(hour - 11.74) < half ? 'up' : 'down';
+      try { // une heure choisie plus tôt dans la visite, voir remember() dans nav.js
+        const kept = JSON.parse(sessionStorage.getItem('vue:/relief/'));
+        if (kept?.hour && now - kept.at < 3_600_000) document.documentElement.dataset.sun = kept.sun;
+      } catch { /* stockage indisponible */ }
     })();
   </script>
   <link rel="icon" href="../icons/icon-192.png">
   <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="../rafale-droite.png" as="image">
-  <link rel="preload" href="../rafale-gauche.png" as="image">
+  <link rel="preload" href="../rafale-droite.png" as="image" crossorigin>
+  <link rel="preload" href="../rafale-gauche.png" as="image" crossorigin>
   <link rel="stylesheet" href="../vendor/maplibre/maplibre-gl.css">
   <link rel="stylesheet" href="relief.css">
   <link rel="stylesheet" href="../views.css">

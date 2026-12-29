@@ -2,7 +2,7 @@ import * as THREE from '../vendor/three/three.module.min.js';
 import { MapControls } from '../vendor/three/MapControls.js';
 import { tramDrawing } from '../drawings.js';
 import { follow } from '../motion.js';
-import { askedStop, everyVisible, pageShown, setStop } from '../nav.js';
+import { askedStop, everyVisible, pageShown, recall, remember, setStop } from '../nav.js';
 import { badge, clock, crowdingGauge, el, eventNote, explained, note, refill, stopBlocks, today } from '../sheets.js';
 import { EffectComposer } from '../vendor/three/postprocessing/EffectComposer.js';
 import { OutputPass } from '../vendor/three/postprocessing/OutputPass.js';
@@ -34,11 +34,12 @@ const PLACES = {
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
 const small = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
+const kept = recall();
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const state = {
-  day: null, // jour et heure du soleil ; null : maintenant
-  hour: null,
+  day: kept.day ?? null, // jour et heure du soleil ; null : maintenant
+  hour: kept.hour ?? null,
   playing: false,
   lines: new Map(),
   trams: new Map(), // id -> { vehicle, follower, model, label }
@@ -713,7 +714,7 @@ async function loadNetwork() {
     state.stops.push(place);
     addSpot(stop.name, stop.lon, stop.lat, 420);
   }
-  if (askedStop && !placeNamed(askedStop)) search(askedStop, { silent: true });
+  if (askedStop && !placeNamed(askedStop) && !(kept.eye && !kept.moved)) search(askedStop, { silent: true });
 }
 
 /** Réglages lus dans l'adresse : ?vue=Corum&h=17.5&jour=2026-07-21 */
@@ -768,6 +769,16 @@ async function start() {
     const first = viewOf(readAddress());
     controls.target.copy(first.target);
     camera.position.copy(first.eye);
+    if (kept.eye && !kept.moved) {
+      controls.target.fromArray(kept.target);
+      camera.position.fromArray(kept.eye);
+    }
+    remember(() => ({
+      day: state.day,
+      hour: state.hour,
+      target: controls.target.toArray(),
+      eye: camera.position.toArray(),
+    }));
     renderTime();
     requestAnimationFrame(frame);
     loadNetwork().then(() => everyVisible(REFRESH_MS, () => refreshTrams().catch((error) => console.warn(error)))).catch((error) => {

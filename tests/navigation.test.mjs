@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-import { readStop, setStop, tabHref } from '../web/nav.js';
+import { readStop, recall, remember, setStop, tabHref } from '../web/nav.js';
 
 const ORIGIN = 'https://tramontpel.fr';
 const web = new URL('../web/', import.meta.url);
@@ -236,6 +236,88 @@ test('sw.js sert /api/network depuis le cache sous 24 h avec mise à jour, puis 
   assert.deepEqual(await r5.response.json(), { v: 3 });
 });
 
+test('les horaires et l’affluence viennent du cache, mais jamais ceux de la veille', async () => {
+  let clock = Date.parse('2026-07-21T21:30:00Z'); // 23 h 30 à Montpellier
+  let doc = { date: '2026-07-21', v: 1 };
+  let offline = false;
+  let status = 200;
+  const sw = createSwHarness({
+    now: () => clock,
+    fetchImpl: async () => {
+      if (offline) throw new Error('hors ligne');
+      return new Response(JSON.stringify(doc), { status });
+    },
+  });
+  for (const path of ['/api/timetable', '/api/relief']) {
+    clock = Date.parse('2026-07-21T21:30:00Z');
+    doc = { date: '2026-07-21', v: 1 };
+    offline = false;
+    const get = async () => (await sw.dispatch('fetch', {
+      request: { url: `${ORIGIN}${path}`, method: 'GET', mode: 'cors', destination: '' },
+    })).response;
+    assert.equal((await (await get()).json()).v, 1);
+
+    // À 1 h 30, c'est encore le même jour de service : réponse immédiate, mise à jour derrière.
+    clock += 2 * 3_600_000;
+    doc = { date: '2026-07-21', v: 2 };
+    assert.equal((await (await get()).json()).v, 1);
+    assert.equal((await (await get()).json()).v, 2);
+
+    // À 5 h 30, un nouveau jour commence : on attend le réseau.
+    clock += 4 * 3_600_000;
+    doc = { date: '2026-07-22', v: 3 };
+    assert.equal((await (await get()).json()).v, 3);
+
+    // Une panne du serveur ne remplace pas la copie du jour.
+    status = 503;
+    assert.equal((await (await get()).json()).v, 3);
+    status = 200;
+    assert.equal((await (await get()).json()).v, 3);
+
+    // Hors ligne le lendemain, mieux vaut un message d'erreur que des horaires faux.
+    clock += 24 * 3_600_000;
+    offline = true;
+    await assert.rejects(get());
+  }
+});
+
+test('chaque vue retrouve ses réglages pendant une heure, sauf l’arrêt changé ailleurs', () => {
+  const store = new Map();
+  const listeners = [];
+  const saved = Object.fromEntries(['sessionStorage', 'location', 'document', 'addEventListener']
+    .map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const define = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  define('sessionStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) });
+  define('location', new URL(`${ORIGIN}/elastique/`));
+  define('document', { prerendering: true, querySelectorAll: () => [] });
+  define('addEventListener', (type, fn) => { if (type === 'pagehide') listeners.push(fn); });
+  try {
+    assert.deepEqual(recall('/elastique/', null), {});
+    setStop('Corum', []);
+    remember(() => ({ hour: 8.5 }));
+    listeners[0]();
+    assert.equal(store.size, 0, 'une page préparée mais jamais vue ne note rien');
+    globalThis.document.prerendering = false;
+    listeners[0]();
+
+    const now = Date.now();
+    assert.equal(recall('/elastique/index.html', 'Corum', now).hour, 8.5);
+    assert.equal(recall('/elastique/', 'Corum', now).moved, false);
+    assert.equal(recall('/elastique/', null, now).moved, false);
+    assert.equal(recall('/elastique/', 'Odysseum', now).moved, true);
+    assert.deepEqual(recall('/relief/', 'Corum', now), {});
+    assert.deepEqual(recall('/elastique/', 'Corum', now + 2 * 3_600_000), {});
+    store.set('vue:/elastique/', '{abîmé');
+    assert.deepEqual(recall('/elastique/', null, now), {});
+  } finally {
+    setStop(null, []);
+    for (const [name, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+});
+
 test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
   assert.equal(readStop('?arret=Corum', '/'), 'Corum');
   assert.equal(readStop('?arret=Corum', '/relief/'), 'Corum');
@@ -319,8 +401,8 @@ test('les quatre vues partagent la même barre, les mêmes règles de spéculati
     assert.equal(nav.match(/aria-current="page"/g)?.length, 1, path);
 
     // Préchargement des deux masques dans le head.
-    assert.ok(head.includes(`<link rel="preload" href="${prefix}rafale-droite.png" as="image">`), path);
-    assert.ok(head.includes(`<link rel="preload" href="${prefix}rafale-gauche.png" as="image">`), path);
+    assert.ok(head.includes(`<link rel="preload" href="${prefix}rafale-droite.png" as="image" crossorigin>`), path);
+    assert.ok(head.includes(`<link rel="preload" href="${prefix}rafale-gauche.png" as="image" crossorigin>`), path);
 
     // Règles de spéculation identiques dans les quatre vues.
     const specMatch = head.match(/<script type="speculationrules">([\s\S]*?)<\/script>/);
