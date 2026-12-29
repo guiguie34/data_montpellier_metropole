@@ -1,6 +1,7 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
 import { follow } from '../motion.js';
+import { everyVisible, isVisible, whenVisible } from '../nav.js';
 import { Ridges } from './ridges.js';
 
 const REFRESH_MS = 10_000;
@@ -546,9 +547,18 @@ function say(text) {
 // ---------- Animation ----------
 
 let last = performance.now();
+let animation = 0;
 const toward = (from, to, rate, elapsed) => (reducedMotion ? to : from + (to - from) * (1 - Math.exp(-rate * elapsed)));
 
+function startLoop() {
+  if (!isVisible() || animation) return;
+  last = performance.now();
+  animation = requestAnimationFrame(frame);
+}
+
 function frame(time) {
+  animation = 0;
+  if (!isVisible()) return;
   const elapsed = Math.min(1, (time - last) / 1000);
   last = time;
   if (state.playing) {
@@ -586,7 +596,7 @@ function frame(time) {
   });
   moveTrams(elapsed);
   map.triggerRepaint();
-  requestAnimationFrame(frame);
+  animation = requestAnimationFrame(frame);
 }
 
 function play(on) {
@@ -677,12 +687,17 @@ async function start() {
     setLine(null);
     showHour(asked ? state.wanted : currentHour());
     bindControls();
-    await refresh();
-    setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
     const mode = new URLSearchParams(location.search).get('mode');
     setMode(mode === 'chaleur' ? 'heat' : 'relief');
-    last = performance.now();
-    requestAnimationFrame(frame);
+    const onShow = () => {
+      if (!isVisible()) return;
+      map.resize();
+      startLoop();
+    };
+    document.addEventListener('prerenderingchange', onShow, { once: true });
+    document.addEventListener('visibilitychange', onShow);
+    everyVisible(REFRESH_MS, refresh);
+    whenVisible(onShow);
   } catch (error) {
     console.error(error);
     say('La maquette n’a pas pu se charger. Vérifiez la connexion, puis rechargez la page.');

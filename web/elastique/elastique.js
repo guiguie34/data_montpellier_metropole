@@ -1,4 +1,5 @@
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
+import { askedStop, isVisible, setStop, whenVisible } from '../nav.js';
 import { Drawing, unfold } from './draw.js';
 import { Journeys } from './journeys.js';
 import { REACH, SHEET, Sheet } from './sheet.js';
@@ -469,12 +470,14 @@ function flushOrigin() {
   const [x, y] = state.pending;
   state.pending = null;
   setOrigin(x, y);
+  setStop(null);
 }
 
 function leaveFrom(station) {
   state.hover = null;
   state.chosen = null;
   setOrigin(station.x, station.y, station);
+  setStop(station.name);
   centre();
   drawProfile();
 }
@@ -613,7 +616,17 @@ function render() {
 
 let last = performance.now();
 let played = 0;
+let animation = 0;
+
+function startLoop() {
+  if (!isVisible() || animation) return;
+  last = performance.now();
+  animation = requestAnimationFrame(frame);
+}
+
 function frame(time) {
+  animation = 0;
+  if (!isVisible()) return;
   const elapsed = Math.min(0.05, (time - last) / 1000);
   last = time;
   flushOrigin();
@@ -630,7 +643,7 @@ function frame(time) {
     send();
   }
   if (dirty) { dirty = false; render(); }
-  requestAnimationFrame(frame);
+  animation = requestAnimationFrame(frame);
 }
 
 async function start() {
@@ -677,19 +690,33 @@ async function start() {
     new ResizeObserver(resize).observe($('stage'));
     resize();
     state.hour = Math.max(DAY_START, Math.min(DAY_END, state.hour ?? serviceHour(Date.now())));
-    const first = stations.find((s) => s.name === asked.get('de')) ?? stations.find((s) => s.name === 'Comédie') ?? byImportance[0];
-    // On ouvre sur la vraie carte, qui s'étire aussitôt.
+    const plain = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+    const matched = askedStop
+      ? (stations.find((s) => s.name === askedStop)
+        ?? stations.find((s) => plain(s.name) === plain(askedStop)))
+      : null;
+    const first = matched ?? stations.find((s) => s.name === 'Comédie') ?? byImportance[0];
+    if (matched) setStop(matched.name);
+    // On ouvre sur la vraie carte, qui s'étire aussitôt à l'affichage (pas pendant un prérendu).
     const { pull } = state;
     state.pull = 0;
     setOrigin(first.x, first.y, first);
     shown.set(target);
     send();
     centre();
+    render();
+    dirty = false;
     state.pull = pull;
     $('message').hidden = true;
-    last = performance.now();
-    requestAnimationFrame(frame);
-    setTimeout(() => { aim(); drawProfile(); }, reducedMotion ? 0 : 700);
+    document.addEventListener('visibilitychange', () => { if (isVisible()) startLoop(); });
+    whenVisible(() => {
+      resize();
+      centre();
+      render();
+      dirty = false;
+      startLoop();
+      setTimeout(() => { aim(); drawProfile(); }, reducedMotion ? 0 : 700);
+    });
   } catch (error) {
     console.error(error);
     $('message').textContent = 'La carte n’a pas pu se charger. Vérifiez la connexion, puis rechargez la page.';

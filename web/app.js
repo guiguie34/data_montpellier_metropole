@@ -5,6 +5,7 @@ import {
   addLayers, drawVehicles, filterLayers, hit, paintLayers, selectStop, stripeWidth,
 } from './layers.js';
 import { follow } from './motion.js';
+import { askedStop, everyVisible, isVisible, setStop, whenVisible } from './nav.js';
 import {
   dot, mountPanel, renderAlertsSheet, renderOverview, renderStopSheet, renderVehicleSheet,
 } from './panel.js';
@@ -288,7 +289,7 @@ let glowMoving = false;
 function scheduleVehicles() {
   cancelAnimationFrame(animation);
   const frame = (now) => {
-    if (document.hidden) return;
+    if (!isVisible()) return;
     const rafGap = lastRaf ? now - lastRaf : 16;
     lastRaf = now;
     const lowZoomIdle = map.getZoom() < 13 && !map.isMoving() && !glowMoving;
@@ -307,7 +308,7 @@ function scheduleVehicles() {
   lastRaf = 0;
   renderVehicles(now, 0);
   // Sans animation, les positions changent seulement à chaque relevé ou zoom.
-  if (!reducedMotion && !document.hidden) animation = requestAnimationFrame(frame);
+  if (!reducedMotion && isVisible()) animation = requestAnimationFrame(frame);
 }
 
 function renderVehicles(now, elapsed) {
@@ -455,19 +456,6 @@ async function refreshAlerts() {
   }
 }
 
-function every(ms, task) {
-  let timer;
-  const run = async () => {
-    clearTimeout(timer);
-    if (document.hidden) return;
-    await task();
-    clearTimeout(timer);
-    timer = setTimeout(run, ms);
-  };
-  document.addEventListener('visibilitychange', run);
-  return run();
-}
-
 // ---------- Panneau et sélection ----------
 
 function select(selection) {
@@ -476,6 +464,7 @@ function select(selection) {
   state.selection = selection;
   lastSheet = null;
   today.open.clear();
+  setStop(selection?.type === 'stop' ? state.stops.get(selection.id)?.name ?? null : null);
   selectStop(map, selection?.type === 'stop' ? selection.id : null);
   renderVehicles(performance.now(), 0);
   renderPanel({ quiet: false }).then(() => {
@@ -500,6 +489,7 @@ function selectLine(id) {
   state.selection = null;
   lastSheet = null;
   today.open.clear();
+  setStop(null);
   selectStop(map, null);
   applyFilter();
   if (!id) return;
@@ -723,13 +713,35 @@ async function start() {
   bindMapEvents();
   bindControls();
   applyFilter();
+  theme.sync();
 
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) scheduleVehicles();
-  });
-  every(REFRESH_MS, refresh);
-  every(60_000, refreshAlerts);
+  if (askedStop) {
+    const stops = [...state.stops.values()];
+    const found = stops.find((s) => s.name === askedStop)
+      ?? stops.find((s) => normalize(s.name) === normalize(askedStop));
+    if (found) {
+      if (found.lines.every((id) => state.official.get(id)?.mode === 'bus') && !state.modes.has('bus')) {
+        state.modes.add('bus');
+        applyFilter();
+      }
+      whenVisible(() => {
+        map.resize();
+        map.jumpTo({ center: [found.lon, found.lat], zoom: 15.5, offset: flyOffset() });
+        select({ type: 'stop', id: found.id });
+      });
+    }
+  }
+
+  const onShow = () => {
+    if (!isVisible()) return;
+    theme.sync();
+    map.resize();
+    scheduleVehicles();
+  };
+  document.addEventListener('prerenderingchange', onShow, { once: true });
+  document.addEventListener('visibilitychange', onShow);
+  everyVisible(REFRESH_MS, refresh);
+  everyVisible(60_000, refreshAlerts);
 }
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 start();
