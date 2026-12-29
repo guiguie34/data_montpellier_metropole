@@ -5,6 +5,7 @@ import base64
 import gzip
 import hashlib
 import io
+import os
 import re
 import shutil
 import stat
@@ -440,3 +441,20 @@ def test_secrets_refuse_example_values_and_odd_domains(project):
     assert not (project / ".env").exists()
     shutil.copy(main.ROOT / ".env.example", project / ".env")
     assert make_secrets(project).returncode != 0
+
+
+def test_the_local_refresh_refuses_the_server_and_odd_addresses(project):
+    shutil.copy(main.ROOT / "deploy" / "rafraichir-local.sh", project / "deploy")
+
+    def refresh(*args):
+        env = {k: v for k, v in os.environ.items() if k != "COMPOSE_FILE"}
+        return subprocess.run(
+            ["sh", "deploy/rafraichir-local.sh", *args], cwd=project, env=env,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+
+    assert "Usage" in refresh().stderr
+    assert "Adresse invalide" in refresh("-oProxyCommand=true").stderr
+    (project / ".env").write_text("COMPOSE_FILE=compose.yaml:compose.prod.yaml\n")
+    result = refresh("debian@exemple.fr")
+    assert result.returncode == 1 and "site en ligne" in result.stderr

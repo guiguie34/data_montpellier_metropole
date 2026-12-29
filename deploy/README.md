@@ -172,6 +172,26 @@ Pour créer une sauvegarde à la main, ici ou sur votre machine :
 docker compose exec -T postgres sh -c 'pg_dump -Fc --no-owner -U "$POSTGRES_USER" "$POSTGRES_DB"' > ma-copie.dump
 ```
 
+### Rafraîchir sa machine
+
+Pour essayer avec les données du site, depuis **votre machine** :
+
+```bash
+sh deploy/rafraichir-local.sh debian@ADRESSE ~/.ssh/ma_cle
+```
+
+Le script copie la dernière sauvegarde du serveur, qui n'est que lu, la charge à côté de la base locale, demande
+confirmation, puis échange les deux. Les mots de passe de `.env` ne changent pas. Il refuse de tourner sur le
+serveur. Pour ne plus taper l'adresse, l'écrire dans `.env` :
+
+```
+SERVEUR=debian@ADRESSE
+SERVEUR_CLE=~/.ssh/ma_cle
+```
+
+La base remplacée est gardée dans `sauvegardes/local-….dump` (les 3 dernières). Pour la reprendre, suivre
+« Restaurer » ci-dessus avec ce fichier, en arrêtant seulement `api` et `collector`.
+
 ## Ce qui protège le site
 
 | Risque | Protection |
