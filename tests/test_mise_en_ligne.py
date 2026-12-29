@@ -332,13 +332,20 @@ def test_the_api_account_only_reads_documents(pg_url, monkeypatch):  # noqa: F81
             await db.ensure_api_role(pool, PASSWORD + "'; --")
         async with pool.acquire() as conn:
             tables = [r[0] for r in await conn.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
-            assert "documents" in tables and "positions" in tables
+            assert {"documents", "positions", "typical_delays", "excluded_days"} <= set(tables)
             await conn.execute(f"SET ROLE {db.API_ROLE}")
             try:
                 # Le réglage « lecture seule » se lève par l'utilisateur : seuls les droits comptent.
                 assert await conn.fetchval("SELECT count(*) FROM documents") == 1
-                forbidden = [f'SELECT * FROM "{t}"' for t in tables if t != "documents"]
-                forbidden += ["DELETE FROM documents", "UPDATE documents SET name = 'x'", "CREATE TABLE intrus (a int)"]
+                assert await conn.fetchval("SELECT count(*) FROM typical_delays") == 0
+                allowed = {"documents", "typical_delays"}
+                forbidden = [f'SELECT * FROM "{t}"' for t in tables if t not in allowed]
+                forbidden += [
+                    "DELETE FROM documents",
+                    "UPDATE documents SET name = 'x'",
+                    "DELETE FROM typical_delays",
+                    "CREATE TABLE intrus (a int)",
+                ]
                 for query in forbidden:
                     with pytest.raises(asyncpg.InsufficientPrivilegeError):
                         await conn.execute(query)
