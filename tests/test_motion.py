@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
+from google.transit import gtfs_realtime_pb2 as pb
 
 from backend import motion
 from backend.motion import Track, estimate, foresee, match_route, orient, take_turns
+from backend.realtime import APPROACH_S, usual_dwells
 
 NOW = 1_800_000_000
 # Voie droite vers l'est : 0,01° de longitude font environ 805 m à cette latitude.
@@ -170,3 +174,63 @@ def test_bustram_opposite_buses_do_not_wait_on_shared_road():
     second = foresee(west, (43.60002, 3.834, 10, NOW), [("A", NOW + 270, None)])
     take_turns([second, first], NOW)
     assert not first.waits and not second.waits
+
+
+def test_tram_stays_the_usual_time_at_the_next_stop():
+    """Pour un arrêt à venir, la TaM annonce la même heure d'arrivée et de départ."""
+    r = route(("A", "B", "C"))
+    vehicle = (43.6, 3.815, 10, NOW)
+    predictions = [("B", NOW + 40, NOW + 40), ("C", NOW + 200, NOW + 200)]
+    result = estimate(r, vehicle, predictions, NOW)
+    long = foresee(r, vehicle, predictions, lambda stop_id: 45 if stop_id == "B" else 24)
+    stop_b = r.stops[1][1]
+    assert at(result, NOW + 60) == pytest.approx(stop_b, abs=1)
+    assert at(result, NOW + 75) > stop_b + 10
+    assert long.at(NOW + 85) == pytest.approx(stop_b, abs=1)
+    assert long.at(NOW + 95) > stop_b + 10
+
+
+def test_known_departure_wins_over_the_usual_time():
+    r = route(("A", "B", "C"))
+    vehicle = (43.6, 3.815, 10, NOW)
+    move = foresee(r, vehicle, [("B", NOW + 40, NOW + 50), ("C", NOW + 200, NOW + 200)], lambda _: 60)
+    assert move.at(NOW + 60) > r.stops[1][1] + 10
+
+
+def test_tram_rolling_past_the_platform_is_not_held_back():
+    r = route(("A", "B", "C"))
+    predictions = [("B", NOW, NOW), ("C", NOW + 120, NOW + 120)]
+    past = 3.82 + 15 / 80_500
+    assert foresee(r, (43.6, past, 5, NOW), predictions).at(NOW + 10) > r.stops[1][1] + 30
+    stopped = foresee(r, (43.6, past, 0, NOW), predictions)
+    assert stopped.at(NOW + 20) == pytest.approx(stopped.distance, abs=1)
+
+
+def test_usual_dwells_come_from_the_trams_already_passed():
+    network = SimpleNamespace(
+        trips={f"T{i}": SimpleNamespace(route=object()) for i in range(4)} | {"bus": SimpleNamespace(route=None)}
+    )
+
+    def update(*stops):
+        result = pb.TripUpdate()
+        for stop_id, arrival, departure in stops:
+            stop = result.stop_time_update.add(stop_id=stop_id)
+            stop.arrival.time, stop.departure.time = NOW + arrival, NOW + departure
+        return result
+
+    updates = {
+        f"T{i}": update(
+            ("start", -900, -500),  # terminus : jamais compté
+            ("B", -300, -300 + seconds),
+            ("rare", -200, -100) if i == 0 else ("held", -200 - 300, -200),  # incident : plus de 180 s
+            ("next", 30, 30),  # à venir : la durée annoncée est nulle
+            ("end", 90, 90),
+        )
+        for i, seconds in enumerate((27, 37, 47, 170))
+    }
+    updates["bus"] = updates["unknown"] = update(("B", -300, -299), ("B", -300, -299), ("B", -300, -299))
+    dwell_of = usual_dwells(updates, network, NOW)
+    assert dwell_of("B") == 42 - APPROACH_S
+    for stop_id in ("start", "rare", "held", "next", "elsewhere"):
+        assert dwell_of(stop_id) == motion.DEFAULT_DWELL_S
+    assert usual_dwells({}, network, NOW)("B") == motion.DEFAULT_DWELL_S

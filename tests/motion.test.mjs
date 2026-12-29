@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { follow } from '../web/motion.js';
+
+const line = { paths: [[[3.8, 43.6], [3.9, 43.6]]] };
+const motionFrom = (distance, speed) => ({
+  path: 0, backwards: false, start: 0, step: 5,
+  distances: Array.from({ length: 20 }, (_, i) => distance + speed * 5 * i),
+});
+
+test('un tram affiché trop en avance ralentit, sans se figer ni reculer', () => {
+  const ahead = follow(line, motionFrom(300, 10), null, false, 0);
+  ahead.advance(0, 0);
+  const late = follow(line, motionFrom(100, 10), ahead, false, 0);
+  let previous = late.distance;
+  for (let t = 0; t < 10; t += 0.1) {
+    late.advance(t, 0.1);
+    assert.ok(late.distance - previous > 0.3, 'le tram doit avancer');
+    assert.ok(late.distance - previous < 1, 'mais moins vite que prévu');
+    previous = late.distance;
+  }
+  for (let t = 10; t < 60; t += 0.1) late.advance(t, 0.1);
+  assert.ok(Math.abs(late.distance - late.target(60).distance) < 15, 'il finit par être rattrapé');
+});
+
+test('un tram en avance attend quand le mouvement prévu est à l’arrêt', () => {
+  const ahead = follow(line, motionFrom(300, 0), null, false, 0);
+  ahead.advance(0, 0);
+  const waiting = follow(line, motionFrom(100, 0), ahead, false, 0);
+  for (let t = 0; t < 5; t += 0.1) waiting.advance(t, 0.1);
+  assert.equal(waiting.distance, 300);
+});
