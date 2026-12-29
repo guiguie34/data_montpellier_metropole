@@ -8,6 +8,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from .fleet import model_of
 from .gtfs import Network
+from .habits import Habits, track_key
 from .motion import DEFAULT_DWELL_S, Move, foresee, take_turns
 
 # Au-delà, la position est trop ancienne pour être affichée.
@@ -88,6 +89,7 @@ def vehicles(
     now: float,
     *,
     model_of=model_of,
+    habits: Habits | None = None,
 ) -> list:
     dwell_of = usual_dwells(trip_updates, network, now)
     result, moves = [], []
@@ -104,7 +106,7 @@ def vehicles(
             continue
         trip_update = trip_updates.get(v.trip.trip_id)
         following = next(upcoming(trip_update, now), None) if trip_update else None
-        moves.append(movement(v, trip_update, network, dwell_of))
+        moves.append(movement(v, trip_update, network, dwell_of, habits))
         result.append(
             {
                 "id": v.vehicle.id or entity.id,
@@ -119,6 +121,8 @@ def vehicles(
                 "time": v.timestamp or feed.header.timestamp,
             }
         )
+    if habits:
+        habits.forget_others({vehicle["trip"] for vehicle in result})
     take_turns([move for move in moves if move], now)
     for vehicle, move in zip(result, moves):
         vehicle["motion"] = move and move.sample(now)
@@ -145,7 +149,7 @@ def usual_dwells(trip_updates: dict, network: Network, now: float):
     return lambda stop_id: usual.get(stop_id, default)
 
 
-def movement(v, trip_update, network: Network, dwell_of=None) -> Move | None:
+def movement(v, trip_update, network: Network, dwell_of=None, habits=None) -> Move | None:
     """Mouvement prévu, pour les courses dont on connaît la voie et les prévisions."""
     trip = network.trips.get(v.trip.trip_id)
     if trip is None or trip.route is None or trip_update is None or not v.timestamp:
@@ -160,7 +164,12 @@ def movement(v, trip_update, network: Network, dwell_of=None) -> Move | None:
         if update.schedule_relationship != SKIPPED
     ]
     position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
-    return foresee(trip.route, position, predictions, dwell_of)
+    move = foresee(trip.route, position, predictions, dwell_of)
+    if move and habits:
+        still = habits.still(v.trip.trip_id, move.distance, v.timestamp)
+        key = track_key(trip.line_id, trip.route)
+        move.advances = habits.advances(key, move.distance, v.position.speed, still)
+    return move
 
 
 def next_stops(trip_update, network: Network, now: float) -> list:
