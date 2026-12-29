@@ -148,7 +148,7 @@ const ORIGINS = {
   learned: {
     label: 'Position apprise',
     icon: 'M2 13C6 13 6 4 14 4M2 13h.01M7 8.5h.01M14 4h.01',
-    text: 'Depuis, il avance à l’écran comme les trams passés au même endroit ces derniers jours.',
+    text: 'Depuis, il avance à l’écran comme ceux passés au même endroit ces derniers jours.',
   },
   forecast: {
     label: 'Position estimée',
