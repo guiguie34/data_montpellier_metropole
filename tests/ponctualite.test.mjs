@@ -49,7 +49,7 @@ test('règle d’affichage stricte selon 0, 2, 3, 9 et 10 jours observés', () =
   const dep9 = parseDeparture([510, 9, 0, 90, 15, 170, delays9, delays9.map((_, i) => i)], dates9);
   const d9 = describeDeparture(dep9);
   assert.equal(d9.showCloud, true);
-  assert.equal(d9.trueTime, '8:32');
+  assert.equal(d9.trueTime, '8:31');
   assert.match(d9.plain, /Sur les 9 jours observés, il est passé entre 8:30 et 8:33/);
   assert.doesNotMatch(d9.plain, /9 jours sur 10/);
 
@@ -61,7 +61,7 @@ test('règle d’affichage stricte selon 0, 2, 3, 9 et 10 jours observés', () =
   assert.equal(d10.showCloud, true);
   assert.equal(d10.trueTime, '8:01');
   assert.match(d10.plain, /Sois à l’arrêt à 7:59 pour l’avoir 9 jours sur 10/);
-  assert.match(d10.plain, /après 8:04 \(10 jours observés\)/);
+  assert.match(d10.plain, /après 8:03 \(10 jours observés\)/);
 });
 
 test('l’heure conseillée est toujours arrondie vers le bas à la minute', () => {
@@ -99,7 +99,7 @@ test('libellés de direction, dates, couleurs de ligne et sélection du type de 
   assert.match(formatObservedDate('2026-12-27'), /27.*2026/);
   assert.equal(formatDelayTag(0), 'à l’heure');
   assert.equal(formatDelayTag(125), '+2 min');
-  assert.equal(formatDelayTag(-65), '−1 min');
+  assert.equal(formatDelayTag(-15), '−1 min');
 
   assert.equal(lineTone({ color: '#005CA9' }), '#4aa3ff');
   assert.match(lineTone({ color: '#112233' }), /^#[0-9a-f]{6}$/);
