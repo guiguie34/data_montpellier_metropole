@@ -10,6 +10,21 @@ const HORIZON_MIN = 150;
 const AROUND = [-14, -10, -6, -2, 2, 6, 10, 14];
 const EVERY_MINUTE = Array.from({ length: 30 }, (_, i) => i - 15);
 
+/**
+ * Rangs des passages dans l'ordre des minutes de départ. On compte les passages de chaque minute au lieu de les
+ * comparer deux à deux ; une même course garde ses arrêts dans l'ordre, même à la même minute.
+ */
+function byMinute(dep) {
+  let [first, last] = [Infinity, -Infinity];
+  for (const minute of dep) { if (minute < first) first = minute; if (minute > last) last = minute; }
+  const next = new Int32Array(dep.length ? last - first + 2 : 0);
+  for (const minute of dep) next[minute - first + 1] += 1;
+  for (let m = 1; m < next.length; m += 1) next[m] += next[m - 1];
+  const order = new Int32Array(dep.length);
+  for (let i = 0; i < dep.length; i += 1) { order[next[dep[i] - first]] = i; next[dep[i] - first] += 1; }
+  return order;
+}
+
 export class Journeys {
   /** `stations` : [{ x, y, tram }] en mètres. `isTram` dit si une ligne est un tram. */
   constructor({ patterns, trips }, stations, isTram) {
@@ -28,16 +43,25 @@ export class Journeys {
         n += 1;
       });
     });
-    // Le tri est stable : une même course garde ses arrêts dans l'ordre, même à la même minute.
-    const order = Array.from(dep.keys()).sort((a, b) => dep[a] - dep[b]);
-    const sorted = (values) => Int32Array.from(order, (i) => values[i]);
+    const order = byMinute(dep);
+    const sorted = (values) => {
+      const result = new Int32Array(count);
+      for (let i = 0; i < count; i += 1) result[i] = values[order[i]];
+      return result;
+    };
     Object.assign(this, { dep: sorted(dep), arr: sorted(arr), from: sorted(from), to: sorted(to), trip: sorted(trip) });
     this.tripIsTram = Uint8Array.from(trips, ([pattern]) => isTram(patterns[pattern].line));
 
-    this.near = stations.map((a, i) => stations.flatMap((b, j) => {
-      const gap = Math.hypot(a.x - b.x, a.y - b.y);
-      return i !== j && gap < FOOTPATH_M ? [[j, gap / WALK]] : [];
-    }));
+    this.near = stations.map((a, i) => {
+      const around = [];
+      for (let j = 0; j < stations.length; j += 1) {
+        const [dx, dy] = [a.x - stations[j].x, a.y - stations[j].y];
+        if (i === j || Math.abs(dx) >= FOOTPATH_M || Math.abs(dy) >= FOOTPATH_M) continue;
+        const gap = Math.hypot(dx, dy);
+        if (gap < FOOTPATH_M) around.push([j, gap / WALK]);
+      }
+      return around;
+    });
     this.boarded = new Int32Array(trips.length); // passage où l'on est monté, plus un
     this.arrive = new Float32Array(stations.length);
     this.ready = new Float32Array(stations.length);

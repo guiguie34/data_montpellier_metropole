@@ -646,6 +646,9 @@ function frame(time) {
   animation = requestAnimationFrame(frame);
 }
 
+/** Rend la main au navigateur entre deux gros calculs, pour que la page ne se fige pas. */
+const breathe = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+
 async function start() {
   try {
     const load = async (path) => {
@@ -666,12 +669,17 @@ async function start() {
     });
     for (const [pattern] of times.trips) for (const stop of times.patterns[pattern].stops) stations[stop].passages += 1;
     byImportance = [...stations].sort((a, b) => b.passages - a.passages);
+    await breathe();
     journeys = new Journeys(times, stations, (id) => lines.get(id).mode === 'tram');
-    tracks = network.lines.filter((l) => l.mode === 'tram').flatMap((l) => {
-      return l.paths.map((path) => Object.assign(
-        new Track(l.id, path.map(local), stations, served(l.id)), { color: rgb(l.color) },
-      ));
-    });
+    tracks = [];
+    for (const line of network.lines.filter((l) => l.mode === 'tram')) {
+      const color = rgb(line.color);
+      for (const path of line.paths) {
+        await breathe();
+        tracks.push(Object.assign(new Track(line.id, path.map(local), stations, served(line.id)), { color }));
+      }
+    }
+    await breathe();
     sheet = new Sheet(stations, supports(tracks));
     stops = sheet.times.length;
     for (const track of tracks) {
@@ -681,10 +689,12 @@ async function start() {
     }
     streets = stops + stations.length;
     [shown, target, speed] = Array.from({ length: 3 }, () => new Float32Array(4 * (streets + STREETS)));
+    await breathe();
     drawing = new Drawing($('city'), sheet, city);
     strokes = Object.fromEntries(['minor', 'medium', 'major'].map((kind) => [kind, drawing.lines(city[kind].map(unfold))]));
     for (const track of tracks) track.lines = drawing.lines();
 
+    await breathe();
     bindControls();
     bindStage();
     new ResizeObserver(resize).observe($('stage'));

@@ -17,10 +17,12 @@ export class Track {
     }
     const total = starts.at(-1);
     this.closed = Math.hypot(path[0][0] - path.at(-1)[0], path[0][1] - path.at(-1)[1]) < 50;
+    let segment = 1; // on avance le long du tracé : inutile de le relire depuis le début
     const at = (distance) => {
       const wanted = distance > total ? distance - total : distance;
-      let i = 1;
+      let i = starts[segment - 1] < wanted ? segment : 1;
       while (i < path.length - 1 && starts[i] < wanted) i += 1;
+      segment = i;
       const share = (wanted - starts[i - 1]) / (starts[i] - starts[i - 1] || 1);
       return [0, 1].map((k) => path[i - 1][k] + (path[i][k] - path[i - 1][k]) * share);
     };
@@ -29,7 +31,9 @@ export class Track {
     for (const station of served) {
       let best = [STOP_REACH_M, null];
       for (const [distance, x, y] of samples) {
-        const gap = Math.hypot(x - stations[station].x, y - stations[station].y);
+        const [dx, dy] = [x - stations[station].x, y - stations[station].y];
+        if (Math.abs(dx) >= best[0] || Math.abs(dy) >= best[0]) continue;
+        const gap = Math.hypot(dx, dy);
         if (gap < best[0]) best = [gap, distance];
       }
       if (best[1] !== null) passed.push([best[1], station]);
@@ -81,7 +85,8 @@ export function supports(tracks, spacing = 130) {
   const kept = [];
   for (const { points } of tracks) {
     for (const p of points) {
-      if (p.share && kept.every((k) => Math.hypot(k.x - p.x, k.y - p.y) > spacing)) kept.push(p);
+      if (p.share && kept.every((k) => (
+        Math.abs(k.x - p.x) > spacing || Math.hypot(k.x - p.x, k.y - p.y) > spacing))) kept.push(p);
     }
   }
   return kept;
