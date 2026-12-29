@@ -32,7 +32,7 @@
           "and": [
             { "selector_matches": ".views a" },
             { "not": { "selector_matches": "[aria-current]" } },
-            { "not": { "href_matches": "/maquette/*" } }
+            { "not": { "selector_matches": "[href*='maquette/']" } }
           ]
         },
         "eagerness": "moderate"
@@ -42,7 +42,7 @@
           "and": [
             { "selector_matches": ".views a" },
             { "not": { "selector_matches": "[aria-current]" } },
-            { "href_matches": "/maquette/*" }
+            { "selector_matches": "[href*='maquette/']" }
           ]
         },
         "eagerness": "moderate"

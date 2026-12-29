@@ -2,7 +2,7 @@ import * as THREE from '../vendor/three/three.module.min.js';
 import { MapControls } from '../vendor/three/MapControls.js';
 import { tramDrawing } from '../drawings.js';
 import { follow } from '../motion.js';
-import { askedStop, everyVisible, isVisible, setStop } from '../nav.js';
+import { askedStop, everyVisible, pageShown, setStop } from '../nav.js';
 import { badge, clock, crowdingGauge, el, eventNote, explained, note, refill, stopBlocks, today } from '../sheets.js';
 import { EffectComposer } from '../vendor/three/postprocessing/EffectComposer.js';
 import { OutputPass } from '../vendor/three/postprocessing/OutputPass.js';
@@ -776,7 +776,7 @@ async function start() {
       city.clearRoads([]);
       $('day').textContent = 'Trams et Bustram en direct indisponibles.';
     });
-    setInterval(() => { if (state.hour === null && isVisible()) renderTime(); }, 20_000);
+    setInterval(() => { if (state.hour === null && pageShown()) renderTime(); }, 20_000);
   } catch (error) {
     console.error(error);
     $('message').hidden = false;

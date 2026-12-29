@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -112,6 +113,8 @@ test('sw.js précharge des fichiers existants en contournant le cache HTTP et ne
   assert.ok(fetched.length > 10);
   assert.ok(fetched.every((f) => f.cache === 'reload'));
   assert.equal(sw.wasSkipWaitingCalled(), false);
+  await sw.dispatch('message', { data: 'activate' });
+  assert.equal(sw.wasSkipWaitingCalled(), true);
 
   await sw.dispatch('activate');
   assert.equal(sw.wasClaimCalled(), false);
@@ -343,5 +346,12 @@ test('les quatre vues partagent la même barre, les mêmes règles de spéculati
     const html = read(extra);
     assert.ok(!html.includes('pagereveal'), extra);
     assert.ok(!html.includes('speculationrules'), extra);
+  }
+});
+
+test('le programme de chaque vue est lisible par le navigateur', () => {
+  for (const path of ['app.js', 'relief/relief.js', 'elastique/elastique.js', 'maquette/maquette.js']) {
+    const check = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: read(path), encoding: 'utf8' });
+    assert.equal(check.status, 0, `${path} : ${check.stderr}`);
   }
 });

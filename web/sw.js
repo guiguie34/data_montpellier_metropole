@@ -34,10 +34,14 @@ async function precache() {
   }));
 }
 
-// Pas de skipWaiting ni de clients.claim : une page déjà ouverte garde sa version et son cache
-// jusqu'à sa fermeture, et ne reçoit jamais de module d'une version plus récente.
+// Ni skipWaiting ici, ni clients.claim : une page en cours de chargement ne doit pas recevoir les
+// modules d'une version plus récente. C'est nav.js qui donne le signal, une fois la page chargée.
 self.addEventListener('install', (event) => {
   event.waitUntil(precache());
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data === 'activate') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {

@@ -38,16 +38,16 @@ export function setStop(
   }
 }
 
-export const isVisible = () => typeof document !== 'undefined' && !document.hidden && !document.prerendering;
+export const pageShown = () => typeof document !== 'undefined' && !document.hidden && !document.prerendering;
 
 /** Exécute une fonction une seule fois, dès que la page est réellement affichée (hors prérendu). */
 export function whenVisible(fn) {
-  if (isVisible()) {
+  if (pageShown()) {
     fn();
     return;
   }
   const onShow = () => {
-    if (!isVisible()) return;
+    if (!pageShown()) return;
     document.removeEventListener('visibilitychange', onShow);
     document.removeEventListener('prerenderingchange', onShow);
     fn();
@@ -62,14 +62,14 @@ export function everyVisible(ms, task) {
   let pending = false;
   const run = async () => {
     clearTimeout(timer);
-    if (!isVisible() || pending) return;
+    if (!pageShown() || pending) return;
     pending = true;
     try {
       await task();
     } finally {
       pending = false;
     }
-    if (isVisible()) timer = setTimeout(run, ms);
+    if (pageShown()) timer = setTimeout(run, ms);
   };
   document.addEventListener('visibilitychange', run);
   document.addEventListener('prerenderingchange', run, { once: true });
@@ -84,5 +84,14 @@ if (typeof document !== 'undefined' && typeof location !== 'undefined') {
   setStop(askedStop);
 }
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js');
+  // Une nouvelle version attend que la page ait fini de charger ses modules avant de prendre la main :
+  // la vue suivante l'utilise, sans que celle-ci mélange deux versions.
+  const handOver = (worker) => setTimeout(() => worker.postMessage('activate'), 15_000);
+  navigator.serviceWorker.register('/sw.js').then((registration) => {
+    if (registration.waiting) handOver(registration.waiting);
+    registration.addEventListener('updatefound', () => {
+      const worker = registration.installing;
+      worker?.addEventListener('statechange', () => { if (worker.state === 'installed') handOver(worker); });
+    });
+  }).catch((error) => console.warn(error));
 }

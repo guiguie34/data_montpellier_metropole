@@ -5,7 +5,7 @@ import {
   addLayers, drawVehicles, filterLayers, hit, paintLayers, selectStop, stripeWidth,
 } from './layers.js';
 import { follow } from './motion.js';
-import { askedStop, everyVisible, isVisible, setStop, whenVisible } from './nav.js';
+import { askedStop, everyVisible, pageShown, setStop, whenVisible } from './nav.js';
 import {
   dot, mountPanel, renderAlertsSheet, renderOverview, renderStopSheet, renderVehicleSheet,
 } from './panel.js';
@@ -289,7 +289,7 @@ let glowMoving = false;
 function scheduleVehicles() {
   cancelAnimationFrame(animation);
   const frame = (now) => {
-    if (!isVisible()) return;
+    if (!pageShown()) return;
     const rafGap = lastRaf ? now - lastRaf : 16;
     lastRaf = now;
     const lowZoomIdle = map.getZoom() < 13 && !map.isMoving() && !glowMoving;
@@ -308,7 +308,7 @@ function scheduleVehicles() {
   lastRaf = 0;
   renderVehicles(now, 0);
   // Sans animation, les positions changent seulement à chaque relevé ou zoom.
-  if (!reducedMotion && isVisible()) animation = requestAnimationFrame(frame);
+  if (!reducedMotion && pageShown()) animation = requestAnimationFrame(frame);
 }
 
 function renderVehicles(now, elapsed) {
@@ -733,7 +733,7 @@ async function start() {
   }
 
   const onShow = () => {
-    if (!isVisible()) return;
+    if (!pageShown()) return;
     theme.sync();
     map.resize();
     scheduleVehicles();

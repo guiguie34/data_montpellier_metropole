@@ -1,7 +1,7 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
 import { follow } from '../motion.js';
-import { everyVisible, isVisible, whenVisible } from '../nav.js';
+import { everyVisible, pageShown, whenVisible } from '../nav.js';
 import { Ridges } from './ridges.js';
 
 const REFRESH_MS = 10_000;
@@ -551,14 +551,14 @@ let animation = 0;
 const toward = (from, to, rate, elapsed) => (reducedMotion ? to : from + (to - from) * (1 - Math.exp(-rate * elapsed)));
 
 function startLoop() {
-  if (!isVisible() || animation) return;
+  if (!pageShown() || animation) return;
   last = performance.now();
   animation = requestAnimationFrame(frame);
 }
 
 function frame(time) {
   animation = 0;
-  if (!isVisible()) return;
+  if (!pageShown()) return;
   const elapsed = Math.min(1, (time - last) / 1000);
   last = time;
   if (state.playing) {
@@ -690,7 +690,7 @@ async function start() {
     const mode = new URLSearchParams(location.search).get('mode');
     setMode(mode === 'chaleur' ? 'heat' : 'relief');
     const onShow = () => {
-      if (!isVisible()) return;
+      if (!pageShown()) return;
       map.resize();
       startLoop();
     };

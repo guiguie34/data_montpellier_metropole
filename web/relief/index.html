@@ -17,6 +17,16 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Le centre de Montpellier en 3D, la nuit">
   <meta name="twitter:card" content="summary_large_image">
+  <script>
+    // Lever et coucher du soleil approchés, en heure UTC : sans cela, la page s'ouvre claire la nuit puis s'assombrit.
+    (() => {
+      const now = new Date();
+      const day = (now - Date.UTC(now.getUTCFullYear(), 0, 0)) / 86_400_000;
+      const hour = now.getUTCHours() + now.getUTCMinutes() / 60;
+      const half = 6.1 - 1.57 * Math.cos((2 * Math.PI * (day + 10)) / 365);
+      document.documentElement.dataset.sun = Math.abs(hour - 11.74) < half ? 'up' : 'down';
+    })();
+  </script>
   <link rel="icon" href="../icons/icon-192.png">
   <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../rafale-droite.png" as="image">
@@ -32,7 +42,7 @@
           "and": [
             { "selector_matches": ".views a" },
             { "not": { "selector_matches": "[aria-current]" } },
-            { "not": { "href_matches": "/maquette/*" } }
+            { "not": { "selector_matches": "[href*='maquette/']" } }
           ]
         },
         "eagerness": "moderate"
@@ -42,7 +52,7 @@
           "and": [
             { "selector_matches": ".views a" },
             { "not": { "selector_matches": "[aria-current]" } },
-            { "href_matches": "/maquette/*" }
+            { "selector_matches": "[href*='maquette/']" }
           ]
         },
         "eagerness": "moderate"

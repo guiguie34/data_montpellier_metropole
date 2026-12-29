@@ -1,5 +1,5 @@
 import { DAY_END, DAY_START, clockText, serviceHour } from '../clock.js';
-import { askedStop, isVisible, setStop, whenVisible } from '../nav.js';
+import { askedStop, pageShown, setStop, whenVisible } from '../nav.js';
 import { Drawing, unfold } from './draw.js';
 import { Journeys } from './journeys.js';
 import { REACH, SHEET, Sheet } from './sheet.js';
@@ -619,14 +619,14 @@ let played = 0;
 let animation = 0;
 
 function startLoop() {
-  if (!isVisible() || animation) return;
+  if (!pageShown() || animation) return;
   last = performance.now();
   animation = requestAnimationFrame(frame);
 }
 
 function frame(time) {
   animation = 0;
-  if (!isVisible()) return;
+  if (!pageShown()) return;
   const elapsed = Math.min(0.05, (time - last) / 1000);
   last = time;
   flushOrigin();
@@ -708,7 +708,7 @@ async function start() {
     dirty = false;
     state.pull = pull;
     $('message').hidden = true;
-    document.addEventListener('visibilitychange', () => { if (isVisible()) startLoop(); });
+    document.addEventListener('visibilitychange', () => { if (pageShown()) startLoop(); });
     whenVisible(() => {
       resize();
       centre();
