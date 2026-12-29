@@ -85,8 +85,10 @@ def test_still_time_grows_until_the_tram_moves():
 
 def test_move_follows_the_learned_advance():
     move = Move(ROUTE, 100, 1000, [(1000, 1060, 100, 900, False, True)])
+    assert move.sample(1000)["learned"] is False
     move.advances = [10.0 * i for i in range(motion.MAX_EXTRAPOLATION_S // motion.STEP_S + 1)]
     assert [move.at(t) for t in (990, 1000, 1007.5, 1090, 2000)] == [100, 100, 115, 280, 280]
+    assert move.sample(1000)["learned"] is True
 
 
 def test_collector_learns_from_the_last_days_and_keeps_working_without(pg_url):

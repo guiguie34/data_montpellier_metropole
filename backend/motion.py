@@ -313,6 +313,7 @@ class Move:
         return {
             "path": self.route.path_index,
             "backwards": self.route.backwards,
+            "learned": self.advances is not None,
             "start": start,
             "step": STEP_S,
             "distances": [round(self.at(t)) for t in times],
