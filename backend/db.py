@@ -646,6 +646,27 @@ async def load_tram_line_ids(pool: asyncpg.Pool, *, timeout: float = 30.0) -> li
     return [row["id"] for row in rows]
 
 
+async def load_line_positions(
+    pool: asyncpg.Pool, day: date, line_id: str, *, timeout: float = 60.0
+) -> list[tuple]:
+    """Positions d'une ligne pendant un jour UTC, course par course et dans l'ordre."""
+    start = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT trip_id, vehicle_id, extract(epoch FROM seen_at)::float8, lat, lon, speed
+            FROM positions
+            WHERE seen_at >= $1 AND seen_at < $2 AND line_id = $3 AND trip_id IS NOT NULL
+            ORDER BY trip_id, vehicle_id, seen_at
+            """,
+            start,
+            start + timedelta(days=1),
+            line_id,
+            timeout=timeout,
+        )
+    return [tuple(row) for row in rows]
+
+
 async def filter_days_with_tram_passages(
     pool: asyncpg.Pool,
     candidate_days: list[date],

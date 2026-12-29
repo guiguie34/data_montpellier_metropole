@@ -291,13 +291,20 @@ class Move:
 
     def __init__(self, route: Route, distance: float, time: float, legs: list):
         self.route, self.distance, self.time, self.legs = route, distance, time, legs
+        self.advances = None  # avance apprise toutes les STEP_S secondes, préférée aux étapes prévues
         self.waits = []  # [(début, durée)], du plus ancien au plus récent
 
     def at(self, time: float) -> float:
         for start, duration in reversed(self.waits):
             if time > start:
                 time = max(start, time - duration)
-        return distance_at(self.legs, self.distance, min(time, self.time + MAX_EXTRAPOLATION_S))
+        time = min(time, self.time + MAX_EXTRAPOLATION_S)
+        if self.advances is None:
+            return distance_at(self.legs, self.distance, time)
+        position = max(time - self.time, 0) / STEP_S
+        index = min(int(position), len(self.advances) - 2)
+        before, after = self.advances[index : index + 2]
+        return self.distance + before + (after - before) * min(position - index, 1)
 
     def sample(self, now: float) -> dict:
         """Distances prévues sur la voie toutes les STEP_S secondes, à partir de maintenant."""
@@ -306,6 +313,7 @@ class Move:
         return {
             "path": self.route.path_index,
             "backwards": self.route.backwards,
+            "learned": self.advances is not None,
             "start": start,
             "step": STEP_S,
             "distances": [round(self.at(t)) for t in times],

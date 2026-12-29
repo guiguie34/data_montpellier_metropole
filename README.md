@@ -81,6 +81,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
 | `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
 | `ponctualite` | Retards habituels des trams et du Bustram depuis `passages` (par type de jour) | Quotidienne, 05 h 10 (Paris), et au démarrage si la table est vide ou en retard |
+| `allures` | Allure habituelle des trams, apprise des positions des 7 derniers jours et du jour en cours, et gardée en mémoire | Quotidienne, 05 h 20 (Paris), et à chaque démarrage |
 | `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
 | `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
@@ -163,6 +164,7 @@ dernier instantané connu.
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
+| `backend/habits.py` | Avance habituelle d'un tram, d'après les 15 situations passées les plus proches |
 | `backend/ridership.py` | Demande de voyageurs selon l'heure et le jour |
 | `backend/context.py` | Effet des trains, des événements et de la météo |
 | `backend/crowding.py` | Simulation des trams et des quais, y compris les rames pleines |
