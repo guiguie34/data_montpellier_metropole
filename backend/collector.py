@@ -21,7 +21,7 @@ import redis.asyncio as aioredis
 from google.protobuf.message import DecodeError
 
 from . import context as ctx
-from . import db, events as ev, history, jobs, live, parameters, realtime, sources
+from . import db, events as ev, history, jobs, live, parameters, punctuality, realtime, sources
 from .crowding import CANCELED, Crowding
 from .download import MAX_GTFS_BYTES, https_only, open_zip
 from .gtfs import Network, check_tracks, load_network
@@ -766,7 +766,10 @@ class Collector:
             await asyncio.to_thread(relief, network, self.ridership, day, self.params.ridership)
         )
         timetable_doc = _json_bytes(await asyncio.to_thread(timetable, gtfs_zip, network, day))
-        return lines, stops, planned, network_doc, relief_doc, timetable_doc
+        schedule_doc = _json_bytes(
+            await asyncio.to_thread(punctuality.tram_schedule, gtfs_zip, network, day)
+        )
+        return lines, stops, planned, network_doc, relief_doc, timetable_doc, schedule_doc
 
     async def publish_network(self, day: date, *, force: bool = False) -> None:
         """Enregistre lignes/arrêts, courses prévues du jour et documents JSON dérivés."""
@@ -778,7 +781,7 @@ class Collector:
             return
 
         now = self.clock()
-        lines, stops, planned, network_doc, relief_doc, timetable_doc = await self._derive(
+        lines, stops, planned, network_doc, relief_doc, timetable_doc, schedule_doc = await self._derive(
             self.gtfs_zip, self.network, day
         )
 
@@ -790,6 +793,7 @@ class Collector:
         await db.save_document(self.pool, "network", network_doc, None, now_utc)
         await db.save_document(self.pool, "relief", relief_doc, None, now_utc)
         await db.save_document(self.pool, "timetable", timetable_doc, None, now_utc)
+        await db.save_document(self.pool, "tram_schedule", schedule_doc, None, now_utc)
         self._published_day = day
         self._published_network = self.network
         self._network_dirty = False
@@ -1010,14 +1014,14 @@ class Collector:
             try:
                 need_docs = False
                 current = _json_bytes(self.network.to_json())
-                for doc_name in ("network", "relief", "timetable"):
+                for doc_name in ("network", "relief", "timetable", "tram_schedule"):
                     info = await db.load_document_info(self.pool, doc_name)
                     # Un réseau différent vient d'une autre version du code : le navigateur doit
                     # placer les rames sur les mêmes tracés que le serveur.
                     if info is None or (doc_name == "network" and info[0] != current):
                         need_docs = True
                         break
-                    if doc_name in ("relief", "timetable"):
+                    if doc_name in ("relief", "timetable", "tram_schedule"):
                         try:
                             if json.loads(info[0]).get("date") != today.isoformat():
                                 need_docs = True
@@ -1718,6 +1722,78 @@ class Collector:
             log.warning("Purge impossible : %r", err)
             await self._record_status("purge", started, False, short_error(err), continuous=False)
 
+    async def run_punctuality(self) -> None:
+        """Calcule les retards habituels par type de jour à partir des passages terminés."""
+        started = self.clock()
+        if await self.check_lock() != "held" or self.pool is None:
+            await self._record_status(
+                "ponctualite", started, False, "PostgreSQL indisponible", continuous=False
+            )
+            return
+        try:
+            today_service = service_time(self.clock())[0]
+            holidays = self.ridership.holidays
+            excluded = await db.load_excluded_days(self.pool)
+            all_days = await db.load_completed_trip_days(self.pool, today_service)
+
+            by_type: dict[str, list[date]] = {dt: [] for dt in punctuality.DAY_TYPES}
+            for day in all_days:
+                if day in excluded or punctuality.is_auto_excluded(day):
+                    continue
+                day_type = punctuality.punctuality_day_type(day, holidays, warn=True)
+                if day_type is not None:
+                    by_type[day_type].append(day)
+
+            for day_type in punctuality.DAY_TYPES:
+                if await self.check_lock() != "held":
+                    raise RuntimeError("Verrou perdu")
+                candidates = by_type[day_type]
+                chosen = (
+                    await db.filter_days_with_tram_passages(
+                        self.pool, candidates, limit=punctuality.MAX_DAYS_PER_TYPE
+                    )
+                    if candidates
+                    else []
+                )
+                if chosen:
+                    passages = await db.load_tram_passages_for_days(
+                        self.pool,
+                        chosen,
+                        max_abs_delay_s=punctuality.MAX_ABS_DELAY_S,
+                    )
+                    rows = await asyncio.to_thread(
+                        punctuality.compute_day_type_delays, day_type, passages
+                    )
+                else:
+                    rows = []
+                await db.replace_typical_delays(self.pool, day_type, rows)
+
+            await self._record_status("ponctualite", started, True, None, continuous=False)
+        except Exception as err:
+            log.warning("Calcul ponctualité impossible : %r", err)
+            await self._record_status(
+                "ponctualite", started, False, short_error(err), continuous=False
+            )
+
+    async def maybe_run_punctuality_at_startup(self) -> bool:
+        """Lance le calcul de ponctualité au démarrage si la table est vide ou en retard."""
+        if self.pool is None or await self.check_lock() != "held":
+            return False
+        today_service = service_time(self.clock())[0]
+        try:
+            is_empty, last_ok = await db.punctuality_status(self.pool)
+        except DB_ERRORS as err:
+            log.warning("Vérification ponctualité au démarrage impossible : %r", err)
+            return False
+        if (
+            is_empty
+            or last_ok is None
+            or service_time(last_ok.timestamp())[0] < today_service
+        ):
+            await self.run_punctuality()
+            return True
+        return False
+
     async def run_tam_gtfs(self, *, force: bool = True) -> None:
         """Met à jour les horaires TaM et recalcule réseau, courses prévues et documents."""
         started = self.clock()
@@ -1944,6 +2020,7 @@ class Collector:
         sched.add_daily("sncf-gtfs", 4, 15, lambda: self.run_sncf_gtfs(force=True))
         sched.add_daily("jour-service", 5, 0, self.refresh_service_day)
         sched.add_daily("matchs", 5, 0, lambda: self.run_matches(force=True))
+        sched.add_daily("ponctualite", 5, 10, self.run_punctuality)
         sched.add_daily("marches", 6, 0, lambda: self.run_fairs(force=True))
         sched.add_weekly("traces", 0, 4, 30, lambda: self.run_tracks(force=True))
         venues_cached = self._doc_cache.get("lieux")
@@ -1990,6 +2067,7 @@ class Collector:
             run_one("sncf-gtfs", self.run_sncf_gtfs(force=False)),
             run_one("matchs", self.run_matches(force=False)),
             run_one("marches", self.run_fairs(force=False)),
+            self.maybe_run_punctuality_at_startup(),
             return_exceptions=True,
         )
 
