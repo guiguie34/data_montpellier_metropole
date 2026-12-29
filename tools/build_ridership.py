@@ -22,7 +22,7 @@ import struct
 import time
 import zipfile
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -790,6 +790,9 @@ def school_holidays(content: bytes) -> list:
             datetime.fromisoformat(r[k]).astimezone(PARIS).date().isoformat()
             for k in ("start_date", "end_date")
         )
+        # Un pont d'un seul jour est publié avec la même date au début et à la fin.
+        if start == end and r["description"].startswith("Pont"):
+            end = (date.fromisoformat(end) + timedelta(1)).isoformat()
         if start < end:
             periods.add((start, end))
     return sorted(periods)

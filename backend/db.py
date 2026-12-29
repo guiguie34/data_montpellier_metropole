@@ -101,14 +101,15 @@ async def _ensure_role(conn: asyncpg.Connection, role: str, password: str, limit
 
 
 async def ensure_api_role(pool: asyncpg.Pool, password: str) -> None:
-    """Compte de l'API, seule partie exposée aux visiteurs : il ne peut que lire `documents`."""
+    """Compte de l'API, seule partie exposée aux visiteurs : lecture seule sur `documents` et `typical_delays`."""
     if len(password) < MIN_PASSWORD:
         raise ValueError(f"API_PASSWORD doit compter au moins {MIN_PASSWORD} caractères")
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", MIGRATE_LOCK)
         await _ensure_role(conn, API_ROLE, password, 20)
         await conn.execute(
-            f"GRANT USAGE ON SCHEMA public TO {API_ROLE}; GRANT SELECT ON documents TO {API_ROLE}"
+            f"GRANT USAGE ON SCHEMA public TO {API_ROLE}; "
+            f"GRANT SELECT ON documents, typical_delays TO {API_ROLE}"
         )
 
 
@@ -600,6 +601,199 @@ async def load_line_ids(pool: asyncpg.Pool) -> set[str]:
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT id FROM lines")
     return {row["id"] for row in rows}
+
+
+async def load_excluded_days(pool: asyncpg.Pool, *, timeout: float = 30.0) -> set[date]:
+    """Renvoie les jours explicitement exclus du calcul de ponctualité."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT day FROM excluded_days", timeout=timeout)
+    return {row["day"] for row in rows}
+
+
+async def load_completed_trip_days(
+    pool: asyncpg.Pool, before_day: date, *, timeout: float = 30.0
+) -> list[date]:
+    """Jours de service terminés présents dans `trips`, du plus récent au plus ancien."""
+    base = _to_date(before_day)
+    async with pool.acquire() as conn:
+        # Parcours d'index lâche sur (service_day, trip_id) : évite de balayer toute la table.
+        rows = await conn.fetch(
+            """
+            WITH RECURSIVE days AS (
+                (SELECT service_day FROM trips WHERE service_day < $1 ORDER BY service_day DESC LIMIT 1)
+                UNION ALL
+                SELECT (
+                    SELECT t.service_day
+                    FROM trips t
+                    WHERE t.service_day < d.service_day
+                    ORDER BY t.service_day DESC
+                    LIMIT 1
+                )
+                FROM days d
+                WHERE d.service_day IS NOT NULL
+            )
+            SELECT service_day FROM days WHERE service_day IS NOT NULL
+            """,
+            base,
+            timeout=timeout,
+        )
+    return [row["service_day"] for row in rows]
+
+
+async def load_tram_line_ids(pool: asyncpg.Pool, *, timeout: float = 30.0) -> list[str]:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT id FROM lines WHERE mode = 'tram' ORDER BY id", timeout=timeout)
+    return [row["id"] for row in rows]
+
+
+async def filter_days_with_tram_passages(
+    pool: asyncpg.Pool,
+    candidate_days: list[date],
+    limit: int = 30,
+    *,
+    timeout: float = 60.0,
+) -> list[date]:
+    """Retient jusqu'à `limit` jours (les plus récents) ayant au moins un passage tram exploitable."""
+    if not candidate_days or limit <= 0:
+        return []
+    found: list[date] = []
+    batch_size = max(limit + 10, 40)
+    async with pool.acquire() as conn:
+        for i in range(0, len(candidate_days), batch_size):
+            batch = candidate_days[i : i + batch_size]
+            remaining = limit - len(found)
+            rows = await conn.fetch(
+                """
+                SELECT d
+                FROM unnest($1::date[]) AS d
+                WHERE EXISTS (
+                    SELECT 1
+                    FROM passages p
+                    JOIN trips t
+                      ON t.service_day = p.service_day
+                     AND t.trip_id = p.trip_id
+                    JOIN lines l
+                      ON l.id = t.line_id
+                    WHERE p.service_day = d
+                      AND l.mode = 'tram'
+                      AND NOT t.canceled
+                      AND NOT p.skipped
+                      AND p.planned_at IS NOT NULL
+                      AND p.estimated_at IS NOT NULL
+                )
+                ORDER BY d DESC
+                LIMIT $2
+                """,
+                batch,
+                remaining,
+                timeout=timeout,
+            )
+            found.extend(row["d"] for row in rows)
+            if len(found) >= limit:
+                break
+    return found[:limit]
+
+
+async def load_line_passages(
+    pool: asyncpg.Pool, days: list[date], line_id: str, *, timeout: float = 60.0
+) -> list[tuple]:
+    """Passages d'une ligne pour ces jours, course par course et dans l'ordre, hors courses annulées."""
+    if not days:
+        return []
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT p.service_day, p.trip_id, s.station_id, p.planned_at, p.estimated_at, p.skipped
+            FROM passages p
+            JOIN trips t ON t.service_day = p.service_day AND t.trip_id = p.trip_id
+            JOIN stops s ON s.id = p.stop_id
+            WHERE p.service_day = ANY($1::date[])
+              AND p.service_day BETWEEN $2 AND $3
+              AND t.line_id = $4
+              AND NOT t.canceled
+              AND COALESCE(p.planned_at, p.estimated_at) IS NOT NULL
+            ORDER BY p.service_day, p.trip_id, COALESCE(p.planned_at, p.estimated_at), p.stop_id
+            """,
+            days,
+            min(days),
+            max(days),
+            line_id,
+            timeout=timeout,
+        )
+    return [tuple(row) for row in rows]
+
+
+async def replace_typical_delays(
+    pool: asyncpg.Pool,
+    day_type: str,
+    rows: list[tuple],
+    *,
+    timeout: float = 60.0,
+) -> None:
+    """Remplace les retards habituels d'un type de jour dans une seule transaction."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "DELETE FROM typical_delays WHERE day_type = $1",
+            day_type,
+            timeout=timeout,
+        )
+        if rows:
+            await conn.copy_records_to_table(
+                "typical_delays",
+                records=rows,
+                columns=(
+                    "station",
+                    "line_id",
+                    "next_station",
+                    "terminus",
+                    "day_type",
+                    "planned_minute",
+                    "delays",
+                    "observed_on",
+                    "typical",
+                    "early",
+                    "late",
+                    "days",
+                ),
+                timeout=timeout,
+            )
+
+
+async def load_typical_delays(pool: asyncpg.Pool, station_id: str) -> list:
+    """Lit les retards habituels d'un arrêt regroupé (tous types de jour)."""
+    async with pool.acquire() as conn:
+        return await conn.fetch(
+            """
+            SELECT
+                line_id,
+                next_station,
+                terminus,
+                day_type,
+                planned_minute,
+                delays,
+                observed_on,
+                typical,
+                early,
+                late,
+                days
+            FROM typical_delays
+            WHERE station = $1
+            ORDER BY day_type, line_id, next_station, planned_minute
+            """,
+            station_id,
+        )
+
+
+async def punctuality_status(pool: asyncpg.Pool) -> tuple[bool, datetime | None]:
+    """Renvoie (table_vide, dernier_succes_ponctualite) pour décider du calcul au démarrage."""
+    async with pool.acquire() as conn:
+        is_empty = await conn.fetchval(
+            "SELECT NOT EXISTS (SELECT 1 FROM typical_delays)"
+        )
+        last_ok = await conn.fetchval(
+            "SELECT MAX(finished_at) FROM job_runs WHERE job = 'ponctualite' AND ok IS TRUE"
+        )
+    return bool(is_empty), last_ok
 
 
 async def load_parameters(pool: asyncpg.Pool, now: datetime) -> dict:

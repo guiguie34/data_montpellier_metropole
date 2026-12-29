@@ -9,9 +9,10 @@ import logging
 import os
 import re
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 
 import asyncpg
@@ -22,11 +23,12 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 
-from . import db, live
+from . import db, live, punctuality, ridership
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_CACHE_S = 60
 DOC_RETRY_S = 5  # après un échec, délai avant de solliciter à nouveau la base
+PUNCTUALITY_CACHE_MAX = 256
 DB_TIMEOUT_S = 2.0
 REDIS_TIMEOUT_S = 1.5
 MAX_DEPARTURES = 20
@@ -174,6 +176,17 @@ class Pages(StaticFiles):
         return response
 
 
+_HOLIDAYS: list[tuple[date, date]] | None = None
+
+
+def _school_holidays() -> list[tuple[date, date]]:
+    global _HOLIDAYS
+    if _HOLIDAYS is None:
+        raw = json.loads(ridership.DATA.read_text(encoding="utf-8"))
+        _HOLIDAYS = [tuple(map(date.fromisoformat, p)) for p in raw["school_holidays"]]
+    return _HOLIDAYS
+
+
 def create_app(
     *,
     pool: asyncpg.Pool | None = None,
@@ -183,6 +196,7 @@ def create_app(
     clock=time.time,
     monotonic=time.monotonic,
     web_dir: Path = ROOT / "web",
+    holidays: list[tuple[date, date]] | None = None,
 ) -> FastAPI:
     """Construit l'application FastAPI ; les connexions peuvent être injectées pour les tests."""
 
@@ -202,7 +216,12 @@ def create_app(
         app.state.doc_cache = {}  # {nom: Document}
         app.state.doc_retry_at = {}  # {nom: monotonic}
         app.state.doc_locks = defaultdict(asyncio.Lock)
-        app.state.station_ids = None  # (monotonic, set[str])
+        app.state.station_ids = None  # (monotonic, set[str], dict[str, int])
+        app.state.holidays = _school_holidays() if holidays is None else holidays
+        app.state.schedule_parsed = None  # (etag, dict)
+        app.state.punctuality_cache = OrderedDict()  # {station_id: (date, Document)}
+        app.state.punctuality_retry_at = {}  # {station_id: monotonic}
+        app.state.punctuality_locks = defaultdict(asyncio.Lock)
         app.state.sonde = None  # (monotonic, dict)
         app.state.sonde_lock = asyncio.Lock()
 
@@ -313,17 +332,94 @@ def create_app(
             state.station_ids = None
         return document
 
-    async def known_station_ids(state) -> set[str] | None:
+    async def _network_index(state) -> tuple[set[str], dict[str, int]] | None:
         now_m = state.monotonic()
         if state.station_ids is not None and now_m - state.station_ids[0] < DOC_CACHE_S:
-            return state.station_ids[1]
+            return state.station_ids[1], state.station_ids[2]
         try:
             data = json.loads((await get_document(state, "network")).body)
         except (HTTPException, ValueError):
             return None
         ids = {stop["id"] for stop in data.get("stops", ()) if "id" in stop}
-        state.station_ids = (now_m, ids)
-        return ids
+        line_order = {
+            line["id"]: idx for idx, line in enumerate(data.get("lines", ())) if "id" in line
+        }
+        state.station_ids = (now_m, ids, line_order)
+        return ids, line_order
+
+    async def known_station_ids(state) -> set[str] | None:
+        info = await _network_index(state)
+        return None if info is None else info[0]
+
+    async def get_tram_schedule(state) -> dict | None:
+        doc = await get_document(state, "tram_schedule")
+        cached = state.schedule_parsed
+        if cached is not None and cached[0] == doc.etag:
+            return cached[1]
+        try:
+            parsed = json.loads(doc.body)
+        except ValueError:
+            return None
+        state.schedule_parsed = (doc.etag, parsed)
+        return parsed
+
+    async def get_punctuality_document(
+        state, station_id: str, line_order: dict[str, int]
+    ) -> Document:
+        # Un seul lecteur à la fois par arrêt, et cache mémoire borné à durée limitée.
+        async with state.punctuality_locks[station_id]:
+            today = ridership.service_time(state.clock())[0]
+            now_m = state.monotonic()
+            cached = state.punctuality_cache.get(station_id)
+            same_day_doc = cached[1] if (cached is not None and cached[0] == today) else None
+            if same_day_doc is not None and now_m - same_day_doc.read_at < DOC_CACHE_S:
+                state.punctuality_cache.move_to_end(station_id)
+                return same_day_doc
+
+            if now_m < state.punctuality_retry_at.get(station_id, 0):
+                if same_day_doc is not None:
+                    return same_day_doc
+                raise HTTPException(503, "Base de données indisponible")
+
+            try:
+                active_pool = await get_pool(state)
+                rows = await asyncio.wait_for(
+                    db.load_typical_delays(active_pool, station_id),
+                    timeout=DB_TIMEOUT_S,
+                )
+            except (HTTPException, *DB_ERRORS):
+                state.punctuality_retry_at[station_id] = state.monotonic() + DOC_RETRY_S
+                if same_day_doc is not None:
+                    return same_day_doc
+                raise HTTPException(503, "Base de données indisponible")
+
+            today_schedule = None
+            try:
+                sched = await get_tram_schedule(state)
+                if sched and sched.get("date") == today.isoformat():
+                    today_schedule = sched.get("stations", {}).get(station_id)
+            except HTTPException:
+                pass
+
+            payload = punctuality.build_station_payload(
+                station_id,
+                rows,
+                today,
+                state.holidays,
+                today_schedule=today_schedule,
+                line_order=line_order,
+            )
+            body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if same_day_doc is not None and same_day_doc.body == body:
+                document = replace(same_day_doc, read_at=now_m)
+            else:
+                document = await asyncio.to_thread(make_document, now_m, body)
+
+            state.punctuality_cache[station_id] = (today, document)
+            state.punctuality_cache.move_to_end(station_id)
+            while len(state.punctuality_cache) > PUNCTUALITY_CACHE_MAX:
+                state.punctuality_cache.popitem(last=False)
+            return document
 
     @app.get("/api/health")
     async def get_health():
@@ -377,6 +473,18 @@ def create_app(
     @app.get("/api/timetable")
     async def get_timetable(request: Request):
         return send_document(request, await get_document(request.app.state, "timetable"))
+
+    @app.get("/api/punctuality/{station_id}")
+    async def get_punctuality(station_id: str, request: Request):
+        state = request.app.state
+        info = await _network_index(state)
+        if info is None:
+            raise HTTPException(503, "Données réseau indisponibles")
+        ids, line_order = info
+        if station_id not in ids:
+            raise HTTPException(404, "Arrêt inconnu")
+        document = await get_punctuality_document(state, station_id, line_order)
+        return send_document(request, document)
 
     @app.get("/api/vehicles")
     async def get_vehicles(request: Request):

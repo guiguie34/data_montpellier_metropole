@@ -6,7 +6,7 @@ const read = (path) => readFileSync(new URL(`../web/${path}`, import.meta.url), 
 
 test('chaque vue mène aux mentions légales', () => {
   assert.match(read('app.js'), /href="mentions-legales\/"/);
-  for (const path of ['relief/relief.js', 'elastique/index.html', 'maquette/index.html']) {
+  for (const path of ['relief/relief.js', 'elastique/index.html', 'ponctualite/index.html', 'maquette/index.html']) {
     assert.match(read(path), /href="\.\.\/mentions-legales\/"/, path);
   }
 });

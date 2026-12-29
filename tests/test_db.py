@@ -59,6 +59,7 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
             "002_context.sql",
             "003_parameters.sql",
             "004_bustram.sql",
+            "005_punctuality.sql",
         ]
         assert await db.migrate(pool) == []
 
@@ -86,18 +87,21 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
             "rail_stations",
             "clubs",
             "settings",
+            "typical_delays",
+            "excluded_days",
             "schema_migrations",
         } <= tables
 
-        # Ajoute une cinquième migration dans un dossier dédié pour vérifier l'ordre.
+        # Ajoute une sixième migration dans un dossier dédié pour vérifier l'ordre.
         (tmp_path / "001_initial.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "002_context.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "003_parameters.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "004_bustram.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
-        (tmp_path / "005_extra.sql").write_text(
+        (tmp_path / "005_punctuality.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
+        (tmp_path / "006_extra.sql").write_text(
             "CREATE TABLE extra_check (id int PRIMARY KEY);\n", encoding="utf-8"
         )
-        assert await db.migrate(pool, migrations_dir=tmp_path) == ["005_extra.sql"]
+        assert await db.migrate(pool, migrations_dir=tmp_path) == ["006_extra.sql"]
         assert await db.migrate(pool, migrations_dir=tmp_path) == []
 
     run_with_pool(pg_url, scenario, migrate=False)
@@ -125,8 +129,13 @@ def test_migrate_002_on_existing_001_database_with_data(pg_url, tmp_path):
         await db.save_passages(pool, [(day, "T1", "s1", now, now, False)])
         await db.save_document(pool, "gtfs.zip", b"zipdata", None, now)
 
-        # Applique maintenant les migrations complètes : 002, 003 et 004 s'exécutent.
-        assert await db.migrate(pool) == ["002_context.sql", "003_parameters.sql", "004_bustram.sql"]
+        # Applique maintenant les migrations complètes : 002 à 005 s'exécutent.
+        assert await db.migrate(pool) == [
+            "002_context.sql",
+            "003_parameters.sql",
+            "004_bustram.sql",
+            "005_punctuality.sql",
+        ]
         assert await db.migrate(pool) == []
 
         # Les données 001 sont intactes et les tables 002 sont utilisables.

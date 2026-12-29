@@ -6,9 +6,9 @@ const NETWORK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DAILY = new Set(['/api/timetable', '/api/relief']);
 const DAY_CHANGES_H = 5;
 const SHELL = [
-  './', 'relief/', 'elastique/', 'maquette/',
+  './', 'relief/', 'elastique/', 'ponctualite/', 'maquette/',
   'style.css', 'sheets.css', 'views.css',
-  'relief/relief.css', 'elastique/elastique.css', 'maquette/maquette.css',
+  'relief/relief.css', 'elastique/elastique.css', 'ponctualite/ponctualite.css', 'maquette/maquette.css',
   'nav.js',
   'vendor/archivo/archivo.woff2', 'manifest.webmanifest', 'icons/icon-192.png',
   'app.js', 'panel.js', 'corridors.js', 'theme.js', 'basemap.js', 'layers.js',
@@ -16,6 +16,7 @@ const SHELL = [
   'relief/relief.js', 'relief/ridges.js',
   'elastique/elastique.js', 'elastique/draw.js', 'elastique/journeys.js',
   'elastique/sheet.js', 'elastique/tracks.js',
+  'ponctualite/ponctualite.js', 'ponctualite/format.js', 'ponctualite/canvas.js',
   'vendor/maplibre/maplibre-gl.mjs', 'vendor/maplibre/maplibre-gl-worker.mjs',
   'vendor/maplibre/maplibre-gl.css',
 ];
