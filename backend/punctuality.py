@@ -130,6 +130,17 @@ def _clock_minute(clock: str) -> int:
     return (total_s + 30) // 60
 
 
+def loop_way(headsign: str | None, direction_id: str | None) -> str | None:
+    """Sens A ou B d'une ligne en boucle.
+
+    La TaM ne l'écrit plus après le terminus depuis janvier 2027 ; son code de sens dit la même chose.
+    """
+    letter = (headsign or "").split()[-1:]
+    if letter in (["A"], ["B"]):
+        return letter[0]
+    return {"0": "A", "1": "B"}.get(direction_id or "")
+
+
 def _percentile(ordered: list[int], p: float) -> float:
     idx = p * (len(ordered) - 1)
     lo = math.floor(idx)
@@ -294,6 +305,7 @@ def tram_schedule(gtfs_zip: bytes, network: Network, day: date) -> dict:
             if r["date"] == wanted and r["exception_type"] == "1"
         }
         running: dict[str, str] = {}
+        ways: dict[str, str | None] = {}
         for r in rows("trips"):
             if r["service_id"] not in services:
                 continue
@@ -301,6 +313,7 @@ def tram_schedule(gtfs_zip: bytes, network: Network, day: date) -> dict:
             if line is None:
                 continue
             running[r["trip_id"]] = line.id
+            ways[r["trip_id"]] = loop_way(r.get("trip_headsign"), r.get("direction_id"))
 
         trip_stops: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
         for r in rows("stop_times"):
@@ -318,11 +331,16 @@ def tram_schedule(gtfs_zip: bytes, network: Network, day: date) -> dict:
     by_station: dict[str, dict[tuple[str, str], dict[int, str]]] = defaultdict(
         lambda: defaultdict(dict)
     )
+    loops: set[str] = set()
+    letters: dict[tuple[str, str, str], str | None] = {}
     for trip_id, stops in sorted(trip_stops.items()):
         stops.sort()
+        if len(stops) > 2 and stops[0][1] == stops[-1][1]:
+            loops.add(running[trip_id])
         for i, following, terminus in legs([station for _, station, _ in stops]):
             _, station_id, minute = stops[i]
             by_station[station_id][running[trip_id], following].setdefault(minute, terminus)
+            letters.setdefault((station_id, running[trip_id], following), ways[trip_id])
 
     stations_out = {}
     for station_id, series in sorted(by_station.items()):
@@ -331,7 +349,12 @@ def tram_schedule(gtfs_zip: bytes, network: Network, day: date) -> dict:
             key=lambda item: (line_rank.get(item[0][0], 999), item[0][0], item[0][1]),
         )
         stations_out[station_id] = [
-            [line_id, following, [[m, departures[m]] for m in sorted(departures)]]
+            [
+                line_id,
+                following,
+                [[m, departures[m]] for m in sorted(departures)],
+                letters[station_id, line_id, following] if line_id in loops else None,
+            ]
             for (line_id, following), departures in ordered
         ]
     return {"date": day.isoformat(), "stations": stations_out}
@@ -377,11 +400,13 @@ def build_station_payload(
             obs_iso,
         ]
 
+    ways = {(line_id, following): way for line_id, following, _, way in today_schedule or ()}
+
     # Aujourd'hui, l'horaire publié fait foi : chaque départ prévu reçoit l'historique du même départ.
     if today_type is not None and today_schedule:
         history = by_type[today_type]
         planned: dict[tuple[str, str], dict[int, list]] = {}
-        for line_id, following, departures in today_schedule:
+        for line_id, following, departures, _ in today_schedule:
             known = history.get((line_id, following), {})
             minutes = [m for m, _ in departures]
             matched = match_day_passages(minutes, [(m, m, "") for m in sorted(known)])
@@ -405,7 +430,7 @@ def build_station_payload(
             continue
         ordered_series = sorted(
             series_map.items(),
-            key=lambda item: (rank.get(item[0][0], 999), item[0][0], item[0][1]),
+            key=lambda item: (rank.get(item[0][0], 999), item[0][0], ways.get(item[0]) or "", item[0][1]),
         )
         entries = []
         for (line_id, following), dep_map in ordered_series:
@@ -420,9 +445,10 @@ def build_station_payload(
                 if len(item) > 3:
                     item[7] = [date_index[iso] for iso in item[7]]
                 departures.append(item)
-            entries.append(
-                {"line": line_id, "next": following, "termini": termini, "departures": departures}
-            )
+            entry = {"line": line_id, "next": following, "termini": termini, "departures": departures}
+            if way := ways.get((line_id, following)):
+                entry["loop"] = way
+            entries.append(entry)
         if entries:
             types_out[day_type] = entries
 

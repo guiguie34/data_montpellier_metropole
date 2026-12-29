@@ -574,7 +574,7 @@ def test_today_follows_the_published_timetable():
     rows = [{**row, "planned_minute": 480}, {**row, "planned_minute": 600}]
     out = punctuality.build_station_payload(
         "S", rows, date(2027, 1, 14), [(date(2026, 12, 19), date(2027, 1, 4)), (date(2027, 2, 6), date(2027, 2, 22))],
-        today_schedule=[["1", "N", [[482, "T"], [490, "T"], [495, "U"]]]],
+        today_schedule=[["1", "N", [[482, "T"], [490, "T"], [495, "U"]], None]],
     )
     [series] = out["types"]["week"]
     assert (series["next"], series["termini"]) == ("N", ["T", "U"])
@@ -627,3 +627,24 @@ def test_a_trip_lost_on_the_way_does_not_invent_a_terminus():
             passages.append((day, f"t{n:02}", stop, at, at, False))
     rows = [r for r in punctuality.compute_day_type_delays("week", "1", passages) if r[0] == "A"]
     assert [r[3] for r in rows] == ["D"] * 49 + [None]
+
+
+def test_loop_way_survives_the_new_headsigns():
+    assert [punctuality.loop_way(h, d) for h, d in (
+        ("Garcia Lorca A", "0"), ("Garcia Lorca B", "1"), ("Garcia Lorca", "0"), ("Garcia Lorca", "1"), (None, None),
+    )] == ["A", "B", "A", "B", None]
+
+    day = date(2027, 1, 12)
+    gtfs = _make_tram_gtfs(day)
+    schedule = punctuality.tram_schedule(gtfs, load_network(gtfs), day)["stations"]
+    [[_, following, _, way]] = next(s for s in schedule.values() if s[0][0] == "4")
+    assert (following, way) == ("obs", "A")
+    assert schedule["s1"][0][3] is None  # la ligne 1 n'est pas une boucle
+
+    history = [{"day_type": t, "line_id": "4", "next_station": "obs", "terminus": "g", "planned_minute": 540, "days": 1}
+               for t in ("week", "sunday")]
+    holidays = [(date(2026, 12, 19), date(2027, 1, 4)), (date(2027, 2, 6), date(2027, 2, 22))]
+    out = punctuality.build_station_payload(
+        "g", history, day, holidays, today_schedule=[["4", "obs", [[540, "g"]], "A"]]
+    )
+    assert [out["types"][t][0]["loop"] for t in ("week", "sunday")] == ["A", "A"]

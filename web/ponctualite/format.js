@@ -160,12 +160,13 @@ export function mainTermini({ termini, departures }) {
 }
 
 /**
- * Textes des boutons de sens d'une ligne : ses terminus. Sur une boucle, les deux sens ont le même : c'est
- * alors le prochain arrêt qui les distingue.
+ * Textes des boutons de sens d'une ligne : ses terminus. Sur une boucle, les deux sens ont le même :
+ * on écrit alors « Sens A » ou « Sens B », ou à défaut le prochain arrêt.
  */
 export function directionLabels(series, nameOf) {
   const ends = series.map((s) => mainTermini(s).map(nameOf).join(' · '));
   return series.map((s, i) => {
+    if (s.loop) return `Sens ${s.loop}`;
     const alone = ends[i] && ends.filter((e) => e === ends[i]).length === 1;
     return `Vers ${alone ? ends[i] : nameOf(s.next)}`;
   });

@@ -91,6 +91,10 @@ test('libellés de direction, dates, couleurs de ligne et sélection du type de 
     directionLabels([series('a', ['g'], 0), series('l', ['g'], 0)], nameOf),
     ['Vers A', 'Vers L'],
   );
+  assert.deepEqual(
+    directionLabels([{ ...series('a', ['g'], 0), loop: 'A' }, { ...series('l', ['g'], 0), loop: 'B' }], nameOf),
+    ['Sens A', 'Sens B'],
+  );
 
   assert.match(formatObservedDate('2026-12-27'), /27.*2026/);
   assert.equal(formatDelayTag(0), 'à l’heure');
