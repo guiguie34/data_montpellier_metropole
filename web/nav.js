@@ -1,9 +1,10 @@
-// Navigation partagée entre les quatre vues : service worker, arrêt choisi et visibilité.
+// Navigation partagée entre les cinq vues : service worker, arrêt choisi et visibilité.
 
 export const PARAM_BY_VIEW = {
   '/': 'arret',
   '/relief/': 'arret',
   '/elastique/': 'de',
+  '/ponctualite/': 'arret',
   '/maquette/': 'vue',
 };
 

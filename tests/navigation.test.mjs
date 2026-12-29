@@ -182,8 +182,15 @@ test('sw.js sert les modules et les pages avec paramètres depuis le cache, sans
   });
   assert.equal(partialSw.stores.get('mtp-v1')?.size ?? 0, 0);
 
-  // API temps réel, tuiles 3D et sw.js : jamais interceptés.
-  for (const path of ['/api/vehicles', '/api/alerts', '/api/stops/1/departures', '/maquette/tiles/0.glb', '/sw.js']) {
+  // API temps réel, ponctualité, tuiles 3D et sw.js : jamais interceptés.
+  for (const path of [
+    '/api/vehicles',
+    '/api/alerts',
+    '/api/stops/1/departures',
+    '/api/punctuality/123',
+    '/maquette/tiles/0.glb',
+    '/sw.js',
+  ]) {
     const res = await sw.dispatch('fetch', {
       request: { url: `${ORIGIN}${path}`, method: 'GET', mode: 'cors', destination: '' },
     });
@@ -322,12 +329,14 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
   assert.equal(readStop('?arret=Corum', '/'), 'Corum');
   assert.equal(readStop('?arret=Corum', '/relief/'), 'Corum');
   assert.equal(readStop('?de=Gare+Saint-Roch', '/elastique/'), 'Gare Saint-Roch');
+  assert.equal(readStop('?arret=Corum', '/ponctualite/'), 'Corum');
   assert.equal(readStop('?vue=Place+de+l%27Europe', '/maquette/'), "Place de l'Europe");
   assert.equal(readStop('', '/'), null);
 
   assert.equal(tabHref('./', 'Corum', `${ORIGIN}/`), './?arret=Corum');
   assert.equal(tabHref('relief/', 'Corum', `${ORIGIN}/`), 'relief/?arret=Corum');
   assert.equal(tabHref('elastique/', 'Corum', `${ORIGIN}/`), 'elastique/?de=Corum');
+  assert.equal(tabHref('ponctualite/', 'Corum', `${ORIGIN}/`), 'ponctualite/?arret=Corum');
   assert.equal(tabHref('maquette/', 'Corum', `${ORIGIN}/`), 'maquette/?vue=Corum');
   assert.equal(
     tabHref('../elastique/', 'Comédie & <script>', `${ORIGIN}/relief/`),
@@ -350,6 +359,7 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
     makeLink('./', true),
     makeLink('relief/'),
     makeLink('elastique/'),
+    makeLink('ponctualite/'),
     makeLink('maquette/'),
   ];
   setStop('Odysseum', links, `${ORIGIN}/`);
@@ -357,6 +367,7 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
     './',
     'relief/?arret=Odysseum',
     'elastique/?de=Odysseum',
+    'ponctualite/?arret=Odysseum',
     'maquette/?vue=Odysseum',
   ]);
   setStop(null, links, `${ORIGIN}/`);
@@ -364,28 +375,35 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
     './',
     'relief/',
     'elastique/',
+    'ponctualite/',
     'maquette/',
   ]);
 });
 
-test('les quatre vues partagent la même barre et les mêmes règles de spéculation', () => {
-  const views = ['index.html', 'relief/index.html', 'elastique/index.html', 'maquette/index.html'];
+test('les cinq vues partagent la même barre et les mêmes règles de spéculation', () => {
+  const views = [
+    'index.html',
+    'relief/index.html',
+    'elastique/index.html',
+    'ponctualite/index.html',
+    'maquette/index.html',
+  ];
 
   const specs = new Set();
   for (const path of views) {
     const html = read(path);
     const head = html.slice(0, html.indexOf('</head>'));
 
-    // Barre commune : nom du site suivi des 4 onglets dans le même ordre.
+    // Barre commune : nom du site suivi des 5 onglets dans le même ordre.
     const nav = html.match(/<nav class="views"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
     assert.ok(nav, path);
     assert.ok(nav.includes('<span class="site-name">tramontpel</span>'), path);
     const tabs = [...nav.matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map((m) => m[1]);
-    assert.deepEqual(tabs, ['En direct', 'Relief', 'Élastique', 'Maquette'], path);
+    assert.deepEqual(tabs, ['En direct', 'Relief', 'Élastique', 'Ponctualité', 'Maquette'], path);
     assert.ok(nav.indexOf('<span class="site-name">') < nav.indexOf('<a '), path);
     assert.equal(nav.match(/aria-current="page"/g)?.length, 1, path);
 
-    // Règles de spéculation identiques dans les quatre vues.
+    // Règles de spéculation identiques dans les cinq vues.
     const specMatch = head.match(/<script type="speculationrules">([\s\S]*?)<\/script>/);
     assert.ok(specMatch, `speculationrules absent de ${path}`);
     const parsed = JSON.parse(specMatch[1]);
@@ -394,9 +412,9 @@ test('les quatre vues partagent la même barre et les mêmes règles de spécula
     specs.add(specMatch[1]);
   }
 
-  assert.equal(specs.size, 1, 'les règles de spéculation doivent être identiques dans les 4 vues');
+  assert.equal(specs.size, 1, 'les règles de spéculation doivent être identiques dans les 5 vues');
 
-  // Les pages hors des quatre vues ne préparent rien d'avance.
+  // Les pages hors des cinq vues ne préparent rien d'avance.
   for (const extra of ['a-propos/index.html', 'mentions-legales/index.html']) {
     const html = read(extra);
     assert.ok(!html.includes('speculationrules'), extra);
@@ -404,7 +422,15 @@ test('les quatre vues partagent la même barre et les mêmes règles de spécula
 });
 
 test('le programme de chaque vue est lisible par le navigateur', () => {
-  for (const path of ['app.js', 'relief/relief.js', 'elastique/elastique.js', 'maquette/maquette.js']) {
+  for (const path of [
+    'app.js',
+    'relief/relief.js',
+    'elastique/elastique.js',
+    'ponctualite/ponctualite.js',
+    'ponctualite/format.js',
+    'ponctualite/canvas.js',
+    'maquette/maquette.js',
+  ]) {
     const check = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: read(path), encoding: 'utf8' });
     assert.equal(check.status, 0, `${path} : ${check.stderr}`);
   }

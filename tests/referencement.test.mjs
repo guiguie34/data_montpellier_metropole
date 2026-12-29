@@ -34,7 +34,7 @@ test('le plan du site liste toutes les pages, et robots.txt y mène', () => {
 
 test('chaque vue mène à la page À propos', () => {
   assert.match(read('app.js'), /href="a-propos\/"/);
-  for (const path of ['relief/relief.js', 'elastique/index.html', 'maquette/index.html']) {
+  for (const path of ['relief/relief.js', 'elastique/index.html', 'ponctualite/index.html', 'maquette/index.html']) {
     assert.match(read(path), /href="\.\.\/a-propos\/"/, path);
   }
 });

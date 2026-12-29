@@ -80,6 +80,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
 | `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
+| `ponctualite` | Retards habituels des trams et du Bustram depuis `passages` (par type de jour) | Quotidienne, 05 h 10 (Paris), et au démarrage si la table est vide ou en retard |
 | `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
 | `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
@@ -97,9 +98,10 @@ servent encore).
 | --- | --- | --- |
 | Direct (`live:vehicles`, `live:departures`, `live:trips`, `live:alerts`) | Redis | 5 min (11 min la nuit, 1 h alertes) |
 | État simulation (`state:crowding`), `tam:pause`, `status:jobs`, `collector:heartbeat` | Redis | 2 h / durée pause / persistant en RAM / 2 min |
-| Sources brutes/filtrées (`gtfs.zip`, `tram.json`, `bus.json`, `bustram.json`, `network`, `relief`, `timetable`, `sncf.zip`, `lieux`, `matchs`, `marches`, `spectacles`, `meteo`) | PostgreSQL (`documents`) | Dernière version (`fetched_at`) |
+| Sources brutes/filtrées (`gtfs.zip`, `tram.json`, `bus.json`, `bustram.json`, `network`, `relief`, `timetable`, `tram_schedule`, `sncf.zip`, `lieux`, `matchs`, `marches`, `spectacles`, `meteo`) | PostgreSQL (`documents`) | Dernière version (`fetched_at`) |
 | Réseau (`lines`, `stops`) et lieux (`venues`) | PostgreSQL | Sans suppression (upsert) |
 | Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
+| Ponctualité habituelle (`typical_delays`) et jours exclus (`excluded_days`) | PostgreSQL | Remplacée par type de jour / sans purge (`excluded_days` saisi à la main) |
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
 | Positions (`positions`, partitionnée par jour) | PostgreSQL | 14 jours |
 | Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
@@ -157,6 +159,7 @@ dernier instantané connu.
 | `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, paramètres, verrou) |
 | `backend/parameters.py` | Instantané immuable des paramètres en base, valeurs par défaut et validation |
 | `backend/history.py` | Suivi des passages, courses prévues/observées et positions à archiver |
+| `backend/punctuality.py` | Retards habituels des trams et du Bustram par type de jour, horaires prévus |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
@@ -178,7 +181,7 @@ Le backend est nécessaire : les flux TaM sont en Protobuf et n'autorisent pas l
 depuis un navigateur (pas de CORS). Le collecteur unique garantit que le nombre d'appels à la TaM ne
 dépend pas du nombre d'utilisateurs.
 
-Les quatre vues (`/`, `/relief/`, `/elastique/`, `/maquette/`) partagent la même barre de navigation, écrite dans
+Les cinq vues (`/`, `/relief/`, `/elastique/`, `/ponctualite/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
 
 La vue « En direct » (`web/app.js`) orchestre cinq modules ES sans build : `web/corridors.js` (faisceaux de
@@ -221,6 +224,38 @@ minutes.
 - Fond de ville : `uv run python -m tools.build_city` le refait (OpenFreeMap, données OpenStreetMap).
 
 Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
+
+## La ponctualité
+
+`/ponctualite/` montre, pour un arrêt, une ligne de tram ou de Bustram, une direction et un type de jour,
+à quelle heure la rame passe habituellement par rapport à l'horaire prévu (`/api/punctuality/{station_id}`).
+
+- **Dix types de jour jamais mélangés** : semaine, samedi et dimanche en période scolaire, petites vacances
+  ou vacances d'été (période contenant le 14 juillet), plus les jours fériés. Une date hors du calendrier
+  scolaire embarqué est laissée de côté avec un avertissement.
+- **Calcul quotidien (`ponctualite`, 5 h 10 Paris)** : pour chaque type, le collecteur retient jusqu'à 30
+  jours de service terminés les plus récents ayant des passages tram, écarte les courses annulées, les
+  arrêts ignorés, les arrivées au terminus et les écarts au-delà de ±30 min, puis rattache chaque passage
+  au départ de référence le plus proche à 2 min près au plus (au plus un passage par jour et par départ).
+  Le sens est donné par l'arrêt suivant : la TaM réécrit les noms de terminus au fil des périodes, et la
+  ligne 4 porte le même dans les deux sens. La page y écrit « Sens A » ou « Sens B », d'après le code de sens du GTFS.
+  Les départs de référence viennent du jour le plus récent, complété par les quatre précédents du même type :
+  une panne d'un jour n'efface donc rien.
+  Le résultat remplace le type dans `typical_delays` en une transaction. L'heure réelle retenue est la
+  dernière estimation publiée par la TaM avant le passage.
+- **Affichage** : sous 3 jours observés, seul l'horaire prévu est affiché (aucun nuage ni médiane) ; entre
+  3 et 9 jours, les bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 »
+  (10e et 90e centiles), toujours arrondi vers le bas à la minute. Pour le type du jour courant, les
+  départs affichés sont ceux de l'horaire publié (`tram_schedule`), chacun avec son historique s'il existe.
+- **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
+  dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
+  ```sql
+  INSERT INTO excluded_days (day, reason)
+  VALUES ('2027-03-18', 'Grève nationale')
+  ON CONFLICT (day) DO UPDATE SET reason = EXCLUDED.reason;
+  ```
+
+Adresse directe : `/ponctualite/?arret=Corum`.
 
 ## La maquette 3D
 
