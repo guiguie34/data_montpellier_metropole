@@ -12,6 +12,7 @@ from itertools import groupby
 from .download import open_zip
 from .gtfs import Network, line_sort_key
 from .ridership import PARIS, day_kind
+from .timetable import minutes
 
 log = logging.getLogger(__name__)
 
@@ -106,28 +107,14 @@ def legs(stations: list[str]) -> list[tuple[int, str, str]]:
 
 
 def planned_minute_paris(service_day: date, planned_at: datetime) -> int | None:
-    """Minutes depuis minuit du jour de service en heure locale de Paris (dépasse 1440 après minuit)."""
+    """Minutes depuis minuit du jour de service en heure locale de Paris (dépasse 1440 après minuit).
+
+    Les secondes sont coupées, comme sur une horloge : 16:28:39 s'affiche 16:28.
+    """
     # L'heure murale de Paris reste cohérente les jours de changement d'heure (pas d'écart d'une heure).
     local = planned_at.astimezone(PARIS)
-    day_diff = (local.date() - service_day).days
-    wall_s = (
-        day_diff * 86400
-        + local.hour * 3600
-        + local.minute * 60
-        + local.second
-        + local.microsecond / 1_000_000
-    )
-    minute = math.floor((wall_s + 30.0) / 60.0)
-    if minute < 0 or minute >= 2880:
-        return None
-    return minute
-
-
-def _clock_minute(clock: str) -> int:
-    """Arrondit une heure GTFS « HH:MM:SS » (pouvant dépasser 24:00:00) à la minute."""
-    hours, minutes, seconds = clock.split(":")
-    total_s = int(hours) * 3600 + int(minutes) * 60 + int(seconds)
-    return (total_s + 30) // 60
+    minute = (local.date() - service_day).days * 1440 + local.hour * 60 + local.minute
+    return minute if 0 <= minute < 2880 else None
 
 
 def loop_way(headsign: str | None, direction_id: str | None) -> str | None:
@@ -228,7 +215,9 @@ def compute_day_type_delays(day_type: str, line_id: str, passages: list[tuple]) 
             p_min = planned_minute_paris(service_day, planned_at)
             if abs(delay_s) > MAX_ABS_DELAY_S or p_min is None:
                 continue
-            grouped[station_id, following][service_day].append((p_min, delay_s, trip_id))
+            # Compté depuis la minute affichée : sans les secondes prévues, le conseil ferait rater le tram.
+            shift_s = delay_s + planned_at.second
+            grouped[station_id, following][service_day].append((p_min, shift_s, trip_id))
 
     finished = Counter(ends.values())
     termini = {t for t, n in finished.items() if n >= MIN_TERMINUS_SHARE * finished.total()}
@@ -324,7 +313,7 @@ def tram_schedule(gtfs_zip: bytes, network: Network, day: date) -> dict:
             clock = r.get("departure_time") or r.get("arrival_time")
             if station_id is None or not clock:
                 continue
-            minute = _clock_minute(clock)
+            minute = minutes(clock)
             if 0 <= minute < 2880:
                 trip_stops[trip_id].append((int(r["stop_sequence"]), station_id, minute))
 
