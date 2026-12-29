@@ -45,6 +45,28 @@ MAP_TILES = "https://tiles.openfreemap.org"
 INLINE_SCRIPT_RE = re.compile(r"<script(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script>", re.S)
 
 
+def web_version(web: Path = ROOT / "web") -> str:
+    """Empreinte du dossier web/ (sans les tuiles 3D, 1,4 Go) pour versionner le cache du service worker."""
+    digest = hashlib.sha256()
+    for root, dirs, files in os.walk(web):
+        rel_root = Path(root).relative_to(web)
+        # Ne jamais parcourir les tuiles de la maquette (1,4 Go).
+        dirs[:] = sorted(d for d in dirs if not (rel_root == Path("maquette") and d == "tiles"))
+        for name in sorted(files):
+            path = Path(root) / name
+            digest.update((rel_root / name).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(path.read_bytes())
+            digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
+def build_sw(web: Path = ROOT / "web") -> bytes:
+    """Injecte l'empreinte de web/ dans sw.js : toute modification crée un nouveau cache."""
+    source = (web / "sw.js").read_text(encoding="utf-8")
+    return source.replace("__VERSION__", web_version(web), 1).encode("utf-8")
+
+
 def content_policy(web: Path = ROOT / "web") -> str:
     """Tout ce qu'une page a le droit de charger ; ses scripts intégrés sont autorisés un par un."""
     scripts = {
@@ -160,6 +182,7 @@ def create_app(
     redis_url: str | None = None,
     clock=time.time,
     monotonic=time.monotonic,
+    web_dir: Path = ROOT / "web",
 ) -> FastAPI:
     """Construit l'application FastAPI ; les connexions peuvent être injectées pour les tests."""
 
@@ -212,7 +235,8 @@ def create_app(
     )
     _init_state(app)
     app.add_middleware(Compression, minimum_size=1000)
-    app.add_middleware(SecurityHeaders, policy=content_policy())
+    app.add_middleware(SecurityHeaders, policy=content_policy(web_dir))
+    sw_body = build_sw(web_dir) if (web_dir / "sw.js").is_file() else None
 
     async def get_pool(state) -> asyncpg.Pool:
         if state.pool is not None:
@@ -476,7 +500,17 @@ def create_app(
             "live_age_s": live_age_s,
         }
 
-    app.mount("/", Pages(directory=ROOT / "web", html=True), name="web")
+    if sw_body is not None:
+
+        @app.api_route("/sw.js", methods=["GET", "HEAD"])
+        async def get_sw(request: Request):
+            return Response(
+                b"" if request.method == "HEAD" else sw_body,
+                media_type="text/javascript; charset=utf-8",
+                headers={"Cache-Control": "no-cache", "Content-Length": str(len(sw_body))},
+            )
+
+    app.mount("/", Pages(directory=web_dir, html=True), name="web")
     return app
 
 

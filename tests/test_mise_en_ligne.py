@@ -266,6 +266,59 @@ def test_the_policy_knows_scripts_with_attributes(tmp_path):
     assert script_src.count("sha256-") == 1
 
 
+def test_sw_fingerprint_tracks_web_files_and_ignores_tiles(tmp_path, monkeypatch):
+    (tmp_path / "sw.js").write_text("const CACHE = 'mtp-__VERSION__';\n", encoding="utf-8")
+    (tmp_path / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+    (tmp_path / "app.js").write_text("export const x = 1;\n", encoding="utf-8")
+    tiles = tmp_path / "maquette" / "tiles"
+    tiles.mkdir(parents=True)
+    (tiles / "bloc.glb").write_bytes(b"tuile-initiale")
+
+    v1 = main.web_version(tmp_path)
+    assert v1 == main.web_version(tmp_path)
+
+    # Modifier ou ajouter des fichiers dans maquette/tiles/ ne change rien et le dossier n'est jamais parcouru.
+    (tiles / "bloc.glb").write_bytes(b"tuile-modifiee")
+    (tiles / "autre.glb").write_bytes(b"nouvelle-tuile")
+    visited = []
+    real_walk = main.os.walk
+
+    def spy_walk(top, *args, **kwargs):
+        for root, dirs, files in real_walk(top, *args, **kwargs):
+            visited.append(root)
+            yield root, dirs, files
+
+    monkeypatch.setattr(main.os, "walk", spy_walk)
+    assert main.web_version(tmp_path) == v1
+    assert not any(str(tiles) in str(p) for p in visited)
+
+    # Modifier un vrai fichier statique change l'empreinte et le /sw.js servi.
+    (tmp_path / "app.js").write_text("export const x = 2;\n", encoding="utf-8")
+    v2 = main.web_version(tmp_path)
+    assert v2 != v1
+    assert f"mtp-{v2}".encode() in main.build_sw(tmp_path)
+    assert b"__VERSION__" not in main.build_sw(tmp_path)
+
+
+def test_sw_route_serves_versioned_script_with_no_cache():
+    async def scenario(client, _clock):
+        expected = f"mtp-{main.web_version()}"
+        response = await client.get("/sw.js")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+        assert "javascript" in response.headers["content-type"]
+        assert expected in response.text
+        assert "__VERSION__" not in response.text
+
+        head = await client.head("/sw.js")
+        assert head.status_code == 200
+        assert head.headers["cache-control"] == "no-cache"
+        assert head.content == b""
+        assert int(head.headers["content-length"]) == len(response.content)
+
+    with_client(scenario)
+
+
 # Compte de l'API
 
 

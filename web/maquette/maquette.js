@@ -2,6 +2,7 @@ import * as THREE from '../vendor/three/three.module.min.js';
 import { MapControls } from '../vendor/three/MapControls.js';
 import { tramDrawing } from '../drawings.js';
 import { follow } from '../motion.js';
+import { askedStop, everyVisible, pageShown, recall, remember, setStop } from '../nav.js';
 import { badge, clock, crowdingGauge, el, eventNote, explained, note, refill, stopBlocks, today } from '../sheets.js';
 import { EffectComposer } from '../vendor/three/postprocessing/EffectComposer.js';
 import { OutputPass } from '../vendor/three/postprocessing/OutputPass.js';
@@ -33,11 +34,12 @@ const PLACES = {
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
 const small = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
+const kept = recall();
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const state = {
-  day: null, // jour et heure du soleil ; null : maintenant
-  hour: null,
+  day: kept.day ?? null, // jour et heure du soleil ; null : maintenant
+  hour: kept.hour ?? null,
   playing: false,
   lines: new Map(),
   trams: new Map(), // id -> { vehicle, follower, model, label }
@@ -222,8 +224,8 @@ function viewOf([lon, lat, distance, heading, tilt]) {
   return { target, eye: eye.multiplyScalar(reach).add(target) };
 }
 
-function flyTo(view) {
-  release();
+function flyTo(view, opts) {
+  release(opts);
   if (calm) {
     controls.target.copy(view.target);
     camera.position.copy(view.eye);
@@ -390,8 +392,9 @@ function pursue(id) {
   renderStops();
 }
 
-function release() {
+function release({ keepStop = false } = {}) {
   state.followed = state.visited = null;
+  if (!keepStop) setStop(null);
   today.open.clear();
   $('card').hidden = true;
   $('card-body').scrollTop = 0;
@@ -429,8 +432,9 @@ function title(text, line) {
 }
 
 function visit(stop) {
-  release();
+  release({ keepStop: true });
   state.visited = stop;
+  setStop(stop.name);
   title(stop.name);
   refill($('card-live'), note('Chargement des départs…'));
   renderStop();
@@ -694,13 +698,6 @@ function renderProgress(aim) {
   if (waiting) $('message').textContent = `Construction du quartier… ${Math.round((city.progress ?? 0) * 100)} %`;
 }
 
-async function every(ms, task) {
-  for (;;) {
-    if (!document.hidden) await task().catch((error) => console.warn(error));
-    await new Promise((resolve) => { setTimeout(resolve, ms); });
-  }
-}
-
 async function loadNetwork() {
   const { lines, stops } = await api('network');
   for (const line of lines) state.lines.set(line.id, line);
@@ -717,8 +714,7 @@ async function loadNetwork() {
     state.stops.push(place);
     addSpot(stop.name, stop.lon, stop.lat, 420);
   }
-  const wanted = query.get('vue');
-  if (wanted && !placeNamed(wanted)) search(wanted);
+  if (askedStop && !placeNamed(askedStop) && !(kept.eye && !kept.moved)) search(askedStop, { silent: true });
 }
 
 /** Réglages lus dans l'adresse : ?vue=Corum&h=17.5&jour=2026-07-21 */
@@ -745,14 +741,22 @@ function addSpot(name, lon, lat, distance, heading = 330, tilt = 66) {
 }
 
 /** Va au lieu dont le nom est, ou commence par, le texte donné. */
-function search(text) {
+function search(text, { silent = false } = {}) {
   const wanted = plain(text);
   const known = [...state.spots.keys()];
   const found = known.find((k) => k === wanted) ?? known.find((k) => k.startsWith(wanted)) ?? known.find((k) => k.includes(wanted));
   const view = wanted && (placeNamed(text) ?? state.spots.get(found));
+  if (silent) {
+    if (view) flyTo(viewOf(view), { keepStop: true });
+    return;
+  }
   $('where').setCustomValidity(view ? '' : 'Lieu introuvable : essayez un arrêt ou une commune.');
-  if (view) flyTo(viewOf(view));
-  else $('where').reportValidity();
+  if (view) {
+    flyTo(viewOf(view));
+    const stop = state.stops.find((s) => plain(s.name) === wanted)
+      ?? state.stops.find((s) => plain(s.name) === found);
+    if (stop) setStop(stop.name);
+  } else $('where').reportValidity();
 }
 
 async function start() {
@@ -765,15 +769,25 @@ async function start() {
     const first = viewOf(readAddress());
     controls.target.copy(first.target);
     camera.position.copy(first.eye);
+    if (kept.eye && !kept.moved) {
+      controls.target.fromArray(kept.target);
+      camera.position.fromArray(kept.eye);
+    }
+    remember(() => ({
+      day: state.day,
+      hour: state.hour,
+      target: controls.target.toArray(),
+      eye: camera.position.toArray(),
+    }));
     renderTime();
     requestAnimationFrame(frame);
-    loadNetwork().then(() => every(REFRESH_MS, refreshTrams)).catch((error) => {
+    loadNetwork().then(() => everyVisible(REFRESH_MS, () => refreshTrams().catch((error) => console.warn(error)))).catch((error) => {
       console.warn(error);
       city.paint(new Map()); // stations sans couleur de ligne plutôt que pas de stations
       city.clearRoads([]);
       $('day').textContent = 'Trams et Bustram en direct indisponibles.';
     });
-    setInterval(() => { if (state.hour === null) renderTime(); }, 20_000);
+    setInterval(() => { if (state.hour === null && pageShown()) renderTime(); }, 20_000);
   } catch (error) {
     console.error(error);
     $('message').hidden = false;
