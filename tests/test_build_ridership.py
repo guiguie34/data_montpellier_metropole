@@ -103,3 +103,14 @@ def test_reschedule_gives_each_stop_its_own_rush_hour():
     assert result[0, 1].argmax() == 1 and result[1, 0].argmax() == 6
     assert result.sum() == pytest.approx(trips.sum(), rel=0.01)
     assert build.reschedule(trips, survey, answers * 0)[0, 1] == pytest.approx(np.ones(10))
+
+
+def test_one_day_bridge_is_a_holiday_but_the_summer_marker_is_not():
+    def period(description, start, end):
+        return {"population": "-", "description": description, "start_date": start, "end_date": end}
+
+    content = json.dumps({"results": [
+        period("Pont de l'Ascension", "2027-05-06T22:00:00+00:00", "2027-05-06T22:00:00+00:00"),
+        period("Début des Vacances d'Été", "2028-07-03T22:00:00+00:00", "2028-07-03T22:00:00+00:00"),
+    ]}).encode()
+    assert build.school_holidays(content) == [("2027-05-07", "2027-05-08")]

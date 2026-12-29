@@ -581,3 +581,10 @@ def test_today_follows_the_published_timetable():
     )
     [series] = out["types"]["week"]
     assert series["departures"] == [[482, 3, 60, 0, 120, [0, 60, 120], [0, 1, 2]], [490, 0]]
+
+
+def test_embedded_calendar_knows_the_ascension_bridge():
+    holidays = load_ridership().holidays
+    assert punctuality.punctuality_day_type(date(2027, 5, 6), holidays) == "holiday"
+    assert punctuality.punctuality_day_type(date(2027, 5, 7), holidays) == "week_break"
+    assert punctuality.punctuality_day_type(date(2027, 5, 10), holidays) == "week"
