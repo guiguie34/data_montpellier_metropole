@@ -3,6 +3,7 @@
 const EARTH_M = 6_371_000;
 const CATCH_UP_S = 5; // délai pour résorber un écart avec la trajectoire
 const MAX_SPEED = 25; // m/s
+const MIN_PACE = 0.35; // part de la vitesse prévue gardée par un véhicule affiché trop en avance
 const JUMP_M = 400; // écart au-delà duquel on replace directement le véhicule
 
 const radians = (degrees) => (degrees * Math.PI) / 180;
@@ -57,7 +58,8 @@ class Follower {
       return;
     }
     const wanted = speed + (distance - this.distance) / CATCH_UP_S;
-    this.distance += Math.max(0, Math.min(wanted, MAX_SPEED)) * elapsed;
+    // Trop en avance, il ralentit et se laisse rattraper, sans se figer en pleine voie.
+    this.distance += Math.max(speed * MIN_PACE, Math.min(wanted, MAX_SPEED)) * elapsed;
   }
 
   /** Position sur la voie, à `offset` mètres devant le véhicule. */

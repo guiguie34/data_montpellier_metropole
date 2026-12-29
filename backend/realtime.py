@@ -1,18 +1,24 @@
 """Décodage des flux GTFS-RT de la TaM en structures JSON simples."""
 
 import math
+from collections import defaultdict
+from statistics import median
 
 from google.transit import gtfs_realtime_pb2 as pb
 
 from .fleet import model_of
 from .gtfs import Network
-from .motion import Move, foresee, take_turns
+from .motion import DEFAULT_DWELL_S, Move, foresee, take_turns
 
 # Au-delà, la position est trop ancienne pour être affichée.
 MAX_POSITION_AGE_S = 600
 # Une heure de passage plus éloignée que cela du moment présent est une erreur du flux.
 MAX_TIME_GAP_S = 48 * 3600
 MAX_DELAY_S = 24 * 3600
+MAX_DWELL_S = 180  # au-delà, c'est une régulation ou un incident, pas un arrêt habituel
+APPROACH_S = 7  # la TaM compte aussi l'entrée et la sortie du quai : 31 s pour 24 s d'immobilité
+MIN_DWELLS = 3  # arrêts observés à un quai pour s'y fier
+MIN_ALL_DWELLS = 20  # et sur tout le réseau
 
 CANCELED = pb.TripDescriptor.CANCELED
 SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
@@ -83,6 +89,7 @@ def vehicles(
     *,
     model_of=model_of,
 ) -> list:
+    dwell_of = usual_dwells(trip_updates, network, now)
     result, moves = [], []
     for entity in feed.entity:
         if not entity.HasField("vehicle"):
@@ -97,7 +104,7 @@ def vehicles(
             continue
         trip_update = trip_updates.get(v.trip.trip_id)
         following = next(upcoming(trip_update, now), None) if trip_update else None
-        moves.append(movement(v, trip_update, network))
+        moves.append(movement(v, trip_update, network, dwell_of))
         result.append(
             {
                 "id": v.vehicle.id or entity.id,
@@ -118,7 +125,27 @@ def vehicles(
     return result
 
 
-def movement(v, trip_update, network: Network) -> Move | None:
+def usual_dwells(trip_updates: dict, network: Network, now: float):
+    """Durée habituelle de l'arrêt à chaque quai, d'après les trams en service qui y sont passés.
+
+    La TaM donne l'arrivée et le départ réels des arrêts déjà faits. Les terminus ne comptent pas.
+    """
+    seen = defaultdict(list)
+    for trip_id, trip_update in trip_updates.items():
+        trip = network.trips.get(trip_id)
+        if trip is None or trip.route is None:
+            continue
+        for update in trip_update.stop_time_update[1:-1]:
+            arrival, departure = update.arrival.time, update.departure.time
+            if arrival and arrival < departure <= now and departure - arrival <= MAX_DWELL_S:
+                seen[update.stop_id].append(max(departure - arrival - APPROACH_S, 0))
+    everywhere = [duration for durations in seen.values() for duration in durations]
+    default = median(everywhere) if len(everywhere) >= MIN_ALL_DWELLS else DEFAULT_DWELL_S
+    usual = {stop: median(found) for stop, found in seen.items() if len(found) >= MIN_DWELLS}
+    return lambda stop_id: usual.get(stop_id, default)
+
+
+def movement(v, trip_update, network: Network, dwell_of=None) -> Move | None:
     """Mouvement prévu, pour les courses dont on connaît la voie et les prévisions."""
     trip = network.trips.get(v.trip.trip_id)
     if trip is None or trip.route is None or trip_update is None or not v.timestamp:
@@ -133,7 +160,7 @@ def movement(v, trip_update, network: Network) -> Move | None:
         if update.schedule_relationship != SKIPPED
     ]
     position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
-    return foresee(trip.route, position, predictions)
+    return foresee(trip.route, position, predictions, dwell_of)
 
 
 def next_stops(trip_update, network: Network, now: float) -> list:
