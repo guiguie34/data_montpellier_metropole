@@ -10,7 +10,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 from .fleet import model_of
 from .gtfs import Network
 from .habits import Habits, track_key
-from .motion import DEFAULT_DWELL_S, Move, foresee, take_turns
+from .motion import AT_STOP_M, DEFAULT_DWELL_S, Move, foresee, take_turns
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +23,8 @@ MAX_DWELL_S = 180  # au-delà, c'est une régulation ou un incident, pas un arr�
 APPROACH_S = 7  # la TaM compte aussi l'entrée et la sortie du quai : 31 s pour 24 s d'immobilité
 MIN_DWELLS = 3  # arrêts observés à un quai pour s'y fier
 MIN_ALL_DWELLS = 20  # et sur tout le réseau
+HOLD_S = 90  # arrêté depuis plus longtemps, un tram attend une correspondance ou un incident
+MOVING_SPEED = 2  # m/s ; à partir de là, il repart
 
 CANCELED = pb.TripDescriptor.CANCELED
 SKIPPED = pb.TripUpdate.StopTimeUpdate.SKIPPED
@@ -173,6 +175,9 @@ def movement(v, trip_update, network: Network, dwell_of=None, habits=None) -> Mo
             still = habits.still(v.trip.trip_id, move.distance, v.timestamp)
             key = track_key(trip.line_id, trip.route)
             move.advances = habits.advances(key, move.distance, v.position.speed, still)
+            # Au terminus de départ, l'heure prévue renseigne mieux que la durée de l'arrêt.
+            has_left = move.distance > trip.route.stops[0][1] + AT_STOP_M
+            move.is_held = has_left and still >= HOLD_S and v.position.speed < MOVING_SPEED
         except Exception:
             # Ce tram suit les prévisions ; les autres véhicules ne doivent pas en pâtir.
             if not habits.has_failed:
