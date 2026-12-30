@@ -75,7 +75,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
 | `meteo` | Open-Meteo | 3600 s (1 h) |
 | `spectacles` | OpenAgenda | 6 h |
-| `purge` | Partitions `positions` (> 14 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
+| `purge` | Partitions `positions` (> 30 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
 | `tam-gtfs` | `GTFS.zip` (TaM, avec `If-Modified-Since`) | Quotidienne, 04 h 00 (Paris) |
 | `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
@@ -104,7 +104,7 @@ servent encore).
 | Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
 | Ponctualité habituelle (`typical_delays`) et jours exclus (`excluded_days`) | PostgreSQL | Remplacée par type de jour / sans purge (`excluded_days` saisi à la main) |
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
-| Positions (`positions`, partitionnée par jour) | PostgreSQL | 14 jours |
+| Positions (`positions`, partitionnée par jour) | PostgreSQL | 30 jours |
 | Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
 | Paramètres (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | PostgreSQL | Sans purge (`settings` horodaté par `valid_from`) |
 
