@@ -292,9 +292,12 @@ class Move:
     def __init__(self, route: Route, distance: float, time: float, legs: list):
         self.route, self.distance, self.time, self.legs = route, distance, time, legs
         self.advances = None  # avance apprise toutes les STEP_S secondes, préférée aux étapes prévues
+        self.is_held = False  # arrêté depuis longtemps : il reste là jusqu'à un relevé contraire
         self.waits = []  # [(début, durée)], du plus ancien au plus récent
 
     def at(self, time: float) -> float:
+        if self.is_held:
+            return self.distance
         for start, duration in reversed(self.waits):
             if time > start:
                 time = max(start, time - duration)
@@ -313,7 +316,8 @@ class Move:
         return {
             "path": self.route.path_index,
             "backwards": self.route.backwards,
-            "learned": self.advances is not None,
+            "learned": self.advances is not None and not self.is_held,
+            "held": self.is_held,
             "start": start,
             "step": STEP_S,
             "distances": [round(self.at(t)) for t in times],

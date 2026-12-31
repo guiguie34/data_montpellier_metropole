@@ -1,4 +1,4 @@
-// Suit la trajectoire calculée par le serveur (backend/motion.py), sans saut ni recul.
+// Suit la trajectoire calculée par le serveur (backend/motion.py), sans saut ni recul (sauf retour à quai).
 
 const EARTH_M = 6_371_000;
 const CATCH_UP_S = 5; // délai pour résorber un écart avec la trajectoire
@@ -58,6 +58,11 @@ class Follower {
       return;
     }
     const wanted = speed + (distance - this.distance) / CATCH_UP_S;
+    if (this.motion.held) {
+      // Retenu à quai alors qu'on le croyait reparti : il y revient, au lieu d'attendre plus loin.
+      this.distance += Math.max(-MAX_SPEED, Math.min(wanted, MAX_SPEED)) * elapsed;
+      return;
+    }
     // Trop en avance, il ralentit et se laisse rattraper, sans se figer en pleine voie.
     this.distance += Math.max(speed * MIN_PACE, Math.min(wanted, MAX_SPEED)) * elapsed;
   }

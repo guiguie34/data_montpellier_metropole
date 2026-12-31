@@ -31,3 +31,13 @@ test('un tram en avance attend quand le mouvement prévu est à l’arrêt', () 
   for (let t = 0; t < 5; t += 0.1) waiting.advance(t, 0.1);
   assert.equal(waiting.distance, 300);
 });
+
+test('un tram retenu à quai y revient s’il avait été affiché plus loin', () => {
+  const ahead = follow(line, motionFrom(300, 0), null, false, 0);
+  ahead.advance(0, 0);
+  const held = follow(line, { ...motionFrom(100, 0), held: true }, ahead, false, 0);
+  held.advance(0, 0.1);
+  assert.ok(held.distance < 300 && held.distance > 290, 'en douceur');
+  for (let t = 0; t < 30; t += 0.1) held.advance(t, 0.1);
+  assert.ok(Math.abs(held.distance - 100) < 2);
+});

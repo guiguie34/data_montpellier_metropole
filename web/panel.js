@@ -164,7 +164,7 @@ const ORIGINS = {
 
 /** D'où vient la position affichée ; toutes partent du dernier relevé de la TaM. */
 export function originOf({ follower, motion }) {
-  if (!follower) return 'reported';
+  if (!follower || motion?.held) return 'reported';
   return motion?.learned ? 'learned' : 'forecast';
 }
 
