@@ -126,6 +126,7 @@ function createMap(style) {
       attributionControl: false,
     });
   } catch (error) {
+    $('opening')?.remove();
     const status = $('status');
     status.classList.add('error');
     status.textContent = 'Votre navigateur ne peut pas afficher la carte (WebGL2 requis).';
@@ -726,6 +727,7 @@ async function start() {
   bindControls();
   await breathe();
   applyFilter();
+  $('opening')?.remove();
   theme.sync();
   remember(() => {
     const { lng, lat } = map.getCenter();

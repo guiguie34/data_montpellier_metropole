@@ -193,6 +193,10 @@ dépend pas du nombre d'utilisateurs.
 Les cinq vues (`/`, `/relief/`, `/elastique/`, `/ponctualite/`, `/maquette/`) partagent la même barre de navigation, écrite dans
 `web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
 
+Le logo est dans `web/icons/` : `logo.svg` (d'où viennent les `icon-*.png`), `onglet.svg` (simplifié pour les petites
+tailles), `symbole-jour.svg` et `symbole-nuit.svg` (menu), `symbole-noir.svg` (impression). Le T courbé par le vent est un
+clin d'œil à la tramontane ; le point orange est une rame en direct.
+
 La vue « En direct » (`web/app.js`) orchestre cinq modules ES sans build : `web/corridors.js` (faisceaux de
 lignes de tram côte à côte), `web/theme.js` (ambiances nuit et jour, couleurs adaptées), `web/basemap.js`
 (fond OpenFreeMap repeint en fondu), `web/layers.js` (couches MapLibre, pastilles et lueurs d'affluence)
@@ -437,4 +441,5 @@ Le code est sous licence [MIT](LICENSE). Les données dérivées restent sous la
 - `backend/ridership.json` et `backend/season.json` : ODbL, sources citées dans « Données » ;
 - `web/vendor/` : licences d'origine, jointes à chaque bibliothèque.
 
-La licence MIT ne donne aucun droit sur les œuvres architecturales représentées dans la maquette.
+La licence MIT ne donne aucun droit sur les œuvres architecturales représentées dans la maquette, ni sur le nom
+« Tramontpel » et son logo (`web/icons/`) : ils ne peuvent pas être repris pour un autre service sans accord.

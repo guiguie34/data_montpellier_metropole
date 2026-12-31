@@ -197,17 +197,6 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
 .panel .toggle-details > summary::after { margin-left: auto; }
 .panel .model { margin-top: 4px; }
 
-/* Origine de la position : une ligne discrète sous le retard. */
-.panel .origin { margin-top: 0; color: var(--muted); font-size: 13px; }
-.panel .origin > summary { justify-content: flex-start; gap: 6px; font-size: 13px; text-decoration: none; }
-.panel .origin > summary:hover { color: var(--text); }
-.panel .origin > summary::after { margin-left: 2px; }
-.origin svg {
-  flex: none; width: 16px; height: 16px; fill: none;
-  stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
-}
-.origin p { margin: 0 0 8px; }
-
 .badge-hit {
   display: inline-grid; place-items: center;
   min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none;
@@ -225,6 +214,40 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
 .status.error {
   z-index: 4; background: var(--surface); color: var(--late);
   font-size: 13.5px; font-weight: 640; box-shadow: var(--shadow);
+}
+
+/* Logo animé, seulement si la carte se fait attendre : un chargement rapide ne le montre jamais. */
+.opening {
+  position: fixed; z-index: 1; top: 50%; left: 50%; width: 132px; overflow: visible; pointer-events: none;
+  translate: -50% -50%; opacity: 0; animation: opening-show 300ms 500ms forwards;
+}
+.opening path { fill: none; stroke-width: 13; stroke-linecap: round; }
+.opening .mast { stroke: var(--mast); }
+.opening .from { stop-color: var(--mast); }
+.opening .to { stop-color: var(--lamp); }
+.opening .head { fill: var(--lamp); }
+.opening .track { stroke-dasharray: 100 200; animation: opening-track 2.6s 500ms linear infinite backwards; }
+.opening .tram { animation: opening-tram 2.6s 500ms linear infinite backwards; }
+[data-theme="day"] .opening { --mast: #0b4f9e; --lamp: #f07d00; }
+[data-theme="night"] .opening { --mast: #ffffff; --lamp: #ff9124; }
+@keyframes opening-show { to { opacity: 1; } }
+@keyframes opening-track { from { stroke-dashoffset: 100; } 60%, 100% { stroke-dashoffset: 0; } }
+/* Points pris à distance égale le long de la barre, pour rester au bout du trait. */
+@keyframes opening-tram {
+  0% { transform: translate(-67px, 9px); }
+  6% { transform: translate(-61px, 4.6px); }
+  12% { transform: translate(-54.6px, 1.5px); }
+  18% { transform: translate(-47.5px, 0.1px); }
+  24% { transform: translate(-40.2px, 0.7px); }
+  30% { transform: translate(-33.3px, 2.9px); }
+  36% { transform: translate(-26.6px, 6px); }
+  42% { transform: translate(-19.5px, 7.9px); }
+  48% { transform: translate(-12.3px, 7.5px); }
+  54% { transform: translate(-5.7px, 4.6px); }
+  60%, 100% { transform: translate(0px, 0px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .opening .track, .opening .tram { animation: none; }
 }
 
 /* Info-bulle au survol. */

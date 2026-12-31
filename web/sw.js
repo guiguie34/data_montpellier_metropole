@@ -11,6 +11,7 @@ const SHELL = [
   'relief/relief.css', 'elastique/elastique.css', 'ponctualite/ponctualite.css', 'maquette/maquette.css',
   'nav.js',
   'vendor/archivo/archivo.woff2', 'manifest.webmanifest', 'icons/icon-192.png',
+  'icons/onglet.svg', 'icons/symbole-jour.svg', 'icons/symbole-nuit.svg',
   'app.js', 'panel.js', 'corridors.js', 'theme.js', 'basemap.js', 'layers.js',
   'sheets.js', 'drawings.js', 'bus.js', 'motion.js', 'clock.js',
   'relief/relief.js', 'relief/ridges.js',
