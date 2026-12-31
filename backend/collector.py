@@ -408,6 +408,7 @@ class Collector:
         self._pending_trips: deque = deque(maxlen=MAX_PENDING_TRIPS)
         self._pending_passages: deque = deque(maxlen=MAX_PENDING_PASSAGES)
         self._pending_positions: deque = deque(maxlen=MAX_PENDING_POSITIONS)
+        self._pending_errors: dict[tuple[date, str, bool], list[int]] = {}
         self._pending_docs: dict[str, tuple[bytes, float]] = {}
         self._pending_weather: list | None = None
         self._pending_trains: dict[date, tuple[list, datetime]] = {}
@@ -1269,17 +1270,111 @@ class Collector:
             log.warning("Écriture contexte PostgreSQL reportée (%s)", short_error(err))
             return False
 
-    async def _save_rows(self, name: str, save, rows: list) -> None:
+    def _new_errors(self) -> list[tuple[str, bool, float]]:
+        """Nouveaux écarts de position, avec leur ligne."""
+        try:
+            trips = self.network.trips
+            return [
+                (trips[trip].line_id, learned, error)
+                for trip, learned, error in self.accuracy.take_new()
+                if trip in trips
+            ]
+        except Exception:
+            log.exception("Écarts de position illisibles")
+            return []
+
+    def record_errors(self, points, now: float) -> None:
+        """Cumule en mémoire les écarts de position par jour de service, ligne et mode."""
+        if not points:
+            return
+        try:
+            day = service_time(now)[0]
+            for item in points:
+                try:
+                    line_id, learned, error_m = item
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(line_id, str) or not line_id:
+                    continue
+                if not isinstance(error_m, (int, float)) or isinstance(error_m, bool) or not math.isfinite(error_m):
+                    continue
+                abs_m = abs(error_m)
+                rounded = round(error_m)
+                key = (day, line_id, bool(learned))
+                counts = self._pending_errors.get(key)
+                if counts is None:
+                    self._pending_errors[key] = [
+                        1,
+                        abs(rounded),
+                        rounded,
+                        int(abs_m < 50),
+                        int(abs_m > 200),
+                    ]
+                else:
+                    counts[0] += 1
+                    counts[1] += abs(rounded)
+                    counts[2] += rounded
+                    if abs_m < 50:
+                        counts[3] += 1
+                    elif abs_m > 200:
+                        counts[4] += 1
+        except Exception:
+            log.exception("Cumul des écarts de position impossible")
+
+    def _consume_errors(self, rows: list) -> None:
+        """Retire du cumul en mémoire les seuls lots effectivement traités en base."""
+        for day, line_id, learned, pts, s_abs, s_m, w50, o200 in rows:
+            key = (day, line_id, learned)
+            cur = self._pending_errors.get(key)
+            if cur is None:
+                continue
+            cur[0] -= pts
+            cur[1] -= s_abs
+            cur[2] -= s_m
+            cur[3] -= w50
+            cur[4] -= o200
+            if cur[0] <= 0:
+                del self._pending_errors[key]
+
+    async def _flush_position_errors(self) -> bool:
+        """Écrit les cumuls d'écarts de position en attente ; ne retire qu'après succès."""
+        pool = self._active_pool()
+        if pool is None:
+            return False
+        if not self._pending_errors:
+            return True
+        batch = [
+            (day, line_id, learned, *counts)
+            for (day, line_id, learned), counts in self._pending_errors.items()
+        ]
+        try:
+            await self._save_rows(
+                "position_errors",
+                functools.partial(db.save_position_errors, pool),
+                batch,
+                on_done=self._consume_errors,
+            )
+            return True
+        except DB_ERRORS as err:
+            log.warning("Écriture position_errors reportée (%s) ; cumul conservé", short_error(err))
+            return False
+
+    async def _save_rows(self, name: str, save, rows: list, on_done=None) -> None:
         """Écrit un lot ; si PostgreSQL refuse une valeur, isole et abandonne les seules lignes fautives."""
         try:
             await save(rows)
         except DATA_ERRORS as err:
             if len(rows) == 1:
                 log.warning("Ligne refusée par PostgreSQL (%s), abandonnée : %r", name, err)
+                if on_done is not None:
+                    on_done(rows)
                 return
             half = len(rows) // 2
-            await self._save_rows(name, save, rows[:half])
-            await self._save_rows(name, save, rows[half:])
+            await self._save_rows(name, save, rows[:half], on_done=on_done)
+            await self._save_rows(name, save, rows[half:], on_done=on_done)
+            return
+        if on_done is not None:
+            on_done(rows)
 
     async def flush_pending(self) -> bool:
         """Vide les files d'attente PostgreSQL ; conserve tout ce qui échoue."""
@@ -1324,7 +1419,9 @@ class Collector:
                 for _ in range(len(batch)):
                     self._pending_positions.popleft()
 
-            return await self._flush_context_pending()
+            errors_ok = await self._flush_position_errors()
+            context_ok = await self._flush_context_pending()
+            return errors_ok and context_ok
         except DB_ERRORS as err:
             log.warning("Écriture PostgreSQL reportée (%s) ; file conservée", short_error(err))
             return False
@@ -1443,6 +1540,8 @@ class Collector:
             # Mode nuit : aucun véhicule dans le flux.
             if vehicles_payload is not None and not vehicles_payload["vehicles"]:
                 night = True
+
+            self.record_errors(self._new_errors(), now)
 
             # Historique (calculé avant d'écrire state:crowding pour sauver l'état à jour).
             try:

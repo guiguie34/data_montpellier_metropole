@@ -114,13 +114,17 @@ async def ensure_api_role(pool: asyncpg.Pool, password: str) -> None:
 
 
 async def ensure_monitor_role(pool: asyncpg.Pool, password: str) -> None:
-    """Compte du tableau de bord : il voit les statistiques de PostgreSQL, jamais le contenu des tables."""
+    """Compte des tableaux de bord : statistiques de PostgreSQL et lecture seule sur `position_errors`."""
     if len(password) < MIN_PASSWORD:
         raise ValueError(f"VEILLE_PASSWORD doit compter au moins {MIN_PASSWORD} caractères")
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", MIGRATE_LOCK)
-        await _ensure_role(conn, MONITOR_ROLE, password, 5)
-        await conn.execute(f"GRANT pg_monitor TO {MONITOR_ROLE}")
+        await _ensure_role(conn, MONITOR_ROLE, password, 8)
+        await conn.execute(
+            f"GRANT pg_monitor TO {MONITOR_ROLE}; "
+            f"GRANT USAGE ON SCHEMA public TO {MONITOR_ROLE}; "
+            f"GRANT SELECT ON position_errors TO {MONITOR_ROLE}"
+        )
 
 
 def _to_date(value: date) -> date:
@@ -317,6 +321,29 @@ async def save_positions(pool: asyncpg.Pool, rows) -> None:
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             ON CONFLICT (vehicle_id, seen_at) DO NOTHING
+            """,
+            rows,
+        )
+
+
+async def save_position_errors(pool: asyncpg.Pool, rows) -> None:
+    """Cumule les écarts journaliers de position par ligne et mode (appris ou estimé)."""
+    rows = list(rows)
+    if not rows:
+        return
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO position_errors (
+                service_day, line_id, learned, points, sum_abs_m, sum_m, within_50, over_200
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (service_day, line_id, learned) DO UPDATE SET
+                points = position_errors.points + EXCLUDED.points,
+                sum_abs_m = position_errors.sum_abs_m + EXCLUDED.sum_abs_m,
+                sum_m = position_errors.sum_m + EXCLUDED.sum_m,
+                within_50 = position_errors.within_50 + EXCLUDED.within_50,
+                over_200 = position_errors.over_200 + EXCLUDED.over_200
             """,
             rows,
         )

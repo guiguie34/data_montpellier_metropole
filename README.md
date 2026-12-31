@@ -107,6 +107,7 @@ servent encore).
 | Réseau (`lines`, `stops`) et lieux (`venues`) | PostgreSQL | Sans suppression (upsert) |
 | Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
 | Ponctualité habituelle (`typical_delays`) et jours exclus (`excluded_days`) | PostgreSQL | Remplacée par type de jour / sans purge (`excluded_days` saisi à la main) |
+| Précision des positions (`position_errors`) | PostgreSQL | Sans purge (cumul journalier par ligne et mode, lu par Grafana) |
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
 | Positions (`positions`, partitionnée par jour) | PostgreSQL | 30 jours |
 | Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |

@@ -1,0 +1,381 @@
+{
+  "uid": "precision",
+  "title": "Précision des positions",
+  "schemaVersion": 41,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timezone": "Europe/Paris",
+  "tags": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Évolution par jour",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Écart moyen par ligne",
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  SUM(sum_abs_m)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
+        }
+      ],
+      "description": "Écart absolu moyen entre la position prévue et celle relevée ensuite par la TaM, par jour de service et par ligne. Aucune donnée tant que les premiers relevés ne sont pas enregistrés.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lengthm",
+          "decimals": 1,
+          "min": 0,
+          "noValue": "Aucune donnée pour le moment",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Positions apprises contre estimées",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  CASE WHEN learned THEN 'Apprises' ELSE 'Estimées' END AS metric,\n  SUM(sum_abs_m)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, learned\nORDER BY service_day, learned DESC"
+        }
+      ],
+      "description": "Écart absolu moyen par jour, toutes lignes confondues, selon que la trajectoire utilisait l'allure apprise ou la seule estimation. Aucune donnée tant que les premiers relevés ne sont pas enregistrés.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "lengthm",
+          "decimals": 1,
+          "min": 0,
+          "noValue": "Aucune donnée pour le moment",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Relevés à moins de 50 m",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  100.0 * SUM(within_50)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
+        }
+      ],
+      "description": "Part des relevés dont l'écart absolu est inférieur à 50 m, par jour et par ligne. Plus la courbe est haute, meilleure est la précision.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "noValue": "Aucune donnée pour le moment",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Relevés à plus de 200 m",
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  100.0 * SUM(over_200)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
+        }
+      ],
+      "description": "Part des relevés dont l'écart absolu dépasse 200 m, par jour et par ligne. Doit rester aussi basse que possible.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "max": 100,
+          "noValue": "Aucune donnée pour le moment",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Dernier jour",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Dernier jour par ligne",
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH dernier AS (\n  SELECT MAX(service_day) AS jour\n  FROM position_errors\n  WHERE service_day <= ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n)\nSELECT\n  e.line_id AS \"Ligne\",\n  to_char(e.service_day, 'YYYY-MM-DD') AS \"Jour\",\n  SUM(e.points) AS \"Relevés\",\n  SUM(e.sum_abs_m)::double precision / NULLIF(SUM(e.points), 0) AS \"Écart moyen\",\n  SUM(e.sum_m)::double precision / NULLIF(SUM(e.points), 0) AS \"Biais\",\n  100.0 * SUM(e.within_50)::double precision / NULLIF(SUM(e.points), 0) AS \"% < 50 m\"\nFROM position_errors e\nJOIN dernier d ON d.jour = e.service_day\nGROUP BY e.service_day, e.line_id\nORDER BY e.line_id"
+        }
+      ],
+      "description": "Cumul du dernier jour disponible, par ligne. Biais positif : la position affichée est en avant de la position relevée ; négatif : en retard. Aucune ligne tant que les premiers relevés ne sont pas enregistrés.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Aucune donnée pour le moment",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Relevés"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Écart moyen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "lengthm"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Biais"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "lengthm"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "% < 50 m"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Ligne",
+            "desc": false
+          }
+        ],
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

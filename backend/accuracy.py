@@ -13,6 +13,7 @@ from .motion import MAX_EXTRAPOLATION_S, Move
 
 WINDOW_S = 30 * 60  # fenêtre d'historique affichée sur la fiche
 KEPT_MOVES = 12  # derniers calculs gardés, bien plus que le retard d'un relevé
+MAX_UNREAD = 5000  # écarts en attente d'enregistrement
 FORGET_S = 10 * 60  # course disparue au-delà : oubliée pour borner la mémoire
 
 
@@ -28,6 +29,7 @@ class Accuracy:
 
     def __init__(self):
         self._trips: dict[str, _State] = {}
+        self._unread: deque = deque(maxlen=MAX_UNREAD)  # [(course, position apprise, écart en m)]
         self._now: float | None = None
         self._last_prune: float | None = None
 
@@ -46,12 +48,11 @@ class Accuracy:
         if move.time < latest:
             return  # relevé arrivé dans le désordre
         if move.time > latest:
-            self._compare(state, move)
+            self._compare(trip, state, move)
         state.moves.append((now, move))
         self._trim_points(state.points, now)
 
-    @staticmethod
-    def _compare(state: _State, move: Move) -> None:
+    def _compare(self, trip: str, state: _State, move: Move) -> None:
         """Ajoute l'écart entre le relevé et la position qu'on affichait à cette heure-là."""
         # Un relevé arrive 15 à 30 s après son heure : les calculs faits entre-temps ne comptent pas.
         shown = [previous for made, previous in state.moves if made <= move.time]
@@ -65,6 +66,14 @@ class Accuracy:
             error = (error + track.lap / 2) % track.lap - track.lap / 2
         if math.isfinite(error):
             state.points.append((int(move.time), round(error)))
+            learned = previous.advances is not None and not previous.is_held
+            self._unread.append((trip, learned, error))
+
+    def take_new(self) -> list[tuple[str, bool, float]]:
+        """Écarts constatés depuis le dernier appel, rendus une seule fois : `[(course, apprise, mètres)]`."""
+        taken = list(self._unread)
+        self._unread.clear()
+        return taken
 
     def recent(self, trip: str) -> list[list[int]]:
         """Écarts des 30 dernières minutes : `[[heure entière, écart en mètres], ...]`, du plus ancien au plus récent."""
