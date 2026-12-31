@@ -3,11 +3,12 @@
 #   Internet ── caddy ──(vitrine)── api ──(donnees)── postgres, redis
 #                                            └── collector ──(sortie)── Internet
 #
-# « vitrine » et « donnees » n'ont aucun accès à Internet.
+# « vitrine », « donnees » et « precision » n'ont aucun accès à Internet.
 #
 # Tableau de bord, ouvert depuis le serveur seulement (tunnel SSH) :
 #   127.0.0.1:8090 ── veille ──(mesures)── veille-agent ──(docker)── veille-docker ── Docker
 #   127.0.0.1:3000 ── grafana ──(chiffres)── prometheus ── mesures-postgres, mesures-redis ──(donnees)
+#                             └──(precision)── postgres (table position_errors seule, sans Redis)
 x-durci: &durci
   read_only: true
   cap_drop: [ALL]
@@ -20,7 +21,7 @@ services:
     # Droits dont le démarrage de l'image a besoin pour préparer son dossier puis quitter root.
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     ports: !reset []
-    networks: [donnees]
+    networks: [donnees, precision]
     tmpfs: [/tmp, /run/postgresql]
     shm_size: 128m
     mem_limit: 1g
@@ -255,9 +256,11 @@ services:
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_SECURITY_DISABLE_GRAVATAR: "true"
+      POSTGRES_DB: ${POSTGRES_DB:-transports}
+      VEILLE_PASSWORD: *veille-mdp
     ports:
       - "127.0.0.1:3000:3000"
-    networks: [tableau, chiffres]
+    networks: [tableau, chiffres, precision]
     tmpfs: [/tmp]
     volumes:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -270,7 +273,11 @@ services:
       timeout: 5s
       start_period: 1m
       start_interval: 2s
-    depends_on: [prometheus]
+    depends_on:
+      prometheus:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
 
 networks:
   entree:
@@ -289,6 +296,8 @@ networks:
     internal: true
   tableau:
   chiffres:
+    internal: true
+  precision:
     internal: true
 
 volumes:

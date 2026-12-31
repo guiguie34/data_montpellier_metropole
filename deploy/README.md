@@ -105,19 +105,26 @@ ssh -L 8090:127.0.0.1:8090 debian@ADRESSE    # laisser ouvert, puis visiter http
 L'adresse de connexion est `veille@` suivi du domaine. Le mot de passe s'affiche sur le serveur avec
 `grep BESZEL_PASSWORD .env` ; il ne sert qu'à la première installation et se change ensuite dans Beszel.
 
-### Base de données et Redis
+### Base de données, Redis et précision
 
-[Grafana](https://grafana.com/oss/grafana/) montre le nombre de lignes et la taille de chaque table, les connexions,
-les écritures, et la mémoire et les clés de Redis, avec 90 jours d'historique. Lui aussi s'ouvre par un tunnel :
+[Grafana](https://grafana.com/oss/grafana/) propose deux tableaux de bord, accessibles par un tunnel SSH :
+
+- **Base de données et Redis** (`deploy/grafana/provisioning/dashboards/donnees.json`) : nombre de lignes et taille de
+  chaque table, connexions, écritures, mémoire et clés de Redis, avec 90 jours d'historique (estimations de
+  PostgreSQL via Prometheus, sans lire les tables).
+- **Précision des positions** (`deploy/grafana/provisioning/dashboards/precision.json`) : écart moyen entre la position
+  prévue et celle relevée ensuite par la TaM, part des relevés sous 50 m et au-delà de 200 m, comparaison entre
+  positions apprises et estimées, et bilan du dernier jour par ligne. Grafana lit uniquement la table
+  `position_errors` via le compte `transports_veille` sur un réseau interne dédié (`precision`), sans accès à Redis ni
+  aux autres tables.
 
 ```bash
 ssh -L 3000:127.0.0.1:3000 debian@ADRESSE    # laisser ouvert, puis visiter http://localhost:3000
 ```
 
 Identifiant `veille`, mot de passe affiché par `grep GRAFANA_PASSWORD .env` ; comme celui de Beszel, il ne sert qu'à la
-première installation. Le tableau est décrit dans `deploy/grafana/provisioning/dashboards/donnees.json` : une
-modification faite dans Grafana ne peut pas y être enregistrée, il faut l'exporter vers ce fichier. Les nombres de lignes
-sont les estimations de PostgreSQL, sans lire les tables.
+première installation. Les tableaux sont décrits dans `deploy/grafana/provisioning/dashboards/` : une modification faite
+dans Grafana ne peut pas y être enregistrée, il faut l'exporter vers le fichier correspondant.
 
 ## Mettre à jour
 
@@ -199,7 +206,7 @@ La base remplacée est gardée dans `sauvegardes/local-….dump` (les 3 dernièr
 | Trop de requêtes | 600 appels API et 6 000 requêtes par minute et par adresse (`deploy/caddy/Caddyfile`), 200 requêtes simultanées |
 | Faille dans l'API | Comptes en lecture seule (une seule table de la base), aucun accès à Internet, disque en lecture seule |
 | Source externe piégée ou en panne | Taille et durée des téléchargements bornées, HTTPS obligatoire même après une redirection |
-| Faille dans un tableau de bord | Fermés à Internet, avec des comptes qui voient des statistiques mais aucune donnée ; Docker n'est lisible que par un filtre à trois adresses (`deploy/caddy/docker.Caddyfile`) |
+| Faille dans un tableau de bord | Fermés à Internet, avec des comptes qui voient des statistiques et la seule table `position_errors` (sans accès à Redis pour Grafana) ; Docker n'est lisible que par un filtre à trois adresses (`deploy/caddy/docker.Caddyfile`) |
 | Script injecté dans une page | Seuls nos scripts sont autorisés (`Content-Security-Policy`) |
 | Panne ou erreur de manipulation | Redémarrage automatique, sauvegarde quotidienne |
 
