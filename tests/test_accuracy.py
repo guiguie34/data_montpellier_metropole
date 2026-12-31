@@ -79,6 +79,18 @@ def test_the_reading_is_compared_to_what_was_shown_at_its_own_time():
     assert acc.recent("T2") == []
 
 
+def test_new_errors_are_given_once_with_their_origin():
+    route = _route()
+    acc = Accuracy()
+    first, second = _linear_move(route, 100.0, NOW, 10.0), _linear_move(route, 380.0, NOW + 30, 10.0)
+    second.advances = [0.0]
+    acc.follow("T1", first, NOW)
+    acc.follow("T1", second, NOW + 30)
+    acc.follow("T1", _linear_move(route, 700.0, NOW + 60, 10.0), NOW + 60)
+    assert acc.take_new() == [("T1", False, 20.0), ("T1", True, -20.0)]
+    assert acc.take_new() == []
+
+
 def test_gap_over_max_extrapolation_adds_no_point():
     route = _route()
     acc = Accuracy()

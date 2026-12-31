@@ -1270,6 +1270,19 @@ class Collector:
             log.warning("Écriture contexte PostgreSQL reportée (%s)", short_error(err))
             return False
 
+    def _new_errors(self) -> list[tuple[str, bool, float]]:
+        """Nouveaux écarts de position, avec leur ligne."""
+        try:
+            trips = self.network.trips
+            return [
+                (trips[trip].line_id, learned, error)
+                for trip, learned, error in self.accuracy.take_new()
+                if trip in trips
+            ]
+        except Exception:
+            log.exception("Écarts de position illisibles")
+            return []
+
     def record_errors(self, points, now: float) -> None:
         """Cumule en mémoire les écarts de position par jour de service, ligne et mode."""
         if not points:
@@ -1527,6 +1540,8 @@ class Collector:
             # Mode nuit : aucun véhicule dans le flux.
             if vehicles_payload is not None and not vehicles_payload["vehicles"]:
                 night = True
+
+            self.record_errors(self._new_errors(), now)
 
             # Historique (calculé avant d'écrire state:crowding pour sauver l'état à jour).
             try:
