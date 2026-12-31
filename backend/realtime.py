@@ -7,6 +7,7 @@ from statistics import median
 
 from google.transit import gtfs_realtime_pb2 as pb
 
+from .accuracy import Accuracy
 from .fleet import model_of
 from .gtfs import Network
 from .habits import Habits, track_key
@@ -96,6 +97,7 @@ def vehicles(
     *,
     model_of=model_of,
     habits: Habits | None = None,
+    accuracy: Accuracy | None = None,
 ) -> list:
     dwell_of = usual_dwells(trip_updates, network, now)
     result, moves = [], []
@@ -134,6 +136,16 @@ def vehicles(
     known = [move for _, move in ordered if move]
     give_way(known, now)
     take_turns(known, now)
+    if accuracy is not None:
+        failed = False
+        for vehicle, move in ordered:
+            if move:
+                try:
+                    accuracy.follow(vehicle["trip"], move, now)
+                except Exception:
+                    if not failed:
+                        failed = True
+                        log.exception("Précision impossible à suivre pour la course %s", vehicle["trip"])
     for vehicle, move in zip(result, moves):
         vehicle["motion"] = move and move.sample(now)
     return result

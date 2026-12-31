@@ -22,6 +22,7 @@ from google.protobuf.message import DecodeError
 
 from . import context as ctx
 from . import db, events as ev, habits, history, jobs, live, parameters, punctuality, realtime, sources
+from .accuracy import Accuracy
 from .crowding import CANCELED, Crowding
 from .download import MAX_GTFS_BYTES, https_only, open_zip
 from .gtfs import Network, check_tracks, load_network
@@ -269,6 +270,7 @@ def _compute_live_payloads(
     now: float,
     params: parameters.Parameters = parameters.DEFAULTS,
     learned: habits.Habits | None = None,
+    accuracy: Accuracy | None = None,
 ) -> tuple[dict | None, dict | None, dict | None]:
     """Exécute Crowding.refresh puis prépare les structures Redis (thread-safe)."""
     lengths = {
@@ -283,7 +285,7 @@ def _compute_live_payloads(
     vehicles_payload = None
     if vehicles_fresh and feed is not None:
         v_list = realtime.vehicles(
-            feed, updates, network, now, model_of=params.model_of, habits=learned
+            feed, updates, network, now, model_of=params.model_of, habits=learned, accuracy=accuracy
         )
         for vehicle in v_list:
             vehicle["crowding"] = crowding.on_board(vehicle["trip"], now)
@@ -315,6 +317,15 @@ def _compute_live_payloads(
             trip_id: {"stops": realtime.next_stops(tu, network, now)}
             for trip_id, tu in updates.items()
         }
+        if accuracy is not None:
+            try:
+                for trip_id, entry in trips_map.items():
+                    points = accuracy.recent(trip_id)
+                    if points:
+                        entry["accuracy"] = points
+            except Exception:
+                # La précision ne doit jamais empêcher de publier le direct.
+                log.exception("Précision des courses impossible à ajouter au direct")
 
     return vehicles_payload, departures_map, trips_map
 
@@ -353,6 +364,7 @@ class Collector:
         self.starts: dict[str, int] = {}
         self.tracker = history.PassageTracker(self.starts)
         self.habits: habits.Habits | None = None  # None : trajectoires d'après les seules prévisions
+        self.accuracy = Accuracy()
         self.trains: dict[date, list] = {}
         self._sncf_feed = None
         self._sncf_feed_day: date | None = None
@@ -1423,6 +1435,7 @@ class Collector:
                 now=now,
                 params=params_snap,
                 learned=self.habits,
+                accuracy=self.accuracy,
             )
 
             self._live_vehicles = len(vehicles_payload["vehicles"]) if vehicles_payload is not None else 0
