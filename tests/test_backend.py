@@ -7,6 +7,7 @@ import httpx
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
 
+from backend.motion import Move
 from backend import fleet, realtime
 from backend.gtfs import load_network
 
@@ -285,6 +286,21 @@ def test_vehicle_exposes_its_model(network):
     models = [v["model"] for v in realtime.vehicles(feed, {}, network, NOW)]
     assert models[0]["maker"] == "Alstom"
     assert models[1] is None
+
+
+def test_trams_are_settled_in_the_same_order_whatever_the_feed_order(network, monkeypatch):
+    seen = []
+    monkeypatch.setattr(realtime, "give_way", lambda moves, now: seen.append([m.distance for m in moves]))
+    monkeypatch.setattr(realtime, "take_turns", lambda moves, now: None)
+    monkeypatch.setattr(
+        realtime, "movement", lambda v, *_: Move(None, int(v.vehicle.id), NOW, []) if v.vehicle.id != "3" else None
+    )
+    monkeypatch.setattr(Move, "sample", lambda self, now: self.distance)
+    entities = [("1", "T1", "1", 10), ("2", "T1", "1", 10), ("3", "T1", "1", 10)]
+    for order in (entities, entities[::-1]):
+        result = realtime.vehicles(vehicle_feed(*order), {}, network, NOW)
+        assert [v["motion"] for v in result] == [int(e[0]) if e[0] != "3" else None for e in order]
+    assert seen == [[1, 2], [1, 2]]
 
 
 def test_the_browser_checks_that_pages_are_up_to_date():

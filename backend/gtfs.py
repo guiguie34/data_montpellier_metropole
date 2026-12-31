@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from .download import open_zip
+from .junctions import link_junctions
 from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
 
 # Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
@@ -219,10 +220,14 @@ def assign_routes(lines: dict, stops: dict, tram_trips: dict) -> None:
             passes[key] = track.project(lat, lon, MAX_STOP_OFFSET_M)
         return passes[key]
 
+    used = {}  # voies suivies par au moins une course de tram
     for (line_id, pattern), trips in tram_trips.items():
         route = match_route(pattern, tracks[line_id], project)
         for trip in trips:
             trip.route = route
+        if route and lines[line_id].vehicle == "tram":
+            used[id(route.track)] = route.track
+    link_junctions(list(used.values()))
 
 
 def line_name(properties: dict) -> str:
