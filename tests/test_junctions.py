@@ -112,3 +112,13 @@ def test_platforms_are_found_whatever_the_lap_of_a_loop():
     passing = junctions._Passing(move, NOW + 90)
     [(stop, gap)] = passing.platforms(1000)
     assert stop == "Quai" and gap == pytest.approx(100)
+
+
+def test_on_a_tie_the_first_of_the_list_passes_whatever_its_address():
+    main, branch = merging()
+    [(here, _, there)] = main.junctions
+    for _ in range(20):
+        a, b = tram(main, here - 300), tram(branch, there - 300)
+        for moves in ([a, b], [tram(branch, there - 300), tram(main, here - 300)]):
+            give_way(moves, NOW)
+            assert not moves[0].waits and moves[1].waits

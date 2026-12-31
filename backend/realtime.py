@@ -129,7 +129,9 @@ def vehicles(
         )
     if habits:
         habits.forget_others({vehicle["trip"] for vehicle in result})
-    known = [move for move in moves if move]
+    # Toujours dans le même ordre : à égalité, le même tram passe d'un relevé à l'autre.
+    ordered = sorted(zip(result, moves), key=lambda pair: (pair[0]["trip"], pair[0]["id"]))
+    known = [move for _, move in ordered if move]
     give_way(known, now)
     take_turns(known, now)
     for vehicle, move in zip(result, moves):

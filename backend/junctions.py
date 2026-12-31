@@ -171,19 +171,22 @@ class _Passing:
 
 
 def give_way(moves: list, now: float) -> None:
-    """À un aiguillage, le premier arrivé passe ; l'autre attend qu'il l'ait dégagé."""
+    """À un aiguillage, le premier arrivé passe ; l'autre attend qu'il l'ait dégagé.
+
+    À égalité, le premier de la liste passe : elle doit garder le même ordre d'un relevé à l'autre.
+    """
     end = int(now) + HORIZON_S
     trams = [_Passing(m, end) for m in moves if m.route.track.junctions]
     by_track = defaultdict(list)
-    for tram in trams:
-        by_track[id(tram.move.route.track)].append(tram)
+    for rank, tram in enumerate(trams):
+        by_track[id(tram.move.route.track)].append((rank, tram))
     pairs = [
         (tram, here, other, there)
-        for i, tram in enumerate(trams)
+        for rank, tram in enumerate(trams)
         for here, track, there in tram.move.route.track.junctions
         if -LEAVE_M < here - tram.move.distance < SIGHT_M
-        for other in by_track[id(track)]
-        if id(tram) < id(other) and -LEAVE_M < there - other.move.distance < SIGHT_M
+        for other_rank, other in by_track[id(track)]
+        if rank < other_rank and -LEAVE_M < there - other.move.distance < SIGHT_M
     ]
     settled = set()
     for _ in range(MAX_YIELDS):
