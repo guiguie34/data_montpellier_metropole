@@ -1904,3 +1904,167 @@ def test_bustram_promoted_and_stale_network_rebuilt_on_restart(pg_url):
             await db.close_pool(pool, timeout=2.0)
 
     run_async(scenario())
+
+
+def test_record_errors_accumulates_rolls_service_day_and_ignores_non_finite(pg_url):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        # 4 h 30 Paris le 11 juin -> appartient encore au jour de service du 10 juin.
+        before_rollover = datetime(2026, 6, 11, 4, 30, tzinfo=PARIS).timestamp()
+        # 5 h 30 Paris le 11 juin -> nouveau jour de service (11 juin).
+        after_rollover = datetime(2026, 6, 11, 5, 30, tzinfo=PARIS).timestamp()
+        clock = FakeClock(before_rollover)
+        locks = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
+                locks.append(col.lock)
+                await col.wait_for_lock()
+
+                # Écarts non finis, ligne vide ou élément mal formé : ignorés sans jamais lever.
+                col.record_errors(
+                    [
+                        ("1", True, 20.4),
+                        ("1", True, -40.2),
+                        ("1", True, float("nan")),
+                        ("1", True, float("inf")),
+                        ("1", True, float("-inf")),
+                        ("", True, 10.0),
+                        ("1", True, True),
+                        ("incomplet",),
+                        ("1", False, 250.0),
+                    ],
+                    before_rollover,
+                )
+                col.record_errors(None, before_rollover)
+                assert await col.flush_pending() is True
+                assert col._pending_errors == {}
+
+                # Deuxième écriture sur le même jour de service : additionne en base.
+                col.record_errors([("1", True, 210.0)], before_rollover + 60)
+                # Nouveau jour de service après 5 h Paris : ligne séparée.
+                clock.now = after_rollover
+                col.record_errors([("1", True, -15.0)], after_rollover)
+                assert await col.flush_pending() is True
+
+                rows = {
+                    (row["service_day"], row["line_id"], row["learned"]): (
+                        row["points"],
+                        row["sum_abs_m"],
+                        row["sum_m"],
+                        row["within_50"],
+                        row["over_200"],
+                    )
+                    for row in await pool.fetch("SELECT * FROM position_errors")
+                }
+                assert rows == {
+                    (date(2026, 6, 10), "1", True): (3, 270, 190, 2, 1),
+                    (date(2026, 6, 10), "1", False): (1, 250, 250, 0, 1),
+                    (date(2026, 6, 11), "1", True): (1, 15, -15, 1, 0),
+                }
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())
+
+
+def test_position_errors_outage_concurrent_points_and_isolation(pg_url, monkeypatch):
+    async def scenario():
+        pool = await _fresh_pool(pg_url)
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        locks = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(404)
+
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                col = Collector(pool, r, client, clock=clock, sleep=instant_sleep)
+                locks.append(col.lock)
+                await col.wait_for_lock()
+                await db.save_network(pool, [("1", "1", "Ligne 1", "tram", "#005CA9", "#FFFFFF")], [])
+                col._saved_lines = {"1"}
+
+                real_save = db.save_position_errors
+                mode = {"state": "down"}
+
+                async def wrapped_save(p, rows):
+                    if mode["state"] == "down":
+                        raise asyncpg.ConnectionDoesNotExistError("panne simulée")
+                    await real_save(p, rows)
+                    if mode["state"] == "concurrent":
+                        # Des points arrivent pendant l'await, avant le retrait de la file.
+                        mode["state"] = "ok"
+                        col.record_errors([("1", True, 30.0), ("2", False, 220.0)], BASE)
+
+                monkeypatch.setattr(db, "save_position_errors", wrapped_save)
+
+                # 1. Panne sur position_errors : le cumul reste en mémoire, mais les autres files passent.
+                col.record_errors([("1", True, 40.0), ("1", True, -10.0)], BASE)
+                col._pending_positions.append(
+                    (datetime.fromtimestamp(BASE, UTC), "2001", "T1", "1", 43.61, 3.88, 90, 5.0)
+                )
+                assert await col.flush_pending() is False
+                assert await pool.fetchval("SELECT count(*) FROM positions") == 1
+                assert len(col._pending_positions) == 0
+                assert await pool.fetchval("SELECT count(*) FROM position_errors") == 0
+                assert len(col._pending_errors) == 1
+
+                # 2. Reprise + arrivée de nouveaux points pendant l'await : aucun double compte ni perte.
+                mode["state"] = "concurrent"
+                assert await col.flush_pending() is True
+                # Les deux premiers points sont écrits, les nouveaux attendent le prochain flush.
+                row_mid = await pool.fetchrow(
+                    "SELECT points, sum_abs_m, sum_m, within_50, over_200 FROM position_errors "
+                    "WHERE line_id = '1' AND learned = true"
+                )
+                assert tuple(row_mid) == (2, 50, 30, 2, 0)
+                assert set(col._pending_errors) == {
+                    (date(2026, 6, 10), "1", True),
+                    (date(2026, 6, 10), "2", False),
+                }
+
+                # 3. Flush suivant : écrit uniquement les nouveaux points ; un flush à vide ne double rien.
+                assert await col.flush_pending() is True
+                assert col._pending_errors == {}
+                assert await col.flush_pending() is True
+
+                rows = {
+                    (row["line_id"], row["learned"]): (
+                        row["points"],
+                        row["sum_abs_m"],
+                        row["sum_m"],
+                        row["within_50"],
+                        row["over_200"],
+                    )
+                    for row in await pool.fetch("SELECT * FROM position_errors")
+                }
+                assert rows == {
+                    ("1", True): (3, 80, 60, 3, 0),
+                    ("2", False): (1, 220, 220, 0, 1),
+                }
+
+                # 4. Ligne fautive (NUL) mélangée à une ligne valide (même inconnue dans `lines`) :
+                # seule la fautive est écartée, la valide est enregistrée.
+                col.record_errors([("bad\x00", True, 10.0), ("99", False, 60.0)], BASE)
+                assert await col.flush_pending() is True
+                assert col._pending_errors == {}
+                assert await pool.fetchval(
+                    "SELECT points FROM position_errors WHERE line_id = '99' AND learned = false"
+                ) == 1
+        finally:
+            for lk in locks:
+                await lk.release()
+            await r.aclose()
+            await db.close_pool(pool, timeout=2.0)
+
+    run_async(scenario())

@@ -60,6 +60,7 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
             "003_parameters.sql",
             "004_bustram.sql",
             "005_punctuality.sql",
+            "006_position_errors.sql",
         ]
         assert await db.migrate(pool) == []
 
@@ -89,19 +90,21 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
             "settings",
             "typical_delays",
             "excluded_days",
+            "position_errors",
             "schema_migrations",
         } <= tables
 
-        # Ajoute une sixième migration dans un dossier dédié pour vérifier l'ordre.
+        # Ajoute une septième migration dans un dossier dédié pour vérifier l'ordre.
         (tmp_path / "001_initial.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "002_context.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "003_parameters.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "004_bustram.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "005_punctuality.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
-        (tmp_path / "006_extra.sql").write_text(
+        (tmp_path / "006_position_errors.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
+        (tmp_path / "007_extra.sql").write_text(
             "CREATE TABLE extra_check (id int PRIMARY KEY);\n", encoding="utf-8"
         )
-        assert await db.migrate(pool, migrations_dir=tmp_path) == ["006_extra.sql"]
+        assert await db.migrate(pool, migrations_dir=tmp_path) == ["007_extra.sql"]
         assert await db.migrate(pool, migrations_dir=tmp_path) == []
 
     run_with_pool(pg_url, scenario, migrate=False)
@@ -129,12 +132,13 @@ def test_migrate_002_on_existing_001_database_with_data(pg_url, tmp_path):
         await db.save_passages(pool, [(day, "T1", "s1", now, now, False)])
         await db.save_document(pool, "gtfs.zip", b"zipdata", None, now)
 
-        # Applique maintenant les migrations complètes : 002 à 005 s'exécutent.
+        # Applique maintenant les migrations complètes : 002 à 006 s'exécutent.
         assert await db.migrate(pool) == [
             "002_context.sql",
             "003_parameters.sql",
             "004_bustram.sql",
             "005_punctuality.sql",
+            "006_position_errors.sql",
         ]
         assert await db.migrate(pool) == []
 
@@ -667,5 +671,58 @@ def test_save_events_deletes_missing_future_keeps_past_and_other_sources(pg_url)
         assert ("spectacles", "Matinée") in rows  # passé -> conservé
         assert rows[("spectacles", "Concert maintenu")] == pytest.approx(1500.0)
         assert ("matchs", "Rugby : MHR - Toulouse") in rows  # autre source intacte
+
+    run_with_pool(pg_url, scenario)
+
+
+def test_save_position_errors_accumulates_checks_and_survives_purge(pg_url):
+    async def scenario(pool):
+        d1 = date(2025, 1, 10)
+        d2 = date(2026, 6, 15)
+        await db.save_position_errors(pool, [])
+
+        # Premier lot puis second lot sur la même clé : les compteurs s'additionnent.
+        await db.save_position_errors(
+            pool,
+            [
+                (d1, "1", True, 3, 90, 30, 2, 0),
+                (d1, "1", False, 2, 310, -250, 0, 1),
+                (d2, "A", True, 1, 20, -20, 1, 0),
+            ],
+        )
+        await db.save_position_errors(
+            pool,
+            [
+                (d1, "1", True, 2, 260, -200, 1, 1),
+            ],
+        )
+
+        row = await pool.fetchrow(
+            "SELECT * FROM position_errors WHERE service_day = $1 AND line_id = '1' AND learned = true",
+            d1,
+        )
+        assert (
+            row["points"],
+            row["sum_abs_m"],
+            row["sum_m"],
+            row["within_50"],
+            row["over_200"],
+        ) == (5, 350, -170, 3, 1)
+
+        # La purge ne supprime jamais position_errors, même pour des jours anciens.
+        await db.purge(pool, date(2026, 6, 20))
+        assert await pool.fetchval("SELECT count(*) FROM position_errors") == 3
+
+        # Contraintes CHECK : points > 0, line_id non vide, |sum_m| <= sum_abs_m, compteurs bornés.
+        invalid_rows = [
+            (d2, "", True, 1, 10, 10, 1, 0),
+            (d2, "2", True, 0, 0, 0, 0, 0),
+            (d2, "2", True, 1, -5, 0, 0, 0),
+            (d2, "2", True, 1, 10, 20, 1, 0),
+            (d2, "2", True, 2, 100, 0, 2, 1),
+        ]
+        for bad in invalid_rows:
+            with pytest.raises(asyncpg.CheckViolationError):
+                await db.save_position_errors(pool, [bad])
 
     run_with_pool(pg_url, scenario)
