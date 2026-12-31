@@ -44,6 +44,7 @@ class Track:
 
     wrong_way = False  # l'autre voie est à droite : ce sens-là roule sur l'autre
     singles = ()  # voies uniques, dans l'ordre du parcours
+    junctions = ()  # aiguillages : [(distance, autre voie, distance sur l'autre voie)]
 
     def __init__(self, points: list, closed: bool = False):
         # Sur une boucle, la voie est doublée pour qu'une course puisse passer le raccord.
@@ -54,6 +55,11 @@ class Track:
             dx, dy = _meters(lon1, lat1, lon2, lat2)
             self.starts.append(self.starts[-1] + math.hypot(dx, dy))
         self.length = self.starts[-1]
+        self.lap = self.starts[len(points)] if closed else None  # un tour, sur une boucle
+
+    def place(self, distance: float) -> float:
+        """Distance depuis le début de la voie, quel que soit le tour sur une boucle."""
+        return distance % self.lap if self.lap else distance
 
     def point(self, distance: float) -> tuple:
         """Longitude et latitude à une distance donnée."""
@@ -292,9 +298,12 @@ class Move:
     def __init__(self, route: Route, distance: float, time: float, legs: list):
         self.route, self.distance, self.time, self.legs = route, distance, time, legs
         self.advances = None  # avance apprise toutes les STEP_S secondes, préférée aux étapes prévues
+        self.is_held = False  # arrêté depuis longtemps : il reste là jusqu'à un relevé contraire
         self.waits = []  # [(début, durée)], du plus ancien au plus récent
 
     def at(self, time: float) -> float:
+        if self.is_held:
+            return self.distance
         for start, duration in reversed(self.waits):
             if time > start:
                 time = max(start, time - duration)
@@ -313,7 +322,8 @@ class Move:
         return {
             "path": self.route.path_index,
             "backwards": self.route.backwards,
-            "learned": self.advances is not None,
+            "learned": self.advances is not None and not self.is_held,
+            "held": self.is_held,
             "start": start,
             "step": STEP_S,
             "distances": [round(self.at(t)) for t in times],

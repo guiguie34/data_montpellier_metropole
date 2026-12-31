@@ -59,6 +59,8 @@ décrites par le fichier Bustram (`bustram.json`) sont exposées comme `mode: "t
 (avec la précision de tracé des trams, mais sans attente sur voie unique). Pour les trams, là où les deux
 tracés se confondent (voie unique vers Jacou, Saint-Jean-de-Védas, Juvignac, Lattes et Pérols), deux rames
 opposées passent à tour de rôle : la seconde attend à l'entrée, comme l'impose la signalisation.
+Aux aiguillages, repérés sur les tracés (`backend/junctions.py`), le premier tram arrivé passe et l'autre
+attend au quai précédent ou un peu avant ; à Moularès, la 4 qui remonte passe avant les 1 et 3.
 
 ### Fréquences du collecteur
 
@@ -75,7 +77,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
 | `meteo` | Open-Meteo | 3600 s (1 h) |
 | `spectacles` | OpenAgenda | 6 h |
-| `purge` | Partitions `positions` (> 14 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
+| `purge` | Partitions `positions` (> 30 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
 | `tam-gtfs` | `GTFS.zip` (TaM, avec `If-Modified-Since`) | Quotidienne, 04 h 00 (Paris) |
 | `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
@@ -104,7 +106,7 @@ servent encore).
 | Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
 | Ponctualité habituelle (`typical_delays`) et jours exclus (`excluded_days`) | PostgreSQL | Remplacée par type de jour / sans purge (`excluded_days` saisi à la main) |
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
-| Positions (`positions`, partitionnée par jour) | PostgreSQL | 14 jours |
+| Positions (`positions`, partitionnée par jour) | PostgreSQL | 30 jours |
 | Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
 | Paramètres (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | PostgreSQL | Sans purge (`settings` horodaté par `valid_from`) |
 
@@ -164,6 +166,7 @@ dernier instantané connu.
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
+| `backend/junctions.py` | Aiguillages : où deux voies se rejoignent ou se croisent, et qui y attend |
 | `backend/habits.py` | Avance habituelle d'un tram, d'après les 15 situations passées les plus proches |
 | `backend/ridership.py` | Demande de voyageurs selon l'heure et le jour |
 | `backend/context.py` | Effet des trains, des événements et de la météo |

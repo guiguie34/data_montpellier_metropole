@@ -17,7 +17,7 @@ from tests.test_punctuality import _fresh_pool, pg_url  # noqa: F401
 
 M = 1 / 80_527  # degrés de longitude pour un mètre à cette latitude
 LINE = [[3.80 + i / 1000, 43.6] for i in range(41)]
-ROUTE = SimpleNamespace(path_index=0, backwards=False, track=Track(LINE), stops=[])
+ROUTE = SimpleNamespace(path_index=0, backwards=False, track=Track(LINE), stops=[("A", 0)])
 ROUTES = {f"T{i}": ("1", ROUTE) for i in range(40)}
 KEY = track_key("1", ROUTE)
 
@@ -81,6 +81,21 @@ def test_still_time_grows_until_the_tram_moves():
     assert [habits.still("T", 100, 0), habits.still("T", 104, 30), habits.still("T", 200, 60)] == [0, 30, 0]
     habits.forget_others({"autre"})
     assert habits.still("T", 200, 90) == 0
+
+
+def test_both_laps_of_a_loop_share_their_examples():
+    square = [[3.80, 43.60], [3.81, 43.60], [3.81, 43.61], [3.80, 43.61], [3.80, 43.60]]
+    loop = SimpleNamespace(path_index=0, backwards=False, track=Track(square, closed=True), stops=[("A", 0)])
+    track, key = loop.track, track_key("4", loop)
+    rows = []
+    for i in range(20):  # à 10 m/s, de part et d'autre du raccord
+        for t in range(0, 121, 10):
+            lon, lat = track.point(track.lap - 300 + 10 * t)
+            rows.append((f"T{i}", "2001", 1000 * i + t, lat, lon, 10))
+    habits = Habits([learn(sorted(rows), {f"T{i}": ("4", loop) for i in range(20)})])
+    for distance in (200, track.lap - 200, track.lap - 1, track.lap + 1):
+        first, second = (habits.advances(key, track.place(d), 10, 0) for d in (distance, distance + track.lap))
+        assert first == pytest.approx(second, abs=0.1) and first[2] == pytest.approx(100, abs=2)
 
 
 def test_move_follows_the_learned_advance():
@@ -154,6 +169,28 @@ def test_impossible_jumps_are_not_learned():
     assert not learned(jumps)
     expected = learned(passing(40)).advances(KEY, 100, 10, 0)
     assert learned(passing(40) + jumps).advances(KEY, 100, 10, 0) == expected
+
+
+def test_a_tram_held_for_long_stays_until_it_moves():
+    network = SimpleNamespace(trips={"T0": SimpleNamespace(line_id="1", route=ROUTE)})
+    habits = learned(passing(40))
+
+    def seen(time, meters, speed=0):
+        vehicle = pb.VehiclePosition(timestamp=time)
+        vehicle.trip.trip_id = "T0"
+        vehicle.position.latitude, vehicle.position.longitude = 43.6, 3.80 + meters * M
+        vehicle.position.speed = speed
+        return movement(vehicle, pb.TripUpdate(), network, None, habits)
+
+    assert not seen(1000, 100).is_held
+    assert not seen(1060, 100).is_held  # un arrêt encore ordinaire
+    held = seen(1120, 100)
+    assert held.at(1200) == held.distance
+    assert (held.sample(1130)["held"], held.sample(1130)["learned"]) == (True, False)
+    assert not seen(1150, 105, speed=4).is_held  # il repart
+    assert not seen(1180, 300).is_held
+    habits.forget_others(set())
+    assert not [seen(time, 5) for time in (2000, 2200)][1].is_held  # terminus de départ
 
 
 def test_an_unexpected_error_only_costs_the_learned_advance(caplog):
