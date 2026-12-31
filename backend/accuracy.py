@@ -1,7 +1,7 @@
 """Précision observée des positions estimées entre deux relevés de la TaM.
 
-À chaque nouveau relevé d'une course, on compare la position réelle sur la voie à celle que
-notre dernier mouvement prévu annonçait pour cet instant. Les écarts des trente dernières
+À chaque nouveau relevé d'une course, on compare la position réelle sur la voie à celle qu'on
+affichait à cet instant. Les écarts des trente dernières
 minutes sont gardés en mémoire dans le collecteur pour la fiche du véhicule.
 """
 
@@ -12,13 +12,14 @@ from dataclasses import dataclass, field
 from .motion import MAX_EXTRAPOLATION_S, Move
 
 WINDOW_S = 30 * 60  # fenêtre d'historique affichée sur la fiche
+KEPT_MOVES = 12  # derniers calculs gardés, bien plus que le retard d'un relevé
 FORGET_S = 10 * 60  # course disparue au-delà : oubliée pour borner la mémoire
 
 
 @dataclass
 class _State:
-    move: Move
     seen: float
+    moves: deque = field(default_factory=lambda: deque(maxlen=KEPT_MOVES))  # [(heure du calcul, Move)]
     points: deque = field(default_factory=deque)
 
 
@@ -31,7 +32,7 @@ class Accuracy:
         self._last_prune: float | None = None
 
     def follow(self, trip: str, move: Move, now: float) -> None:
-        """Enregistre le dernier mouvement prévu d'une course et l'écart éventuel avec le précédent."""
+        """Garde le mouvement prévu d'une course et, à chaque nouveau relevé, l'écart constaté."""
         if not math.isfinite(now) or not math.isfinite(move.time):
             return
         self._now = now
@@ -39,34 +40,31 @@ class Accuracy:
             self._prune_trips(now)
             self._last_prune = now
 
-        state = self._trips.get(trip)
-        if state is None:
-            self._trips[trip] = _State(move=move, seen=now)
-            return
-
+        state = self._trips.setdefault(trip, _State(seen=now))
         state.seen = now
-        previous = state.move
-        if move.time > previous.time:
-            gap = move.time - previous.time
-            same_track = (
-                previous.route is not None
-                and move.route is not None
-                and previous.route.track == move.route.track
-            )
-            if same_track and gap <= MAX_EXTRAPOLATION_S:
-                error = previous.at(move.time) - move.distance
-                if math.isfinite(error):
-                    lap = move.route.track.lap
-                    if lap:
-                        error = (error + lap / 2) % lap - lap / 2
-                    if math.isfinite(error):
-                        state.points.append((int(move.time), round(error)))
-            state.move = move
-        elif move.time == previous.time:
-            # Même relevé TaM recalculé (prévisions ou attentes mises à jour) : remplace sans point.
-            state.move = move
-
+        latest = state.moves[-1][1].time if state.moves else -math.inf
+        if move.time < latest:
+            return  # relevé arrivé dans le désordre
+        if move.time > latest:
+            self._compare(state, move)
+        state.moves.append((now, move))
         self._trim_points(state.points, now)
+
+    @staticmethod
+    def _compare(state: _State, move: Move) -> None:
+        """Ajoute l'écart entre le relevé et la position qu'on affichait à cette heure-là."""
+        # Un relevé arrive 15 à 30 s après son heure : les calculs faits entre-temps ne comptent pas.
+        shown = [previous for made, previous in state.moves if made <= move.time]
+        if not shown:
+            return
+        previous, track = shown[-1], move.route.track
+        if previous.route.track is not track or move.time - previous.time > MAX_EXTRAPOLATION_S:
+            return
+        error = previous.at(move.time) - move.distance
+        if track.lap:
+            error = (error + track.lap / 2) % track.lap - track.lap / 2
+        if math.isfinite(error):
+            state.points.append((int(move.time), round(error)))
 
     def recent(self, trip: str) -> list[list[int]]:
         """Écarts des 30 dernières minutes : `[[heure entière, écart en mètres], ...]`, du plus ancien au plus récent."""

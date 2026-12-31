@@ -136,6 +136,12 @@ test('la fiche place le bloc précision après l’origine et le masque en cas d
     assert.equal(accBlock.querySelector('.accuracy-avg'), null);
     assert.match(accBlock.text, /Pas encore assez de relevés pour ce trajet/);
 
+    // Véhicule sans trajectoire prévue : aucune courbe à promettre.
+    const untracked = renderVehicleSheet({
+      vehicle: { ...vehicle, follower: null, motion: null }, line, officialLine: line, stops: [], accuracy: [], stopsError: null, onClose: () => {},
+    });
+    assert.equal(untracked.some((b) => b.dataset?.key === 'vehicle-accuracy'), false);
+
     // 5 points sur 1 minute avec dépassement > 300 m : moyenne, singulier « 1 minute », triangle et vraie valeur dans le tableau.
     const pts = [[t0, 420], [t0 + 15, 0], [t0 + 30, -20], [t0 + 45, 10], [t0 + 60, -10]];
     const full = renderVehicleSheet({

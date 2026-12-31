@@ -63,7 +63,7 @@ small.good, .good { color: var(--good); }
   flex: none; width: 16px; height: 16px; fill: none;
   stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
 }
-.accuracy-avg { color: var(--muted); font-variant-numeric: tabular-nums; }
+.accuracy-avg { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .accuracy-note { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
 
 .accuracy-plot {

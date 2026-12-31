@@ -416,7 +416,8 @@ export function renderVehicleSheet({
     blocks.push(el('p', { className: 'sheet-delay' }, delay));
   }
   blocks.push(originBlock(vehicle));
-  if (!stopsError) blocks.push(accuracyBlock(accuracy));
+  // Sans mouvement prévu (véhicule hors tracé), il n'y a rien à comparer.
+  if (!stopsError && (vehicle.motion || accuracy?.length)) blocks.push(accuracyBlock(accuracy));
 
   if (vehicle.why) {
     const indexText = vehicle.why.traces ? 'indice < 1, plein à 100' : `indice ${vehicle.why.index}, plein à 100`;

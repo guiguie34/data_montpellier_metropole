@@ -64,6 +64,21 @@ def test_identical_reading_replaces_move_without_duplicate_and_older_is_ignored(
     assert acc.recent("T1") == [[NOW + 30, 10]]
 
 
+def test_the_reading_is_compared_to_what_was_shown_at_its_own_time():
+    route = _route()
+    acc = Accuracy()
+    acc.follow("T1", _linear_move(route, 100.0, NOW, 10.0), NOW + 20)
+    # Calculé après l'heure du relevé suivant, avant de le recevoir : ce n'est pas ce qu'on affichait.
+    acc.follow("T1", _linear_move(route, 100.0, NOW, 5.0), NOW + 40)
+    acc.follow("T1", _linear_move(route, 380.0, NOW + 30, 10.0), NOW + 50)
+    assert acc.recent("T1") == [[NOW + 30, 20]]
+
+    # Aucun calcul n'existait encore à l'heure du relevé : rien à comparer.
+    acc.follow("T2", _linear_move(route, 100.0, NOW, 10.0), NOW + 40)
+    acc.follow("T2", _linear_move(route, 380.0, NOW + 30, 10.0), NOW + 50)
+    assert acc.recent("T2") == []
+
+
 def test_gap_over_max_extrapolation_adds_no_point():
     route = _route()
     acc = Accuracy()
