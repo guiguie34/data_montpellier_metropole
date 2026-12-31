@@ -1,6 +1,60 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { originOf } from '../web/panel.js';
+import {
+  accuracyErrorText, accuracyPath, accuracyStats, originOf, renderVehicleSheet,
+} from '../web/panel.js';
+
+function fakeNode(tag) {
+  const classes = new Set();
+  const attrs = new Map();
+  const node = {
+    tag,
+    children: [],
+    dataset: {},
+    style: { setProperty(k, v) { this[k] = v; } },
+    classList: {
+      add(...names) { names.forEach((n) => classes.add(n)); },
+      contains(name) { return classes.has(name) || (node.className ?? '').split(/\s+/).includes(name); },
+    },
+    setAttribute(name, value) { attrs.set(name, String(value)); },
+    getAttribute(name) { return attrs.get(name); },
+    append(...items) { this.children.push(...items); },
+    prepend(...items) { this.children.unshift(...items); },
+    querySelector(selector) {
+      for (const child of this.children) {
+        if (!child || typeof child !== 'object') continue;
+        if (selector.startsWith('.') ? child.classList.contains(selector.slice(1)) : child.tag === selector) {
+          return child;
+        }
+        const nested = child.querySelector(selector);
+        if (nested) return nested;
+      }
+      return null;
+    },
+    get text() { return this.children.map((c) => (c && typeof c === 'object' ? c.text : String(c))).join(' '); },
+    get textContent() { return this.text; },
+    set textContent(value) { this.children = [String(value)]; },
+  };
+  return node;
+}
+
+function withFakeDom(fn) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', {
+    value: {
+      createElement: (tag) => fakeNode(tag),
+      createElementNS: (_ns, tag) => fakeNode(tag),
+    },
+    configurable: true,
+    writable: true,
+  });
+  try {
+    return fn();
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'document', saved);
+    else delete globalThis.document;
+  }
+}
 
 test('la fiche distingue position apprise, estimée et relevé brut', () => {
   const follower = {};
@@ -9,4 +63,90 @@ test('la fiche distingue position apprise, estimée et relevé brut', () => {
   assert.equal(originOf({ follower, motion: {} }), 'forecast'); // collecteur pas encore à jour
   assert.equal(originOf({ follower, motion: { learned: false, held: true } }), 'reported'); // retenu à quai
   assert.equal(originOf({ follower: null, motion: null }), 'reported'); // bus, ou tram hors de sa voie
+});
+
+test('texte d’un écart en mètres', () => {
+  assert.equal(accuracyErrorText(0), 'au bon endroit');
+  assert.equal(accuracyErrorText(-0.4), 'au bon endroit');
+  assert.equal(accuracyErrorText(37), '37 m trop en avant');
+  assert.equal(accuracyErrorText(-120), '120 m trop en arrière');
+});
+
+test('moyenne réelle, seuil de 5 points, dépassement ±300 et coupure de la courbe', () => {
+  const t0 = 1_800_000_000;
+  // Moins de 5 points : pas de courbe ni de moyenne.
+  assert.equal(accuracyStats([]), null);
+  assert.equal(accuracyStats([[t0, 10], [t0 + 30, -20], [t0 + 60, 5], [t0 + 90, 0]]), null);
+
+  // 6 points avec dépassements (+450 et -510) et un trou de 130 s (> 100 s) + un écart exact de 100 s.
+  const raw = [
+    [t0, 450],
+    [t0 + 30, 0],
+    [t0 + 130, -510], // +100 s : encore relié
+    [t0 + 260, 60], // +130 s : courbe coupée
+    [t0 + 290, -30],
+    [t0 + 420, 30], // +130 s : point isolé
+  ];
+  const stats = accuracyStats(raw);
+  assert.ok(stats);
+  // Moyenne sur les vraies valeurs : (450 + 0 + 510 + 60 + 30 + 30) / 6 = 180 m.
+  assert.equal(stats.average, 180);
+  assert.equal(stats.minutes, 7);
+
+  // Échelle fixe ±300 m : les dépassements sont collés au bord et repérés, sans perdre leur vraie valeur.
+  assert.equal(stats.points[0].error, 450);
+  assert.equal(stats.points[0].clamped, 300);
+  assert.equal(stats.points[0].y, 0);
+  assert.equal(stats.points[0].overflow, 'high');
+
+  assert.equal(stats.points[2].error, -510);
+  assert.equal(stats.points[2].clamped, -300);
+  assert.equal(stats.points[2].y, 100);
+  assert.equal(stats.points[2].overflow, 'low');
+
+  assert.equal(stats.points[1].y, 50);
+  assert.equal(stats.points[1].overflow, null);
+
+  // Trois segments : [0, 1, 2], [3, 4], [5] ; le tracé SVG contient 2 sous-chemins M...L.
+  assert.deepEqual(stats.segments.map((s) => s.length), [3, 2, 1]);
+  const d = accuracyPath(stats.segments);
+  assert.equal(d.match(/M/g)?.length, 2);
+});
+
+test('la fiche place le bloc précision après l’origine et le masque en cas d’erreur', () => {
+  const line = { id: '1', name: '1', longName: 'Mosson - Odysseum', color: '#005ca9', textColor: '#fff', mode: 'tram' };
+  const vehicle = { id: '2001', headsign: 'Odysseum', time: 1_800_000_120, delay: 0, follower: {}, motion: { learned: true } };
+  const t0 = 1_800_000_000;
+
+  withFakeDom(() => {
+    // Requête en erreur : aucun bloc de précision.
+    const onError = renderVehicleSheet({
+      vehicle, line, officialLine: line, stops: null, accuracy: null, stopsError: { status: 500 }, onClose: () => {},
+    });
+    assert.equal(onError.some((b) => b.dataset?.key === 'vehicle-accuracy'), false);
+
+    // Moins de 5 points : bloc présent juste après originBlock, sans moyenne, avec le texte d'attente.
+    const few = renderVehicleSheet({
+      vehicle, line, officialLine: line, stops: [], accuracy: [[t0, 10], [t0 + 30, -5]], stopsError: null, onClose: () => {},
+    });
+    const originIdx = few.findIndex((b) => b.dataset?.key === 'vehicle-origin');
+    const accBlock = few[originIdx + 1];
+    assert.equal(accBlock.dataset.key, 'vehicle-accuracy');
+    assert.equal(accBlock.open, false);
+    assert.equal(accBlock.querySelector('.accuracy-avg'), null);
+    assert.match(accBlock.text, /Pas encore assez de relevés pour ce trajet/);
+
+    // 5 points sur 1 minute avec dépassement > 300 m : moyenne, singulier « 1 minute », triangle et vraie valeur dans le tableau.
+    const pts = [[t0, 420], [t0 + 15, 0], [t0 + 30, -20], [t0 + 45, 10], [t0 + 60, -10]];
+    const full = renderVehicleSheet({
+      vehicle, line, officialLine: line, stops: [], accuracy: pts, stopsError: null, onClose: () => {},
+    });
+    const block = full.find((b) => b.dataset?.key === 'vehicle-accuracy');
+    assert.ok(block);
+    assert.equal(block.querySelector('.accuracy-avg').text, '92 m');
+    assert.match(block.text, /92 m en moyenne sur 1 minute\./);
+    assert.ok(block.querySelector('.accuracy-out'));
+    assert.ok(block.querySelector('.accuracy-plot').getAttribute('aria-label'));
+    assert.match(block.querySelector('.accuracy-table').text, /420 m trop en avant/);
+  });
 });

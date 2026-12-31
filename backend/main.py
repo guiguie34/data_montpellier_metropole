@@ -534,7 +534,11 @@ def create_app(
             if entry is not None:
                 now = state.clock()
                 stops = [s for s in entry.get("stops", []) if s["time"] >= now]
-                return {"stops": stops}
+                accuracy = entry.get("accuracy")
+                return {
+                    "stops": stops,
+                    "accuracy": accuracy if isinstance(accuracy, list) else [],
+                }
             has_live = bool(
                 await asyncio.wait_for(r.exists("live:trips"), timeout=REDIS_TIMEOUT_S)
                 or await asyncio.wait_for(r.exists("live:departures"), timeout=REDIS_TIMEOUT_S)

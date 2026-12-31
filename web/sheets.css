@@ -33,7 +33,7 @@
   content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 3px 0;
   border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg);
 }
-.explained[open] summary::after { margin-bottom: -3px; transform: rotate(225deg); }
+.explained[open] > summary::after { margin-bottom: -3px; transform: rotate(225deg); }
 .explained .label { flex: 1; min-width: 0; }
 .why { padding-bottom: 8px; font-size: 14px; }
 .why dl { margin: 0; }
@@ -53,3 +53,95 @@
 .rows small { display: block; color: var(--muted); }
 small.late, .late { color: var(--late); }
 small.good, .good { color: var(--good); }
+
+/* Précision de la position prévue : courbe ±300 m et tableau repliable. */
+.panel .accuracy { margin-top: 0; }
+.accuracy.toggle-details > summary {
+  gap: 8px; min-height: 40px; font-size: 14px; text-decoration: none;
+}
+.accuracy > summary svg {
+  flex: none; width: 16px; height: 16px; fill: none;
+  stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+}
+.accuracy-avg { color: var(--muted); font-variant-numeric: tabular-nums; }
+.accuracy-note { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
+
+.accuracy-plot {
+  display: grid; grid-template-columns: auto 1fr; column-gap: 8px;
+  margin: 4px 0 6px; padding-right: 6px; font-size: 12px; color: var(--muted);
+  font-variant-numeric: tabular-nums; user-select: none;
+}
+.accuracy-cue { grid-column: 2; line-height: 1.2; }
+.accuracy-cue.top { margin-bottom: 10px; }
+.accuracy-cue.bot { margin-top: 10px; }
+
+.accuracy-yaxis {
+  grid-column: 1; grid-row: 2; position: relative; min-width: 46px;
+}
+.accuracy-tick {
+  position: absolute; right: 0; line-height: 1; white-space: nowrap;
+  transform: translateY(-50%);
+}
+.accuracy-tick.top { top: 0; }
+.accuracy-tick.mid { top: 50%; }
+.accuracy-tick.bot { top: 100%; }
+
+.accuracy-canvas {
+  grid-column: 2; grid-row: 2; position: relative; height: 112px;
+  touch-action: pan-y; cursor: crosshair;
+}
+.accuracy-svg {
+  display: block; width: 100%; height: 100%; overflow: visible;
+}
+.accuracy-grid { stroke: var(--border); stroke-width: 1; }
+.accuracy-zero { stroke: var(--muted); stroke-width: 1.2; }
+.accuracy-curve {
+  fill: none; stroke: var(--accent); stroke-width: 2;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.accuracy-alone {
+  position: absolute; width: 4px; height: 4px; border-radius: 50%;
+  background: var(--accent); transform: translate(-50%, -50%); pointer-events: none;
+}
+.accuracy-out {
+  position: absolute; width: 0; height: 0;
+  border-left: 4px solid transparent; border-right: 4px solid transparent;
+  transform: translateX(-50%); pointer-events: none;
+}
+.accuracy-out.high { bottom: calc(100% + 2px); border-bottom: 6px solid var(--accent); }
+.accuracy-out.low { top: calc(100% + 2px); border-top: 6px solid var(--accent); }
+.accuracy-guide {
+  position: absolute; top: 0; bottom: 0; width: 1px;
+  background: var(--muted); transform: translateX(-0.5px); pointer-events: none;
+}
+.accuracy-dot {
+  position: absolute; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--surface);
+  transform: translate(-50%, -50%); pointer-events: none;
+}
+.accuracy-tip {
+  position: absolute; bottom: calc(100% + 8px); z-index: 2;
+  padding: 4px 8px; border-radius: 6px; white-space: nowrap;
+  background: var(--text); color: var(--surface); font-size: 12px;
+  transform: translateX(-50%); pointer-events: none;
+}
+.accuracy-times {
+  grid-column: 2; display: flex; justify-content: space-between;
+  margin-top: 2px; line-height: 1.2;
+}
+
+.accuracy-table.toggle-details { margin-top: 2px; }
+.accuracy-table.toggle-details > summary {
+  min-height: 36px; font-size: 14px; color: var(--muted); text-decoration: none;
+}
+.accuracy-scroll { max-height: 150px; overflow: auto; }
+.accuracy-list {
+  width: 100%; border-collapse: collapse; font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.accuracy-list th, .accuracy-list td {
+  padding: 3px 0; border-top: 1px solid var(--border);
+  text-align: left; font-weight: 400;
+}
+.accuracy-list th:last-child, .accuracy-list td:last-child { text-align: right; }
+.accuracy-list th { color: var(--muted); }

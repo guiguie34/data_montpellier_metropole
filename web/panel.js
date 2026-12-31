@@ -5,6 +5,10 @@ import {
 } from './sheets.js';
 
 const LEVEL = { low: 'faible', medium: 'moyenne', high: 'forte' };
+const ACCURACY_MIN_POINTS = 5;
+const ACCURACY_LIMIT_M = 300;
+const ACCURACY_GAP_S = 100;
+const ACCURACY_ICON = 'M1.5 8H4l2-5 3.5 10 2-5h3';
 
 /** Pastille ronde (ou pilule pour les noms longs de bus). */
 export function dot(line) {
@@ -168,14 +172,15 @@ export function originOf({ follower, motion }) {
   return motion?.learned ? 'learned' : 'forecast';
 }
 
+function svgEl(tag, attributes = {}) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+  return node;
+}
+
 function icon(path) {
-  const make = (tag, attributes) => {
-    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-    return node;
-  };
-  const svg = make('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' });
-  svg.append(make('path', { d: path }));
+  const svg = svgEl('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' });
+  svg.append(svgEl('path', { d: path }));
   return svg;
 }
 
@@ -189,8 +194,208 @@ function originBlock(vehicle) {
   return details;
 }
 
+/** Écart exprimé en toutes lettres pour l'infobulle et le tableau des relevés. */
+export function accuracyErrorText(error) {
+  if (Math.abs(error) < 1) return 'au bon endroit';
+  return `${Math.round(Math.abs(error))} m trop ${error > 0 ? 'en avant' : 'en arrière'}`;
+}
+
+/** Moyenne réelle, coordonnées bornées à ±300 m et segments de courbe (coupés au-delà de 100 s). */
+export function accuracyStats(rawPoints) {
+  const valid = (rawPoints ?? []).filter(
+    (p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]),
+  );
+  if (valid.length < ACCURACY_MIN_POINTS) return null;
+
+  const average = Math.round(
+    valid.reduce((sum, [, err]) => sum + Math.abs(err), 0) / valid.length,
+  );
+  const start = valid[0][0];
+  const end = valid.at(-1)[0];
+  const span = end - start;
+  const minutes = Math.max(1, Math.round(span / 60));
+
+  const points = valid.map(([time, error]) => {
+    const clamped = Math.max(-ACCURACY_LIMIT_M, Math.min(ACCURACY_LIMIT_M, error));
+    const overflow = error > ACCURACY_LIMIT_M ? 'high' : error < -ACCURACY_LIMIT_M ? 'low' : null;
+    const x = span > 0 ? ((time - start) / span) * 100 : 100;
+    const y = 50 - (clamped / ACCURACY_LIMIT_M) * 50;
+    return { time, error, clamped, overflow, x, y };
+  });
+
+  const segments = [];
+  for (const point of points) {
+    const current = segments.at(-1);
+    if (!current || point.time - current.at(-1).time > ACCURACY_GAP_S) {
+      segments.push([point]);
+    } else {
+      current.push(point);
+    }
+  }
+
+  return { average, minutes, start, end, points, segments };
+}
+
+/** Tracé SVG dans un repère 0..100 ; les points isolés sont affichés séparément. */
+export function accuracyPath(segments) {
+  return segments
+    .filter((segment) => segment.length >= 2)
+    .map((segment) => segment
+      .map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
+      .join(' '))
+    .join(' ');
+}
+
+function accuracyPlot(stats) {
+  const minLabel = stats.minutes === 1 ? '1 minute' : `${stats.minutes} minutes`;
+  const meterLabel = stats.average > 1 ? `${stats.average} mètres` : `${stats.average} mètre`;
+
+  const svg = svgEl('svg', {
+    class: 'accuracy-svg',
+    viewBox: '0 0 100 100',
+    preserveAspectRatio: 'none',
+    'aria-hidden': 'true',
+  });
+  for (const [y, cls] of [[0, 'accuracy-grid'], [50, 'accuracy-zero'], [100, 'accuracy-grid']]) {
+    svg.append(svgEl('line', {
+      x1: 0, x2: 100, y1: y, y2: y, class: cls, 'vector-effect': 'non-scaling-stroke',
+    }));
+  }
+  const d = accuracyPath(stats.segments);
+  if (d) {
+    svg.append(svgEl('path', {
+      d, class: 'accuracy-curve', 'vector-effect': 'non-scaling-stroke',
+    }));
+  }
+
+  const isolated = stats.segments
+    .filter((segment) => segment.length === 1)
+    .map(([point]) => {
+      const mark = el('span', { className: 'accuracy-alone' });
+      mark.style.left = `${point.x}%`;
+      mark.style.top = `${point.y}%`;
+      mark.setAttribute('aria-hidden', 'true');
+      return mark;
+    });
+
+  const overflows = stats.points
+    .filter((point) => point.overflow)
+    .map((point) => {
+      const tri = el('span', { className: `accuracy-out ${point.overflow}` });
+      tri.style.left = `${point.x}%`;
+      tri.setAttribute('aria-hidden', 'true');
+      return tri;
+    });
+
+  const last = stats.points.at(-1);
+  const guide = el('span', { className: 'accuracy-guide', hidden: true });
+  guide.setAttribute('aria-hidden', 'true');
+  const dotNode = el('span', { className: 'accuracy-dot' });
+  dotNode.style.left = `${last.x}%`;
+  dotNode.style.top = `${last.y}%`;
+  dotNode.setAttribute('aria-hidden', 'true');
+  const tip = el('div', { className: 'accuracy-tip', hidden: true });
+  tip.setAttribute('aria-hidden', 'true');
+
+  const canvas = el('div', { className: 'accuracy-canvas' },
+    svg, ...isolated, ...overflows, guide, dotNode, tip);
+
+  const showAt = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const ratio = rect.width > 0 ? Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width)) : 1;
+    const targetX = ratio * 100;
+    let best = stats.points[0];
+    let bestDist = Math.abs(best.x - targetX);
+    for (let i = 1; i < stats.points.length; i += 1) {
+      const dist = Math.abs(stats.points[i].x - targetX);
+      if (dist < bestDist) {
+        best = stats.points[i];
+        bestDist = dist;
+      }
+    }
+    dotNode.style.left = `${best.x}%`;
+    dotNode.style.top = `${best.y}%`;
+    guide.style.left = `${best.x}%`;
+    guide.hidden = false;
+    tip.textContent = `${clock(best.time)} : ${accuracyErrorText(best.error)}`;
+    tip.hidden = false;
+    const half = tip.offsetWidth / 2;
+    const px = (best.x / 100) * rect.width;
+    const clamped = rect.width > 0 ? Math.min(Math.max(px, half), Math.max(half, rect.width - half)) : px;
+    tip.style.left = `${clamped}px`;
+  };
+  const reset = () => {
+    tip.hidden = true;
+    guide.hidden = true;
+    dotNode.style.left = `${last.x}%`;
+    dotNode.style.top = `${last.y}%`;
+  };
+  canvas.onpointerdown = showAt;
+  canvas.onpointermove = showAt;
+  canvas.onpointercancel = reset;
+  canvas.onpointerleave = (ev) => {
+    if (ev.pointerType !== 'touch') reset();
+  };
+
+  const yAxis = el('div', { className: 'accuracy-yaxis' },
+    el('span', { className: 'accuracy-tick top' }, '+300 m'),
+    el('span', { className: 'accuracy-tick mid' }, '0'),
+    el('span', { className: 'accuracy-tick bot' }, '−300 m'));
+  yAxis.setAttribute('aria-hidden', 'true');
+
+  const topCue = el('span', { className: 'accuracy-cue top' }, 'trop en avant ↑');
+  topCue.setAttribute('aria-hidden', 'true');
+  const botCue = el('span', { className: 'accuracy-cue bot' }, 'trop en arrière ↓');
+  botCue.setAttribute('aria-hidden', 'true');
+  const times = el('div', { className: 'accuracy-times' },
+    el('span', {}, clock(stats.start)),
+    el('span', {}, clock(stats.end)));
+  times.setAttribute('aria-hidden', 'true');
+
+  const plot = el('div', { className: 'accuracy-plot' }, topCue, yAxis, canvas, botCue, times);
+  plot.setAttribute('role', 'img');
+  plot.setAttribute('aria-label', `Écart en mètres sur ${minLabel}, moyenne ${meterLabel}`);
+  return plot;
+}
+
+function accuracyTable(points) {
+  const body = el('tbody', {}, ...[...points].reverse().map(({ time, error }) =>
+    el('tr', {}, el('td', {}, clock(time)), el('td', {}, accuracyErrorText(error)))));
+  const table = el('table', { className: 'accuracy-list' },
+    el('thead', {}, el('tr', {}, el('th', {}, 'Relevé'), el('th', {}, 'Écart'))),
+    body);
+  const details = detailsBlock('vehicle-accuracy-table', 'Voir les relevés',
+    el('div', { className: 'accuracy-scroll' }, table));
+  details.classList.add('accuracy-table');
+  return details;
+}
+
+/** Bloc replié par défaut montrant l'écart observé entre position prévue et relevé TaM. */
+function accuracyBlock(points) {
+  const stats = accuracyStats(points);
+  const children = stats
+    ? [
+        el('p', { className: 'accuracy-note' },
+          `Écart entre la position prévue et celle relevée ensuite par la TaM : ${stats.average} m en moyenne sur ${stats.minutes === 1 ? '1 minute' : `${stats.minutes} minutes`}.`),
+        accuracyPlot(stats),
+        accuracyTable(stats.points),
+      ]
+    : [
+        el('p', { className: 'accuracy-note' },
+          'Pas encore assez de relevés pour ce trajet. La courbe apparaît après quelques minutes.'),
+      ];
+  const details = detailsBlock('vehicle-accuracy', 'Précision de la position', ...children);
+  details.classList.add('accuracy');
+  const summaryNode = details.querySelector('summary');
+  summaryNode.prepend(icon(ACCURACY_ICON));
+  if (stats) summaryNode.append(el('span', { className: 'accuracy-avg' }, `${stats.average} m`));
+  return details;
+}
+
 /** Fiche d'un véhicule : identité, retard, affluence, événements, prochains arrêts, puis la rame. */
-export function renderVehicleSheet({ vehicle, line, officialLine, stops, stopsError, onClose }) {
+export function renderVehicleSheet({
+  vehicle, line, officialLine, stops, accuracy, stopsError, onClose,
+}) {
   if (!vehicle || !line) {
     return [
       el('div', { className: 'sheet-head' }, el('h2', {}, 'Véhicule'), closeButton(onClose)),
@@ -211,6 +416,7 @@ export function renderVehicleSheet({ vehicle, line, officialLine, stops, stopsEr
     blocks.push(el('p', { className: 'sheet-delay' }, delay));
   }
   blocks.push(originBlock(vehicle));
+  if (!stopsError) blocks.push(accuracyBlock(accuracy));
 
   if (vehicle.why) {
     const indexText = vehicle.why.traces ? 'indice < 1, plein à 100' : `indice ${vehicle.why.index}, plein à 100`;

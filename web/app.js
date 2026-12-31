@@ -530,21 +530,26 @@ async function renderPanel({ quiet = false, useCache = false } = {}) {
     const line = vehicle && state.lines.get(vehicle.line);
     const officialLine = vehicle && state.official.get(vehicle.line);
     let stops = null;
+    let accuracy = null;
     let stopsError = null;
     if (vehicle) {
       if (useCache && lastSheet?.type === 'vehicle' && lastSheet.id === vehicle.trip) {
-        ({ stops, stopsError } = lastSheet);
+        ({ stops, accuracy, stopsError } = lastSheet);
       } else {
         try {
-          ({ stops } = await api(`trips/${encodeURIComponent(vehicle.trip)}`));
+          const trip = await api(`trips/${encodeURIComponent(vehicle.trip)}`);
+          stops = trip.stops;
+          accuracy = trip.accuracy ?? [];
         } catch (error) {
           stopsError = error;
         }
         if (state.selection !== selection) return;
-        lastSheet = { type: 'vehicle', id: vehicle.trip, stops, stopsError };
+        lastSheet = { type: 'vehicle', id: vehicle.trip, stops, accuracy, stopsError };
       }
     }
-    const content = renderVehicleSheet({ vehicle, line, officialLine, stops, stopsError, onClose });
+    const content = renderVehicleSheet({
+      vehicle, line, officialLine, stops, accuracy, stopsError, onClose,
+    });
     mountPanel(panel, content, { quiet, isSheet: true });
     return;
   }

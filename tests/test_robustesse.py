@@ -389,6 +389,30 @@ def test_history_failure_does_not_stop_the_live_view(pg_url):  # noqa: F811
     with_collector(pg_url, answers, scenario)
 
 
+def test_accuracy_failure_does_not_stop_the_live_view(pg_url):  # noqa: F811
+    answers = {
+        sources.GTFS_URL: GTFS,
+        **tracks(),
+        sources.VEHICLES_URL: make_vehicle_pb(BASE, [{"id": "2001", "trip_id": "T1"}]),
+        sources.TRIP_UPDATES_URL: make_trip_update_pb(
+            BASE, [{"trip_id": "T1", "stops": [{"stop_id": "s1", "dep": BASE + 120}]}]
+        ),
+    }
+
+    async def scenario(col, pool, redis, clock):
+        assert await col.bootstrap()
+
+        def broken(*args):
+            raise RuntimeError("précision en panne")
+
+        col.accuracy.follow = broken
+        await col.tick_live()
+        assert await live.get(redis, "live:vehicles") is not None
+        assert await live.get_field(redis, "live:trips", "T1") is not None
+
+    with_collector(pg_url, answers, scenario)
+
+
 def test_only_a_refused_value_is_dropped_not_an_outage():
     saved = []
 

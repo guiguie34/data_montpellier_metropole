@@ -206,7 +206,8 @@ def test_api_all_routes_with_data_and_format_matches_legacy(pg_url, tmp_path):
                 # /api/trips/{id} : connu -> 200, inconnu -> 404.
                 trip_resp = await client.get("/api/trips/T1")
                 assert trip_resp.status_code == 200
-                assert set(trip_resp.json()) == {"stops"}
+                assert set(trip_resp.json()) == {"stops", "accuracy"}
+                assert trip_resp.json()["accuracy"] == []
                 assert (await client.get("/api/trips/INCONNU")).status_code == 404
 
                 # /api/alerts : 200.
@@ -415,5 +416,40 @@ def test_sante_reports_stale_positions_and_missing_backup(pg_url):
             assert (await client.get("/api/sante")).status_code == 503
             await check(True, True)
         await pool.close()
+
+    run_async(scenario())
+
+
+def test_api_trip_returns_accuracy_or_empty_list():
+    async def scenario():
+        r = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clock = FakeClock(float(BASE))
+        try:
+            await live.put_map(
+                r,
+                "live:trips",
+                {
+                    "T_ACC": {
+                        "stops": [{"name": "Comédie", "time": BASE + 120, "delay": 0}],
+                        "accuracy": [[BASE - 60, 18], [BASE - 30, -7]],
+                    },
+                    "T_OLD": {
+                        "stops": [{"name": "Gare", "time": BASE + 120, "delay": 0}],
+                    },
+                },
+            )
+            api_app = main.create_app(pool=None, redis=r, clock=clock)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=api_app), base_url="http://test"
+            ) as client:
+                with_acc = await client.get("/api/trips/T_ACC")
+                assert with_acc.status_code == 200
+                assert with_acc.json()["accuracy"] == [[BASE - 60, 18], [BASE - 30, -7]]
+
+                without_acc = await client.get("/api/trips/T_OLD")
+                assert without_acc.status_code == 200
+                assert without_acc.json()["accuracy"] == []
+        finally:
+            await r.aclose()
 
     run_async(scenario())
