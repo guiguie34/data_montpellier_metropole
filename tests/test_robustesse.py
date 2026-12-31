@@ -389,6 +389,55 @@ def test_history_failure_does_not_stop_the_live_view(pg_url):  # noqa: F811
     with_collector(pg_url, answers, scenario)
 
 
+def test_position_errors_go_from_the_live_view_to_the_database_once(pg_url):  # noqa: F811
+    updates = make_trip_update_pb(BASE, [{"trip_id": "T1", "stops": [{"stop_id": "s1", "dep": BASE + 120}]}])
+    answers = {
+        sources.GTFS_URL: GTFS,
+        **tracks(),
+        sources.VEHICLES_URL: make_vehicle_pb(BASE, [{"id": "2001", "trip_id": "T1"}]),
+        sources.TRIP_UPDATES_URL: updates,
+    }
+
+    async def scenario(col, pool, redis, clock):
+        assert await col.bootstrap()
+        await col.tick_live()
+        assert await pool.fetchval("SELECT count(*) FROM position_errors") == 0
+        # Le second relevé, puis le même encore : un seul écart enregistré.
+        answers[sources.VEHICLES_URL] = make_vehicle_pb(BASE + 30, [{"id": "2001", "trip_id": "T1"}])
+        for later in (30, 60):
+            clock.now = BASE + later
+            await col.tick_live()
+        [row] = await pool.fetch("SELECT * FROM position_errors")
+        [[_, error]] = (await live.get_field(redis, "live:trips", "T1"))["accuracy"]
+        assert (row["line_id"], row["learned"], row["points"], row["sum_m"]) == ("1", False, 1, error)
+
+    with_collector(pg_url, answers, scenario)
+
+
+def test_accuracy_failure_does_not_stop_the_live_view(pg_url):  # noqa: F811
+    answers = {
+        sources.GTFS_URL: GTFS,
+        **tracks(),
+        sources.VEHICLES_URL: make_vehicle_pb(BASE, [{"id": "2001", "trip_id": "T1"}]),
+        sources.TRIP_UPDATES_URL: make_trip_update_pb(
+            BASE, [{"trip_id": "T1", "stops": [{"stop_id": "s1", "dep": BASE + 120}]}]
+        ),
+    }
+
+    async def scenario(col, pool, redis, clock):
+        assert await col.bootstrap()
+
+        def broken(*args):
+            raise RuntimeError("précision en panne")
+
+        col.accuracy.follow = broken
+        await col.tick_live()
+        assert await live.get(redis, "live:vehicles") is not None
+        assert await live.get_field(redis, "live:trips", "T1") is not None
+
+    with_collector(pg_url, answers, scenario)
+
+
 def test_only_a_refused_value_is_dropped_not_an_outage():
     saved = []
 

@@ -90,11 +90,12 @@ def test_migrate_003_on_existing_001_002_and_replayed_twice(pg_url, tmp_path):
             await db.save_positions(pool, [(now, "INCONNU_1", "T1", "1", 43.6, 3.88, 90, 5.0)])
             await db.save_weather(pool, [(now, 25.0, 0.0, 15.0)])
 
-            # Applique 003 à 005 puis rejoue une seconde fois.
+            # Applique 003 à 006 puis rejoue une seconde fois.
             assert await db.migrate(pool) == [
                 "003_parameters.sql",
                 "004_bustram.sql",
                 "005_punctuality.sql",
+                "006_position_errors.sql",
             ]
             assert await db.migrate(pool) == []
 
@@ -139,8 +140,12 @@ def test_migrate_004_updates_existing_003_database_to_match_defaults(pg_url, tmp
             )
             assert before["length"] is None and before["livery"] is None
 
-            # Applique 004 et 005 sur la base existante, puis rejoue une seconde fois.
-            assert await db.migrate(pool) == ["004_bustram.sql", "005_punctuality.sql"]
+            # Applique 004 à 006 sur la base existante, puis rejoue une seconde fois.
+            assert await db.migrate(pool) == [
+                "004_bustram.sql",
+                "005_punctuality.sql",
+                "006_position_errors.sql",
+            ]
             assert await db.migrate(pool) == []
 
             now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)

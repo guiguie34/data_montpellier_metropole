@@ -5,13 +5,14 @@ import base64
 import gzip
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
 import stat
 import subprocess
 import zipfile
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 
 import asyncpg
@@ -366,24 +367,107 @@ def test_the_dashboard_account_sees_statistics_but_no_row(pg_url, monkeypatch): 
     monkeypatch.setattr(db, "MONITOR_ROLE", "transports_veille_essai")
 
     async def scenario(pool):
+        await db.save_position_errors(pool, [(date(2026, 6, 15), "1", True, 4, 120, 20, 3, 0)])
         for _ in range(2):
             await db.ensure_monitor_role(pool, PASSWORD)
         async with pool.acquire() as conn:
             tables = [r[0] for r in await conn.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")]
+            assert "position_errors" in tables
+            conn_limit = await conn.fetchval(
+                "SELECT rolconnlimit FROM pg_roles WHERE rolname = $1", db.MONITOR_ROLE
+            )
+            assert conn_limit >= 8
             await conn.execute(f"SET ROLE {db.MONITOR_ROLE}")
             try:
                 assert await conn.fetchval("SELECT count(*) FROM pg_stat_user_tables WHERE schemaname = 'public'")
                 assert await conn.fetchval("SELECT pg_database_size(current_database())") > 0
-                for query in [f'SELECT * FROM public."{t}"' for t in tables] + ["DELETE FROM public.documents"]:
+                assert await conn.fetchval("SELECT sum(points) FROM public.position_errors") == 4
+                forbidden = [f'SELECT * FROM public."{t}"' for t in tables if t != "position_errors"]
+                forbidden += [
+                    "DELETE FROM public.documents",
+                    "DELETE FROM public.position_errors",
+                    "UPDATE public.position_errors SET points = 1",
+                    "INSERT INTO public.position_errors VALUES ('2026-06-16', '1', true, 1, 0, 0, 1, 0)",
+                ]
+                for query in forbidden:
                     with pytest.raises(asyncpg.InsufficientPrivilegeError):
                         await conn.execute(query)
             finally:
                 await conn.execute("RESET ROLE")
+            assert not await conn.fetchval(
+                "SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = $1",
+                db.MONITOR_ROLE,
+            )
             await conn.execute(f"DROP OWNED BY {db.MONITOR_ROLE}; DROP ROLE {db.MONITOR_ROLE}")
         with pytest.raises(ValueError):
             await db.ensure_monitor_role(pool, "court")
 
     run_with_pool(pg_url, scenario)
+
+
+def _compose_prod_networks() -> tuple[dict[str, set[str]], dict[str, bool]]:
+    """Extrait les réseaux de chaque service et les réseaux internes dans compose.prod.yaml."""
+    lines = (main.ROOT / "compose.prod.yaml").read_text(encoding="utf-8").splitlines()
+    section = None
+    current = None
+    service_nets: dict[str, set[str]] = {}
+    internal_nets: dict[str, bool] = {}
+    for raw in lines:
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if indent == 0 and raw.endswith(":"):
+            section = raw[:-1]
+            current = None
+            continue
+        if indent == 2 and raw.strip().endswith(":"):
+            current = raw.strip()[:-1]
+            if section == "networks":
+                internal_nets[current] = False
+            continue
+        if section == "services" and current and indent == 4:
+            match = re.match(r"networks:\s*\[([^\]]+)\]", raw.strip())
+            if match:
+                service_nets[current] = {n.strip() for n in match.group(1).split(",") if n.strip()}
+        elif section == "networks" and current and indent == 4 and raw.strip() == "internal: true":
+            internal_nets[current] = True
+    return service_nets, internal_nets
+
+
+def test_grafana_is_isolated_from_donnees_and_provisioning_is_valid():
+    service_nets, internal_nets = _compose_prod_networks()
+    assert "donnees" not in service_nets["grafana"]
+    shared = service_nets["grafana"] & service_nets["postgres"]
+    assert shared == {"precision"}
+    assert internal_nets["precision"] is True
+    assert {svc for svc, nets in service_nets.items() if "precision" in nets} == {"postgres", "grafana"}
+    assert "precision" not in service_nets["redis"]
+
+    ds_text = (main.ROOT / "deploy" / "grafana" / "provisioning" / "datasources" / "postgres.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "uid: postgres" in ds_text
+    assert "user: transports_veille" in ds_text
+    assert "password: $VEILLE_PASSWORD" in ds_text
+    assert "maxOpenConns: 3" in ds_text
+
+    dashboard = json.loads(
+        (main.ROOT / "deploy" / "grafana" / "provisioning" / "dashboards" / "precision.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert dashboard["title"] == "Précision des positions"
+    queries = [
+        target["rawSql"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", ())
+        if "rawSql" in target
+    ]
+    assert len(queries) == 5
+    for sql in queries:
+        assert "position_errors" in sql
+        assert "NULLIF(SUM(" in sql
+        assert "AVG(" not in sql.upper()
 
 
 # Mots de passe
