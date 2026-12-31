@@ -54,17 +54,18 @@
 small.late, .late { color: var(--late); }
 small.good, .good { color: var(--good); }
 
-/* Précision de la position prévue : courbe ±300 m et tableau repliable. */
-.panel .accuracy { margin-top: 0; }
-.accuracy.toggle-details > summary {
-  gap: 8px; min-height: 40px; font-size: 14px; text-decoration: none;
+/* Position affichée : son origine, son écart moyen, puis la courbe ±300 m et le tableau repliable. */
+.panel .position { margin-top: 0; }
+.position.toggle-details > summary {
+  gap: 8px; min-height: 40px; font-size: 14px; text-decoration: none; white-space: nowrap;
 }
-.accuracy > summary svg {
+.position > summary svg {
   flex: none; width: 16px; height: 16px; fill: none;
   stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
 }
-.accuracy-avg { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.accuracy-note { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
+.position > p { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
+.accuracy-avg { margin-left: auto; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.position > summary:has(.accuracy-avg)::after { margin-left: 4px; }
 
 .accuracy-plot {
   display: grid; grid-template-columns: auto 1fr; column-gap: 8px;
