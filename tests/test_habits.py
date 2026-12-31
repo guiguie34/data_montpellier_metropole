@@ -83,6 +83,21 @@ def test_still_time_grows_until_the_tram_moves():
     assert habits.still("T", 200, 90) == 0
 
 
+def test_both_laps_of_a_loop_share_their_examples():
+    square = [[3.80, 43.60], [3.81, 43.60], [3.81, 43.61], [3.80, 43.61], [3.80, 43.60]]
+    loop = SimpleNamespace(path_index=0, backwards=False, track=Track(square, closed=True), stops=[("A", 0)])
+    track, key = loop.track, track_key("4", loop)
+    rows = []
+    for i in range(20):  # à 10 m/s, de part et d'autre du raccord
+        for t in range(0, 121, 10):
+            lon, lat = track.point(track.lap - 300 + 10 * t)
+            rows.append((f"T{i}", "2001", 1000 * i + t, lat, lon, 10))
+    habits = Habits([learn(sorted(rows), {f"T{i}": ("4", loop) for i in range(20)})])
+    for distance in (200, track.lap - 200, track.lap - 1, track.lap + 1):
+        first, second = (habits.advances(key, track.place(d), 10, 0) for d in (distance, distance + track.lap))
+        assert first == pytest.approx(second, abs=0.1) and first[2] == pytest.approx(100, abs=2)
+
+
 def test_move_follows_the_learned_advance():
     move = Move(ROUTE, 100, 1000, [(1000, 1060, 100, 900, False, True)])
     assert move.sample(1000)["learned"] is False

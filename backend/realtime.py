@@ -174,7 +174,8 @@ def movement(v, trip_update, network: Network, dwell_of=None, habits=None) -> Mo
         try:
             still = habits.still(v.trip.trip_id, move.distance, v.timestamp)
             key = track_key(trip.line_id, trip.route)
-            move.advances = habits.advances(key, move.distance, v.position.speed, still)
+            place = trip.route.track.place(move.distance)
+            move.advances = habits.advances(key, place, v.position.speed, still)
             # Au terminus de départ, l'heure prévue renseigne mieux que la durée de l'arrêt.
             has_left = move.distance > trip.route.stops[0][1] + AT_STOP_M
             move.is_held = has_left and still >= HOLD_S and v.position.speed < MOVING_SPEED

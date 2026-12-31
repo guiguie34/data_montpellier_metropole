@@ -54,6 +54,11 @@ class Track:
             dx, dy = _meters(lon1, lat1, lon2, lat2)
             self.starts.append(self.starts[-1] + math.hypot(dx, dy))
         self.length = self.starts[-1]
+        self.lap = self.starts[len(points)] if closed else None  # un tour, sur une boucle
+
+    def place(self, distance: float) -> float:
+        """Distance depuis le début de la voie, quel que soit le tour sur une boucle."""
+        return distance % self.lap if self.lap else distance
 
     def point(self, distance: float) -> tuple:
         """Longitude et latitude à une distance donnée."""
