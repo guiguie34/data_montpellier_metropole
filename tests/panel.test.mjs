@@ -137,10 +137,10 @@ test('un seul bloc réunit l’origine de la position et sa précision', () => {
       vehicle, line, officialLine: line, stops: [], accuracy: [[t0, 10], [t0 + 30, -5]], stopsError: null, onClose: () => {},
     });
     const accBlock = position(few);
-    assert.match(accBlock.text, /Dernier relevé de la TaM/);
+    assert.match(accBlock.text, /Relevé TaM de/);
     assert.equal(accBlock.open, false);
     assert.equal(accBlock.querySelector('.accuracy-avg'), null);
-    assert.match(accBlock.text, /Pas encore assez de relevés/);
+    assert.match(accBlock.text, /Courbe de précision dans quelques minutes/);
 
     // Véhicule sans trajectoire prévue : aucune courbe à promettre.
     const untracked = renderVehicleSheet({
@@ -149,7 +149,7 @@ test('un seul bloc réunit l’origine de la position et sa précision', () => {
     assert.match(position(untracked).text, /Position de la TaM/);
     assert.doesNotMatch(position(untracked).text, /précision|Écart/);
 
-    // 5 points sur 1 minute avec dépassement > 300 m : moyenne, singulier « 1 minute », triangle et vraie valeur dans le tableau.
+    // 5 points sur 1 minute avec dépassement > 300 m : moyenne, durée, triangle et vraie valeur dans le tableau.
     const pts = [[t0, 420], [t0 + 15, 0], [t0 + 30, -20], [t0 + 45, 10], [t0 + 60, -10]];
     const full = renderVehicleSheet({
       vehicle, line, officialLine: line, stops: [], accuracy: pts, stopsError: null, onClose: () => {},
@@ -157,7 +157,7 @@ test('un seul bloc réunit l’origine de la position et sa précision', () => {
     const block = position(full);
     assert.match(block.text, /Position apprise/);
     assert.equal(block.querySelector('.accuracy-avg').text, '92 m d’écart');
-    assert.match(block.text, /92 m en moyenne sur 1 minute\./);
+    assert.match(block.text, /sur 1 min\./);
     assert.ok(block.querySelector('.accuracy-out'));
     assert.ok(block.querySelector('.accuracy-plot').getAttribute('aria-label'));
     assert.match(block.querySelector('.accuracy-table').text, /420 m trop en avant/);

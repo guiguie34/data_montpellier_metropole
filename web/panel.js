@@ -151,17 +151,17 @@ const ORIGINS = {
   learned: {
     label: 'Position apprise',
     icon: 'M2 13C6 13 6 4 14 4M2 13h.01M7 8.5h.01M14 4h.01',
-    text: 'Depuis, il avance à l’écran comme ceux passés au même endroit ces derniers jours.',
+    text: 'prolongé d’après les passages des derniers jours.',
   },
   forecast: {
     label: 'Position estimée',
     icon: 'M8 2a6 6 0 1 0 0 12A6 6 0 1 0 8 2M8 5v3l2 1.5',
-    text: 'Depuis, il avance à l’écran d’après les heures de passage prévues par la TaM.',
+    text: 'prolongé d’après les horaires prévus.',
   },
   reported: {
     label: 'Position de la TaM',
     icon: 'M8 7v7M8 7h.01M5 10a4 4 0 0 1 0-6M11 10a4 4 0 0 0 0-6',
-    text: 'Il est affiché à cet endroit précis, sans estimation, jusqu’au prochain relevé.',
+    text: 'affiché tel quel.',
   },
 };
 
@@ -362,11 +362,10 @@ function accuracyTable(points) {
 /** Courbe de l'écart entre position prévue et relevé suivant, ou patience s'il y a trop peu de relevés. */
 function accuracyParts(stats) {
   if (!stats) {
-    return [el('p', {}, 'Pas encore assez de relevés pour mesurer la précision. La courbe apparaît après quelques minutes.')];
+    return [el('p', {}, 'Courbe de précision dans quelques minutes.')];
   }
   return [
-    el('p', {},
-      `Écart entre la position prévue et celle relevée ensuite par la TaM : ${stats.average} m en moyenne sur ${stats.minutes === 1 ? '1 minute' : `${stats.minutes} minutes`}.`),
+    el('p', {}, `Écart avec les relevés suivants, sur ${stats.minutes} min.`),
     accuracyPlot(stats),
     accuracyTable(stats.points),
   ];
@@ -377,7 +376,7 @@ function positionBlock(vehicle, points) {
   const origin = ORIGINS[originOf(vehicle)];
   const stats = points && accuracyStats(points);
   const details = detailsBlock('vehicle-position', origin.label,
-    el('p', {}, `Dernier relevé de la TaM à ${clock(vehicle.time)}. ${origin.text}`),
+    el('p', {}, `Relevé TaM de ${clock(vehicle.time)}, ${origin.text}`),
     ...(points ? accuracyParts(stats) : []));
   details.classList.add('position');
   const summaryNode = details.querySelector('summary');
