@@ -170,7 +170,7 @@ async def ensure_partitions(pool: asyncpg.Pool, day: date) -> None:
 async def purge(
     pool: asyncpg.Pool,
     today: date,
-    positions_days: int = 14,
+    positions_days: int = 30,
     runs_days: int = 30,
     trains_days: int = 90,
 ) -> None:
