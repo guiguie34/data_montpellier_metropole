@@ -10,6 +10,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 from .fleet import model_of
 from .gtfs import Network
 from .habits import Habits, track_key
+from .junctions import give_way
 from .motion import AT_STOP_M, DEFAULT_DWELL_S, Move, foresee, take_turns
 
 log = logging.getLogger(__name__)
@@ -128,7 +129,9 @@ def vehicles(
         )
     if habits:
         habits.forget_others({vehicle["trip"] for vehicle in result})
-    take_turns([move for move in moves if move], now)
+    known = [move for move in moves if move]
+    give_way(known, now)
+    take_turns(known, now)
     for vehicle, move in zip(result, moves):
         vehicle["motion"] = move and move.sample(now)
     return result

@@ -59,6 +59,8 @@ décrites par le fichier Bustram (`bustram.json`) sont exposées comme `mode: "t
 (avec la précision de tracé des trams, mais sans attente sur voie unique). Pour les trams, là où les deux
 tracés se confondent (voie unique vers Jacou, Saint-Jean-de-Védas, Juvignac, Lattes et Pérols), deux rames
 opposées passent à tour de rôle : la seconde attend à l'entrée, comme l'impose la signalisation.
+Aux aiguillages, repérés sur les tracés (`backend/junctions.py`), le premier tram arrivé passe et l'autre
+attend au quai précédent ou un peu avant ; à Moularès, la 4 qui remonte passe avant les 1 et 3.
 
 ### Fréquences du collecteur
 
@@ -164,6 +166,7 @@ dernier instantané connu.
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
+| `backend/junctions.py` | Aiguillages : où deux voies se rejoignent ou se croisent, et qui y attend |
 | `backend/habits.py` | Avance habituelle d'un tram, d'après les 15 situations passées les plus proches |
 | `backend/ridership.py` | Demande de voyageurs selon l'heure et le jour |
 | `backend/context.py` | Effet des trains, des événements et de la météo |

@@ -44,6 +44,7 @@ class Track:
 
     wrong_way = False  # l'autre voie est à droite : ce sens-là roule sur l'autre
     singles = ()  # voies uniques, dans l'ordre du parcours
+    junctions = ()  # aiguillages : [(distance, autre voie, distance sur l'autre voie)]
 
     def __init__(self, points: list, closed: bool = False):
         # Sur une boucle, la voie est doublée pour qu'une course puisse passer le raccord.
