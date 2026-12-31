@@ -121,8 +121,19 @@ def learn(positions: list, routes: dict) -> dict:
         places = dict(zip(unique, project_all(track, np.array(unique))))
         rows = [e for trip in trips for run in _runs(trip, places) for e in _examples(run)]
         if rows:
-            result[key] = np.array(rows, dtype=np.float32)
+            result[key] = _on_one_lap(np.array(rows, dtype=np.float32), track)
     return result
+
+
+def _on_one_lap(rows: np.ndarray, track: Track) -> np.ndarray:
+    """Une boucle est doublée : ses deux tours sont le même endroit, donc les mêmes exemples."""
+    if not track.lap:
+        return rows
+    rows[:, 0] %= track.lap
+    # Les abords du raccord sont répétés de l'autre côté, pour garder tous leurs voisins.
+    before, after = rows[rows[:, 0] > track.lap - WINDOW_M], rows[rows[:, 0] < WINDOW_M]
+    shift = np.array([track.lap, 0, 0, 0, 0], dtype=np.float32)
+    return np.concatenate([before - shift, rows, after + shift])
 
 
 class Habits:
@@ -151,7 +162,10 @@ class Habits:
         self._since = {trip: known for trip, known in self._since.items() if trip in trip_ids}
 
     def advances(self, key: tuple, distance: float, speed: float, still: float) -> list | None:
-        """Avance prévue toutes les STEP_S secondes, ou None si trop peu de trams se ressemblent."""
+        """Avance prévue toutes les STEP_S secondes, ou None si trop peu de trams se ressemblent.
+
+        `distance` : endroit de la voie, ramené à un seul tour sur une boucle (`Track.place`).
+        """
         if key not in self.tracks or not math.isfinite(speed):
             return None
         rows = self.tracks[key]
