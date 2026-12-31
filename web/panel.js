@@ -151,7 +151,7 @@ const ORIGINS = {
   learned: {
     label: 'Position apprise',
     icon: 'M2 13C6 13 6 4 14 4M2 13h.01M7 8.5h.01M14 4h.01',
-    text: 'prolongé d’après les passages des derniers jours.',
+    text: 'prolongé d’après les passages similaires des derniers jours.',
   },
   forecast: {
     label: 'Position estimée',
