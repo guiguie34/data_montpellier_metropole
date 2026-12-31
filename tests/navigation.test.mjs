@@ -435,3 +435,17 @@ test('le programme de chaque vue est lisible par le navigateur', () => {
     assert.equal(check.status, 0, `${path} : ${check.stderr}`);
   }
 });
+
+test('le logo : chaque image citée existe, celles du menu restent disponibles hors ligne', () => {
+  const pages = ['', 'relief/', 'elastique/', 'ponctualite/', 'maquette/', 'a-propos/', 'mentions-legales/'];
+  for (const page of pages) {
+    const html = read(`${page}index.html`);
+    const icons = [...html.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="(?:\.\.\/)?(icons\/[^"]+)"/g)].map((m) => m[1]);
+    assert.ok(icons.includes('icons/onglet.svg'), page);
+    for (const icon of icons) assert.ok(read(icon).length > 0, icon);
+  }
+  const worker = read('sw.js');
+  const menu = [...read('views.css').matchAll(/url\((icons\/[^)]+)\)/g)].map((m) => m[1]);
+  assert.equal(menu.length, 2);
+  for (const icon of [...menu, 'icons/onglet.svg']) assert.ok(worker.includes(`'${icon}'`), icon);
+});
