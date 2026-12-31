@@ -113,43 +113,50 @@ test('moyenne réelle, seuil de 5 points, dépassement ±300 et coupure de la co
   assert.equal(d.match(/M/g)?.length, 2);
 });
 
-test('la fiche place le bloc précision après l’origine et le masque en cas d’erreur', () => {
+test('un seul bloc réunit l’origine de la position et sa précision', () => {
   const line = { id: '1', name: '1', longName: 'Mosson - Odysseum', color: '#005ca9', textColor: '#fff', mode: 'tram' };
   const vehicle = { id: '2001', headsign: 'Odysseum', time: 1_800_000_120, delay: 0, follower: {}, motion: { learned: true } };
   const t0 = 1_800_000_000;
+  const position = (blocks) => {
+    const found = blocks.filter((b) => /^vehicle-(position|origin|accuracy)$/.test(b.dataset?.key));
+    assert.equal(found.length, 1);
+    return found[0];
+  };
 
   withFakeDom(() => {
-    // Requête en erreur : aucun bloc de précision.
+    // Requête en erreur : l'origine seule, sans promettre de courbe.
     const onError = renderVehicleSheet({
       vehicle, line, officialLine: line, stops: null, accuracy: null, stopsError: { status: 500 }, onClose: () => {},
     });
-    assert.equal(onError.some((b) => b.dataset?.key === 'vehicle-accuracy'), false);
+    const bare = position(onError);
+    assert.match(bare.text, /Position apprise/);
+    assert.doesNotMatch(bare.text, /précision|Écart/);
 
-    // Moins de 5 points : bloc présent juste après originBlock, sans moyenne, avec le texte d'attente.
+    // Moins de 5 points : l'origine, sans moyenne, avec le texte d'attente.
     const few = renderVehicleSheet({
       vehicle, line, officialLine: line, stops: [], accuracy: [[t0, 10], [t0 + 30, -5]], stopsError: null, onClose: () => {},
     });
-    const originIdx = few.findIndex((b) => b.dataset?.key === 'vehicle-origin');
-    const accBlock = few[originIdx + 1];
-    assert.equal(accBlock.dataset.key, 'vehicle-accuracy');
+    const accBlock = position(few);
+    assert.match(accBlock.text, /Dernier relevé de la TaM/);
     assert.equal(accBlock.open, false);
     assert.equal(accBlock.querySelector('.accuracy-avg'), null);
-    assert.match(accBlock.text, /Pas encore assez de relevés pour ce trajet/);
+    assert.match(accBlock.text, /Pas encore assez de relevés/);
 
     // Véhicule sans trajectoire prévue : aucune courbe à promettre.
     const untracked = renderVehicleSheet({
       vehicle: { ...vehicle, follower: null, motion: null }, line, officialLine: line, stops: [], accuracy: [], stopsError: null, onClose: () => {},
     });
-    assert.equal(untracked.some((b) => b.dataset?.key === 'vehicle-accuracy'), false);
+    assert.match(position(untracked).text, /Position de la TaM/);
+    assert.doesNotMatch(position(untracked).text, /précision|Écart/);
 
     // 5 points sur 1 minute avec dépassement > 300 m : moyenne, singulier « 1 minute », triangle et vraie valeur dans le tableau.
     const pts = [[t0, 420], [t0 + 15, 0], [t0 + 30, -20], [t0 + 45, 10], [t0 + 60, -10]];
     const full = renderVehicleSheet({
       vehicle, line, officialLine: line, stops: [], accuracy: pts, stopsError: null, onClose: () => {},
     });
-    const block = full.find((b) => b.dataset?.key === 'vehicle-accuracy');
-    assert.ok(block);
-    assert.equal(block.querySelector('.accuracy-avg').text, '92 m');
+    const block = position(full);
+    assert.match(block.text, /Position apprise/);
+    assert.equal(block.querySelector('.accuracy-avg').text, '92 m d’écart');
     assert.match(block.text, /92 m en moyenne sur 1 minute\./);
     assert.ok(block.querySelector('.accuracy-out'));
     assert.ok(block.querySelector('.accuracy-plot').getAttribute('aria-label'));

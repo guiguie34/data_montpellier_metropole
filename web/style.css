@@ -197,17 +197,6 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
 .panel .toggle-details > summary::after { margin-left: auto; }
 .panel .model { margin-top: 4px; }
 
-/* Origine de la position : une ligne discrète sous le retard. */
-.panel .origin { margin-top: 0; color: var(--muted); font-size: 13px; }
-.panel .origin > summary { justify-content: flex-start; gap: 6px; font-size: 13px; text-decoration: none; }
-.panel .origin > summary:hover { color: var(--text); }
-.panel .origin > summary::after { margin-left: 2px; }
-.origin svg {
-  flex: none; width: 16px; height: 16px; fill: none;
-  stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
-}
-.origin p { margin: 0 0 8px; }
-
 .badge-hit {
   display: inline-grid; place-items: center;
   min-width: 44px; min-height: 44px; padding: 0; border: 0; background: none;

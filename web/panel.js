@@ -8,7 +8,6 @@ const LEVEL = { low: 'faible', medium: 'moyenne', high: 'forte' };
 const ACCURACY_MIN_POINTS = 5;
 const ACCURACY_LIMIT_M = 300;
 const ACCURACY_GAP_S = 100;
-const ACCURACY_ICON = 'M1.5 8H4l2-5 3.5 10 2-5h3';
 
 /** Pastille ronde (ou pilule pour les noms longs de bus). */
 export function dot(line) {
@@ -182,16 +181,6 @@ function icon(path) {
   const svg = svgEl('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' });
   svg.append(svgEl('path', { d: path }));
   return svg;
-}
-
-/** Icône et origine de la position ; l'explication se déplie, au doigt comme à la souris. */
-function originBlock(vehicle) {
-  const origin = ORIGINS[originOf(vehicle)];
-  const details = detailsBlock('vehicle-origin', origin.label,
-    el('p', {}, `Dernier relevé de la TaM à ${clock(vehicle.time)}. ${origin.text}`));
-  details.classList.add('origin');
-  details.querySelector('summary').prepend(icon(origin.icon));
-  return details;
 }
 
 /** Écart exprimé en toutes lettres pour l'infobulle et le tableau des relevés. */
@@ -370,25 +359,30 @@ function accuracyTable(points) {
   return details;
 }
 
-/** Bloc replié par défaut montrant l'écart observé entre position prévue et relevé TaM. */
-function accuracyBlock(points) {
-  const stats = accuracyStats(points);
-  const children = stats
-    ? [
-        el('p', { className: 'accuracy-note' },
-          `Écart entre la position prévue et celle relevée ensuite par la TaM : ${stats.average} m en moyenne sur ${stats.minutes === 1 ? '1 minute' : `${stats.minutes} minutes`}.`),
-        accuracyPlot(stats),
-        accuracyTable(stats.points),
-      ]
-    : [
-        el('p', { className: 'accuracy-note' },
-          'Pas encore assez de relevés pour ce trajet. La courbe apparaît après quelques minutes.'),
-      ];
-  const details = detailsBlock('vehicle-accuracy', 'Précision de la position', ...children);
-  details.classList.add('accuracy');
+/** Courbe de l'écart entre position prévue et relevé suivant, ou patience s'il y a trop peu de relevés. */
+function accuracyParts(stats) {
+  if (!stats) {
+    return [el('p', {}, 'Pas encore assez de relevés pour mesurer la précision. La courbe apparaît après quelques minutes.')];
+  }
+  return [
+    el('p', {},
+      `Écart entre la position prévue et celle relevée ensuite par la TaM : ${stats.average} m en moyenne sur ${stats.minutes === 1 ? '1 minute' : `${stats.minutes} minutes`}.`),
+    accuracyPlot(stats),
+    accuracyTable(stats.points),
+  ];
+}
+
+/** Bloc replié : d'où vient la position affichée et, si `points` est fourni, à quel point elle est juste. */
+function positionBlock(vehicle, points) {
+  const origin = ORIGINS[originOf(vehicle)];
+  const stats = points && accuracyStats(points);
+  const details = detailsBlock('vehicle-position', origin.label,
+    el('p', {}, `Dernier relevé de la TaM à ${clock(vehicle.time)}. ${origin.text}`),
+    ...(points ? accuracyParts(stats) : []));
+  details.classList.add('position');
   const summaryNode = details.querySelector('summary');
-  summaryNode.prepend(icon(ACCURACY_ICON));
-  if (stats) summaryNode.append(el('span', { className: 'accuracy-avg' }, `${stats.average} m`));
+  summaryNode.prepend(icon(origin.icon));
+  if (stats) summaryNode.append(el('span', { className: 'accuracy-avg' }, `${stats.average} m d’écart`));
   return details;
 }
 
@@ -415,9 +409,9 @@ export function renderVehicleSheet({
     delay.textContent = delay.textContent.replace(/^./, (c) => c.toUpperCase());
     blocks.push(el('p', { className: 'sheet-delay' }, delay));
   }
-  blocks.push(originBlock(vehicle));
   // Sans mouvement prévu (véhicule hors tracé), il n'y a rien à comparer.
-  if (!stopsError && (vehicle.motion || accuracy?.length)) blocks.push(accuracyBlock(accuracy));
+  const comparable = !stopsError && (vehicle.motion || accuracy?.length);
+  blocks.push(positionBlock(vehicle, comparable ? accuracy ?? [] : null));
 
   if (vehicle.why) {
     const indexText = vehicle.why.traces ? 'indice < 1, plein à 100' : `indice ${vehicle.why.index}, plein à 100`;
