@@ -372,13 +372,14 @@ function accuracyParts(stats) {
 }
 
 /** Bloc replié : d'où vient la position affichée et, si `points` est fourni, à quel point elle est juste. */
-function positionBlock(vehicle, points) {
+function positionBlock(vehicle, line, points) {
   const origin = ORIGINS[originOf(vehicle)];
   const stats = points && accuracyStats(points);
   const details = detailsBlock('vehicle-position', origin.label,
     el('p', {}, `Relevé TaM de ${clock(vehicle.time)}, ${origin.text}`),
     ...(points ? accuracyParts(stats) : []));
   details.classList.add('position');
+  details.style.setProperty('--curve', line.color);
   const summaryNode = details.querySelector('summary');
   summaryNode.prepend(icon(origin.icon));
   if (stats) summaryNode.append(el('span', { className: 'accuracy-avg' }, `${stats.average} m d’écart`));
@@ -462,7 +463,7 @@ export function renderVehicleSheet({
   }
   // Sans mouvement prévu (véhicule hors tracé), il n'y a rien à comparer.
   const comparable = !stopsError && (vehicle.motion || accuracy?.length);
-  blocks.push(positionBlock(vehicle, comparable ? accuracy ?? [] : null));
+  blocks.push(positionBlock(vehicle, line, comparable ? accuracy ?? [] : null));
   const info = detailsBlock(
     'vehicle-info',
     isBus(officialLine) ? 'Le bus' : 'La rame',

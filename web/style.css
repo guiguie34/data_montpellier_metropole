@@ -189,7 +189,6 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
 .tile > small { display: block; font-size: 13px; color: var(--muted); }
 .tile strong { display: block; font-size: 17px; line-height: 1.25; font-weight: 640; }
 .tile .big { margin-top: 2px; font-size: 26px; }
-.tile .big.word { font-size: 20px; }
 .tile .bar { margin: 10px 0 6px; }
 
 .route, .route ol { margin: 0; padding: 0; list-style: none; }

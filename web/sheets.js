@@ -32,7 +32,7 @@ export const clock = (seconds) =>
 
 export function waiting(seconds) {
   const minutes = Math.floor((seconds - today.now()) / 60);
-  if (minutes < 1) return 'proche';
+  if (minutes < 1) return '< 1 min';
   return minutes < 60 ? `${minutes} min` : clock(seconds);
 }
 
@@ -47,11 +47,21 @@ export function delayText(delay) {
 const CROWDING = { low: ['faible', 1], medium: ['moyenne', 2], high: ['forte', 3] };
 
 /** Jauge à trois barres ; le niveau est aussi écrit, pour ne pas dépendre de la couleur. */
-export function crowdingGauge(level, detail) {
+export function crowdingGauge(level) {
   if (!level) return null;
-  const [text, count] = CROWDING[level];
-  const bars = [1, 2, 3].map((i) => el('i', { className: i <= count ? 'on' : '' }));
-  return el('span', { className: `crowding ${level}` }, ...bars, detail ? `${text} · ${detail}` : text);
+  return el('span', { className: `crowding ${level}` }, ...bars(level), CROWDING[level][0]);
+}
+
+const bars = (level) => [1, 2, 3].map((i) => el('i', { className: i <= CROWDING[level][1] ? 'on' : '' }));
+
+/** Jauge sans le niveau écrit, pour en tenir deux sur une ligne : « Rame ▮▯▯ ». */
+function shortGauge(name, level) {
+  if (!level) return null;
+  const text = `${name} : affluence ${CROWDING[level][0]}`;
+  const gauge = el('span', { className: `crowding short ${level}`, title: text }, name, ...bars(level));
+  gauge.setAttribute('role', 'img');
+  gauge.setAttribute('aria-label', text);
+  return gauge;
 }
 
 // ---------- Explication de l'affluence ----------
@@ -179,39 +189,43 @@ export function directions({ departures, platforms }) {
   return { rows, others: platforms.filter((p) => !used.has(p)) };
 }
 
-/** Départs suivants, en une courte ligne : « puis 11, 20 min ». */
+/** Départs suivants, en une courte ligne : « puis 11, 20 min », ou l'heure si le prochain est à plus d'une heure. */
 export function following(departures) {
   const next = departures.slice(1, 3).map((d) => waiting(d.time));
   if (!next.length) return null;
-  const joined = next.join(', ');
-  return `puis ${next.every((t) => t.endsWith(' min')) ? `${joined.replaceAll(' min', '')} min` : joined}`;
+  const soon = next.filter((text) => text.endsWith(' min'));
+  return soon.length ? `puis ${soon.join(', ').replaceAll(' min', '')} min` : `puis ${next[0]}`;
 }
 
-/** Attente en gros chiffres ; « proche » et les heures restent en un seul mot. */
+/** Attente en gros chiffres ; au-delà d'une heure, l'heure de passage. */
 export function bigWait(time) {
   const text = waiting(time);
-  const minutes = text.match(/^(\d+) min$/);
+  const minutes = text.match(/^(.+) min$/);
   return minutes
     ? el('b', { className: 'big' }, minutes[1], el('small', {}, ' min'))
-    : el('b', { className: 'big word' }, text);
+    : el('b', { className: 'big' }, text);
 }
 
 /** Une destination : le prochain départ en gros ; déplié, tous les départs et le quai. */
 function directionRow({ key, line: lineId, headsign, departures, platforms }, line, onSelectLine) {
   const [first] = departures;
-  const unit = isBus(line) ? 'bus' : 'rame';
+  // Deux quais pour une même destination : le plus chargé des deux.
+  const quay = platforms.map((p) => p.crowding).sort((a, b) => CROWDING[b][1] - CROWDING[a][1])[0];
+  const onTime = Math.abs(Math.round((first.delay ?? 0) / 60)) < 2;
   const id = `direction ${key}`;
   const details = el('details', { className: 'explained direction', open: today.open.has(id) },
     el('summary', {},
       badge(line),
       el('span', { className: 'label' }, headsign ?? line.longName,
-        el('span', { className: 'state' }, crowdingGauge(first.crowding), delayText(first.delay))),
+        el('span', { className: 'state' },
+          shortGauge(isBus(line) ? 'Bus' : 'Rame', first.crowding), shortGauge('Quai', quay),
+          !onTime && delayText(first.delay))),
       el('span', { className: 'when' }, bigWait(first.time), el('small', {}, following(departures)))),
     el('div', { className: 'direction-body' },
-      el('ul', {}, ...departures.map(({ time, crowding, length, delay }) =>
+      el('ul', {}, ...departures.map(({ time, crowding, delay }) =>
         el('li', {},
           el('span', { className: 'hour' }, clock(time)),
-          el('span', { className: 'label' }, crowdingGauge(crowding, length && `${unit} de ${meters(length)}`)),
+          el('span', { className: 'label' }, crowdingGauge(crowding)),
           delayText(delay)))),
       ...platforms.map((p) => platformRow(p, line, el('span', { className: 'label' }, 'Affluence du quai'))),
       onSelectLine && el('button', { type: 'button', className: 'line-link', onclick: () => onSelectLine(lineId) },

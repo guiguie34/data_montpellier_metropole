@@ -61,6 +61,8 @@ test('les départs suivants tiennent en une ligne', () => {
   const inMinutes = (...list) => list.map((m) => ({ time: 1_800_000_000 + m * 60 }));
   assert.equal(following(inMinutes(3)), null);
   assert.equal(following(inMinutes(3, 11, 20, 31)), 'puis 11, 20 min');
-  assert.match(following(inMinutes(3, 11, 75)), /^puis 11 min, \d\d:\d\d$/);
+  assert.equal(following(inMinutes(0, 0, 9)), 'puis < 1, 9 min');
+  assert.equal(following(inMinutes(3, 11, 75)), 'puis 11 min');
+  assert.match(following(inMinutes(3, 75, 90)), /^puis \d\d:\d\d$/);
   today.now = now;
 });
