@@ -126,15 +126,18 @@ position comparée 15 à 90 s après le relevé :
 
 | Bus | Écart médian | Écart moyen |
 | --- | --- | --- |
-| Figé au dernier relevé | 301 m | 350 m |
-| Vitesse constante | 112 m | 182 m |
-| Apprentissage | 42 m | 74 m |
+| Figé au dernier relevé | 261 m | 295 m |
+| Vitesse constante | 121 m | 171 m |
+| Apprentissage | 42 m | 71 m |
 
 La même journée rejouée avec le code du collecteur, chaque relevé étant comparé au suivant (30 s en général), donne un
 écart médian de 28 m contre 141 m pour un bus figé, et un écart moyen de 56 m contre 161 m.
 
 Les relevés hors tracé (6 %) et les sauts impossibles en sont exclus. Dans le même essai, l'écart médian des trams est de
 18 m.
+
+Privilégier les passages vus à la même heure a été essayé, de 15 minutes à 3 heures d'écart : gain d'un mètre au plus, le
+soir, et perte en dessous d'une heure. À refaire après la rentrée, avec de vrais bouchons.
 
 ### Limites connues
 
