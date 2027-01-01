@@ -55,8 +55,7 @@ comprend, ce que la carte ne permet pas. Seuls les prochains passages sont ajout
   l'autre y ajoute son numéro. La carte ne connaît que les numéros : `/arret/41131/` renvoie vers `/arret/corum/`.
 - Une ligne sans départ ce jour-là (Amigo un lundi, par exemple) garde sa page, qui le dit.
 - La ponctualité est la part des passages entre une minute d'avance et trois minutes de retard, tous types de jour
-  réunis. Elle n'apparaît qu'à partir de 30 mesures, et jamais pour les bus,
-  dont les retards habituels ne sont pas calculés.
+  réunis. Elle n'apparaît qu'à partir de 30 mesures.
 - Le service worker ne les garde pas : elles seraient fausses dès le lendemain.
 
 La carte s'ouvre aussi sur une ligne : `/?ligne=3`.
@@ -93,14 +92,14 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
 
 ## La ponctualité
 
-`/ponctualite/` montre, pour un arrêt, une ligne de tram ou de Bustram, une direction et un type de jour,
-à quelle heure la rame passe habituellement par rapport à l'horaire prévu (`/api/punctuality/{station_id}`).
+`/ponctualite/` montre, pour un arrêt, une ligne de tram ou de bus, une direction et un type de jour,
+à quelle heure le véhicule passe habituellement par rapport à l'horaire prévu (`/api/punctuality/{station_id}`).
 
 - **Dix types de jour jamais mélangés** : semaine, samedi et dimanche en période scolaire, petites vacances
   ou vacances d'été (période contenant le 14 juillet), plus les jours fériés. Une date hors du calendrier
   scolaire embarqué est laissée de côté avec un avertissement.
 - **Calcul quotidien (`ponctualite`, 5 h 10 Paris)** : pour chaque type, le collecteur retient jusqu'à 30
-  jours de service terminés les plus récents ayant des passages tram, écarte les courses annulées, les
+  jours de service terminés les plus récents ayant des passages, écarte les courses annulées, les
   arrêts ignorés, les arrivées au terminus et les écarts au-delà de ±30 min, puis rattache chaque passage
   au départ de référence le plus proche à 2 min près au plus (au plus un passage par jour et par départ).
   Le sens est donné par l'arrêt suivant : la TaM réécrit les noms de terminus au fil des périodes, et la
@@ -109,10 +108,14 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   une panne d'un jour n'efface donc rien.
   Le résultat remplace le type dans `typical_delays` en une transaction. L'heure réelle retenue est la
   dernière estimation publiée par la TaM avant le passage.
+- **Bus de banlieue** : la TaM ne donne pas leur retard, seulement l'heure de passage. Le collecteur complète donc
+  d'abord l'heure prévue (`planned_at`) depuis le GTFS, jusqu'à 30 jours en arrière. Une course dont tous les passages
+  tombent à la seconde de l'horaire n'est pas suivie en réalité (lignes 21, 22, 30, 36, 44, 46 et 47) : elle est
+  laissée de côté, sinon ces bus paraîtraient toujours à l'heure.
 - **Affichage** : sous 3 jours observés, seul l'horaire prévu est affiché (aucun nuage ni médiane) ; entre
   3 et 9 jours, les bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 »
   (10e et 90e centiles), toujours arrondi vers le bas à la minute. Pour le type du jour courant, les
-  départs affichés sont ceux de l'horaire publié (`tram_schedule`), chacun avec son historique s'il existe.
+  départs affichés sont ceux de l'horaire publié (`timetable` et `tram_schedule`), chacun avec son historique s'il existe.
 - **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
   dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
   ```sql

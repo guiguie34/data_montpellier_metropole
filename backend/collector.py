@@ -45,6 +45,7 @@ LIVE_SUMMARY_S = 300  # résumé de tam-live dans le journal
 WEATHER_PERIOD_S = 3600
 SHOWS_PERIOD_S = 6 * 3600
 GTFS_MAX_AGE_S = 24 * 3600
+FILL_DAYS = 30  # le GTFS de la TaM garde environ un mois d'horaires passés
 HABIT_DAYS = 7  # jours complets dont on apprend l'allure des trams : une semaine entière
 TRACKS_MAX_AGE_S = 7 * 86400
 VENUES_PERIOD_S = 30 * 86400
@@ -1841,7 +1842,7 @@ class Collector:
             await self._record_status("purge", started, False, short_error(err), continuous=False)
 
     async def run_punctuality(self) -> None:
-        """Calcule les retards habituels par type de jour à partir des passages terminés."""
+        """Calcule les retards habituels des trams et des bus par type de jour à partir des passages terminés."""
         started = self.clock()
         if await self.check_lock() != "held" or self.pool is None:
             await self._record_status(
@@ -1854,7 +1855,8 @@ class Collector:
             excluded = await db.load_excluded_days(self.pool)
             all_days = await db.load_completed_trip_days(self.pool, today_service)
 
-            line_ids = await db.load_tram_line_ids(self.pool)
+            await self._fill_planned(today_service)
+            line_ids = await db.load_line_ids(self.pool)
             by_type: dict[str, list[date]] = {dt: [] for dt in punctuality.DAY_TYPES}
             for day in all_days:
                 if day in excluded or punctuality.is_auto_excluded(day):
@@ -1890,6 +1892,23 @@ class Collector:
             await self._record_status(
                 "ponctualite", started, False, short_error(err), continuous=False
             )
+
+    async def _fill_planned(self, today: date) -> None:
+        """Complète les heures prévues que la TaM n'envoie pas, d'après ses horaires publiés."""
+        if self.gtfs_zip is None:
+            return
+        for back in range(1, FILL_DAYS + 1):  # un jour à la fois, pour borner la mémoire
+            day = today - timedelta(days=back)
+            missing = await db.load_unplanned_passages(self.pool, day)
+            if not missing:
+                continue
+            times = await asyncio.to_thread(
+                history.planned_times, self.gtfs_zip, {trip_id for trip_id, _, _ in missing}
+            )
+            rows = history.fill_planned(day, missing, times)
+            if not rows:  # jour déjà complété, et donc les précédents aussi
+                return
+            await db.fill_planned(self.pool, rows)
 
     async def run_habits(self) -> None:
         """Apprend l'allure habituelle des trams dans les positions des derniers jours."""

@@ -1,4 +1,4 @@
-"""Ponctualité réelle des trams et du Bustram : types de jour, agrégation et horaires prévus."""
+"""Ponctualité réelle des trams et des bus : types de jour, agrégation et horaires prévus."""
 
 import csv
 import io

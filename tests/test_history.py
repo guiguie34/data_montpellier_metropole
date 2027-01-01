@@ -1,7 +1,7 @@
 import io
 import json
 import zipfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from google.transit import gtfs_realtime_pb2 as pb
@@ -9,6 +9,9 @@ from google.transit import gtfs_realtime_pb2 as pb
 from backend.gtfs import load_network
 from backend.history import (
     PassageTracker,
+    fill_planned,
+    planned_moment,
+    planned_times,
     planned_trips,
     positions,
     seen_trips,
@@ -105,6 +108,46 @@ def test_trip_starts_and_planned_trips():
     assert planned_trips(raw, network, date(2026, 6, 11)) == [
         (date(2026, 6, 11), "T2", "6", "Pas ce jour", None, None, False),
     ]
+
+
+def test_planned_times_complete_what_the_feed_leaves_out():
+    times = planned_times(make_gtfs(), {"T1", "LATE"})
+    assert times == {
+        ("T1", "s1"): 12 * 3600,
+        ("T1", "s2"): 12 * 3600 + 600,
+        ("LATE", "s1"): 25 * 3600 + 1800,  # sans départ : l'heure d'arrivée
+        ("LATE", "s2"): 25 * 3600 + 2700,
+    }
+    day = date(2026, 6, 10)
+    noon = planned_moment(day, 12 * 3600)
+    half_past_one = planned_moment(day, 25 * 3600 + 1800)
+    assert half_past_one == datetime(2026, 6, 11, 1, 30, tzinfo=PARIS)
+    missing = [
+        ("T1", "s1", noon + timedelta(seconds=40)),
+        ("T1", "s2", noon + timedelta(seconds=600)),  # à l'heure, mais la course est bien suivie
+        ("LATE", "s1", half_past_one),  # horaire recopié d'un bout à l'autre : course non suivie
+        ("INCONNUE", "s1", noon),
+    ]
+    assert fill_planned(day, missing, times) == [
+        (day, "T1", "s1", noon),
+        (day, "T1", "s2", noon + timedelta(seconds=600)),
+    ]
+
+
+def test_planned_moment_survives_clock_changes():
+    # Nuit du passage à l'heure d'été : 8 h reste 8 h.
+    assert planned_moment(date(2026, 3, 29), 8 * 3600) == datetime(2026, 3, 29, 8, 0, tzinfo=PARIS)
+
+
+def test_planned_times_leave_out_a_stop_served_twice():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "stop_times.txt",
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+            "B,8:00:00,8:00:00,a,1\nB,8:05:00,8:05:00,b,2\nB,8:20:00,8:20:00,a,3\n",
+        )
+    assert planned_times(buffer.getvalue(), {"B"}) == {("B", "b"): 8 * 3600 + 300}
 
 
 def test_service_day_after_midnight_and_dst():
