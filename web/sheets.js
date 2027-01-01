@@ -44,6 +44,12 @@ export function delayText(delay) {
   return el('small', { className: 'good' }, 'à l’heure');
 }
 
+/** Ponctualité d'un départ ; un passage que la TaM ne détaille pas encore est signalé, sauf retard connu. */
+export function punctuality({ delay, planned }) {
+  const isOff = Math.abs(Math.round((delay ?? 0) / 60)) >= 2;
+  return planned && !isOff ? el('small', { className: 'planned' }, 'horaire prévu') : delayText(delay);
+}
+
 const CROWDING = { low: ['faible', 1], medium: ['moyenne', 2], high: ['forte', 3] };
 
 /** Jauge à trois barres ; le niveau est aussi écrit, pour ne pas dépendre de la couleur. */
@@ -216,7 +222,7 @@ function directionRow({ key, line: lineId, name, departures, platforms }, line, 
   const [first] = departures;
   // Deux quais pour une même destination : le plus chargé des deux.
   const quay = platforms.map((p) => p.crowding).sort((a, b) => CROWDING[b][1] - CROWDING[a][1])[0];
-  const onTime = Math.abs(Math.round((first.delay ?? 0) / 60)) < 2;
+  const onTime = !first.planned && Math.abs(Math.round((first.delay ?? 0) / 60)) < 2;
   const id = `direction ${key}`;
   const details = el('details', { className: 'explained direction', open: today.open.has(id) },
     el('summary', {},
@@ -225,14 +231,14 @@ function directionRow({ key, line: lineId, name, departures, platforms }, line, 
         el('span', { className: 'state' },
           first.via && el('small', {}, first.via),
           shortGauge(isBus(line) ? 'Bus' : 'Rame', first.crowding), shortGauge('Quai', quay),
-          !onTime && delayText(first.delay))),
+          !onTime && punctuality(first))),
       el('span', { className: 'when' }, bigWait(first.time), el('small', {}, following(departures)))),
     el('div', { className: 'direction-body' },
-      el('ul', {}, ...departures.map(({ time, crowding, delay, via }) =>
+      el('ul', {}, ...departures.map(({ time, crowding, delay, via, planned }) =>
         el('li', {},
           el('span', { className: 'hour' }, clock(time)),
           el('span', { className: 'label' }, crowdingGauge(crowding), via && el('small', {}, via)),
-          delayText(delay)))),
+          punctuality({ delay, planned })))),
       ...platforms.map((p) => platformRow(key, p, line, el('span', { className: 'label' }, 'Affluence du quai'))),
       line.mode !== 'tram' && el('p', { className: 'sub' }, 'Affluence non estimée pour les bus.'),
       onSelectLine && el('button', { type: 'button', className: 'line-link', onclick: () => onSelectLine(lineId) },

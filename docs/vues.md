@@ -35,6 +35,9 @@ contour orange signale un retard. La ligne 4, en boucle, affiche « Sens A » et
   plusieurs façons (« Ch Gaulle Via Aig », « Charles de Gaulle ») : c'est l'arrêt final qui compte, et l'itinéraire est
   signalé à part (« via Aiguelongue »). Chacune donne l'affluence de la prochaine
   rame et du quai, et le retard s'il y en a un. Déplier une ligne montre tous ses départs et le détail du quai. Au-delà d'une ligne desservie, des pastilles filtrent la liste.
+  Sur certaines lignes (la 5 vers Clapiers, la 1 vers Mosson…), la TaM n'annonce que le départ du terminus tant que
+  le tram n'est pas parti. L'heure de passage est alors ce départ plus le temps de trajet prévu, avec la mention
+  « horaire prévu » et sans affluence.
 - **Rame ou bus** : prochain arrêt et affluence, puis le parcours restant façon plan de ligne. Les arrêts lointains,
   l'origine de la position et le modèle sont repliés.
 
