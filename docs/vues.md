@@ -19,6 +19,15 @@ tapé, puis les arrêts de tram avant ceux de bus. Un numéro exact (« 13 », �
 filigrane, sauf ceux qui ne sont connus que d'arrêt en arrêt (Amigo, 91) : leurs traits droits couperaient à travers
 la ville. Ils restent visibles quand la ligne est choisie seule.
 
+## Le résumé du réseau
+
+Sans sélection, le panneau dit si le réseau est calme ou chargé, combien de véhicules roulent et combien ont 2 minutes
+de retard ou plus. Chaque ligne de tram a une jauge remplie selon l'affluence moyenne de ses véhicules ; le mot dessous
+est la moyenne de leurs niveaux. Le « ? » explique les jauges et les halos de la carte.
+
+Toucher une ligne montre son fil (`web/thread.js`) : le tracé déroulé entre les terminus, avec les fourches de la
+ligne 3. Un point est un véhicule ; son halo suit l'affluence et un anneau signale un retard.
+
 ## Les fiches de la vue en direct
 
 - **Arrêt** : une ligne par destination, triées par prochain départ. Chacune donne l'affluence de la prochaine

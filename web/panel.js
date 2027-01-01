@@ -3,6 +3,7 @@ import { tramDrawing } from './drawings.js';
 import {
   bigWait, clock, delayText, el, eventNote, isBus, meters, note, refill, stopBlocks, today, waiting, whyBlock,
 } from './sheets.js';
+import { buildThread } from './thread.js';
 
 const LEVEL = { low: 'faible', medium: 'moyenne', high: 'forte' };
 const ACCURACY_MIN_POINTS = 5;
@@ -46,76 +47,160 @@ function legendBlock(sampleLine) {
     ['Moyenne', 'lg-medium'],
     ['Forte', 'lg-high'],
   ];
-  const node = el('div', { className: 'legend' }, ...items.map(([label, cls]) => {
+  const scale = el('div', { className: 'legend' }, ...items.map(([label, cls]) => {
     const icon = el('span', { className: `lg-dot ${cls}` }, el('b', {}, sampleLine.name));
     icon.style.setProperty('--c', sampleLine.color);
     icon.style.setProperty('--k', sampleLine.textColor);
     icon.setAttribute('aria-hidden', 'true');
     return el('span', { className: 'lg-item' }, icon, label);
   }));
-  node.setAttribute('aria-label', 'Légende : affluence faible, moyenne, forte');
-  return node;
+  return el('div', { className: 'help' },
+    el('p', {}, 'Les jauges montrent l’affluence moyenne de chaque ligne. Sur la carte, plus le halo d’un tram est large, plus il y a de monde à bord.'),
+    scale,
+    el('p', {}, 'L’affluence est estimée, pas comptée. En retard : 2 minutes ou plus.'));
+}
+
+const LEVELS = ['low', 'medium', 'high'];
+const NETWORK = { low: 'Réseau calme', medium: 'Réseau assez chargé', high: 'Réseau très chargé' };
+const late = (vehicle) => Math.round((vehicle.delay ?? 0) / 60) >= 2;
+
+/** Affluence et retards d'un groupe de véhicules ; `level` et `index` sont nuls si rien n'est estimé. */
+export function summarize(vehicles) {
+  const known = vehicles.filter((v) => v.why?.index != null && LEVELS.includes(v.crowding));
+  const mean = (value) => known.reduce((sum, v) => sum + value(v), 0) / known.length;
+  return {
+    count: vehicles.length,
+    late: vehicles.filter(late).length,
+    level: known.length ? LEVELS[Math.round(mean((v) => LEVELS.indexOf(v.crowding)))] : null,
+    index: known.length ? mean((v) => v.why.index) : null,
+  };
+}
+
+/** « 28 véhicules · 13 en retard ». */
+function trafficText({ count, late: delayed }, [one, many]) {
+  if (!count) return [`Aucun ${one} en circulation`];
+  return [`${count} ${count > 1 ? many : one} · `,
+    delayed ? el('span', { className: 'late' }, `${delayed} en retard`) : 'aucun retard'];
 }
 
 /** Bandeau affiché lorsqu'une ligne (tram ou bus) est isolée. */
-function isolatedBlock(line, count, onRelease) {
-  const bus = isBus(line);
-  const noun = bus ? 'bus' : 'tram';
-  const plural = count > 1 && !bus ? 'trams' : noun;
-  const text = count
-    ? `${count} ${plural} en direct`
-    : `Aucun ${noun} en circulation`;
+function isolatedBlock(line, summary, onRelease) {
   return el('div', { className: 'isolated' },
     dot(line),
     el('div', { className: 'isolated-info' },
       el('p', { className: 'isolated-name' }, line.longName),
-      el('p', { className: 'isolated-count' }, text)),
+      el('p', { className: 'isolated-count' }, ...trafficText(summary, isBus(line) ? ['bus', 'bus'] : ['tram', 'trams']))),
     closeButton(onRelease, `Ne plus filtrer sur la ligne ${line.name}`));
 }
 
-/** Vue sans sélection : les lignes de tram et bustram, légende et accès discret aux infos trafic. */
-export function renderOverview({ lines, vehicles, alerts, selectedLine, onSelectLine, onOpenAlerts }) {
+/** Jauge d'une ligne : la pastille se remplit comme un verre. */
+function gaugeButton(line, summary, selectedLine, onSelectLine) {
+  const active = selectedLine === line.id;
+  const level = LEVEL[summary.level];
+  const fill = el('i');
+  fill.style.height = `${summary.index == null ? 0 : Math.max(6, Math.min(100, summary.index))}%`;
+  const gauge = el('span', { className: 'gauge' }, fill, el('b', {}, line.name));
+  gauge.style.setProperty('--c', line.color);
+  const button = el('button', {
+    type: 'button',
+    className: `line-btn${selectedLine && !active ? ' off' : ''}`,
+    onclick: () => onSelectLine(active ? null : line.id),
+  }, gauge, el('small', {}, level ?? '–'));
+  button.setAttribute('aria-pressed', String(active));
+  button.setAttribute('aria-label', `Ligne ${line.name}, ${line.longName} : ${
+    summary.count ? `affluence ${level ?? 'non estimée'}` : 'aucun véhicule'}`);
+  return button;
+}
+
+const threads = new WeakMap(); // le fil d'une ligne ne change pas : calculé une fois
+
+const ROW_PX = 32;
+const LABEL_PX = 20;
+
+/** Fil d'une ligne de tram : ses véhicules à leur place entre les terminus. */
+function threadBlock(line, officialLine, vehicles, stops) {
+  if (!threads.has(officialLine)) {
+    threads.set(officialLine, buildThread(officialLine.paths, [...stops.values()].filter((s) => s.lines.includes(line.id))));
+  }
+  const thread = threads.get(officialLine);
+  if (!thread) return null;
+  const top = (row) => LABEL_PX + ROW_PX * (row + 0.5);
+  const height = LABEL_PX + ROW_PX * thread.rows + (thread.branches.length ? LABEL_PX : 0);
+  const svg = svgEl('svg', { viewBox: `0 0 100 ${height}`, preserveAspectRatio: 'none' });
+  const rail = (d) => svg.append(svgEl('path', { d, 'vector-effect': 'non-scaling-stroke' }));
+  rail(`M${thread.from * 100} ${top(0)}H${thread.to * 100}`);
+  for (const { from, to, row, atStart } of thread.branches) {
+    const bend = Math.min(5, Math.abs(to - from) * 50) * (atStart ? -1 : 1);
+    rail(`M${from * 100} ${top(0)}L${from * 100 + bend} ${top(row)}H${to * 100}`);
+  }
+  const label = (text, atStart, y) => {
+    const node = el('span', { className: `thread-end ${atStart ? 'start' : 'end'}` }, text);
+    node.style.top = `${y}px`;
+    return node;
+  };
+  const marks = vehicles.map((vehicle) => {
+    const { x, row, forward } = thread.place(vehicle.shown ?? [vehicle.lon, vehicle.lat], vehicle.bearing);
+    const mark = el('i', { className: late(vehicle) ? 'late' : '' });
+    const crowd = (vehicle.why?.index ?? 0) / 100;
+    mark.style.left = `${x * 100}%`;
+    // On roule à droite : vers la droite du fil, le véhicule passe dessous.
+    mark.style.top = `${top(row) + (forward == null ? 0 : forward ? 6 : -6)}px`;
+    mark.style.setProperty('--glow', `${Math.round(crowd * 22)}px`);
+    return mark;
+  });
+  const box = el('div', { className: 'thread' }, svg,
+    label(thread.startName, true, 0), label(thread.endName, false, 0),
+    ...thread.branches.map(({ name, atStart, row }) => label(name, atStart, top(row) + 12)),
+    el('div', { className: 'thread-marks' }, ...marks));
+  box.style.height = `${height}px`;
+  box.style.setProperty('--c', line.color);
+  box.setAttribute('role', 'img');
+  box.setAttribute('aria-label', `Position des véhicules de la ligne ${line.name} entre ses terminus`);
+  return box;
+}
+
+/** Vue sans sélection : état du réseau, une jauge par ligne de tram, et le fil de la ligne choisie. */
+export function renderOverview({ lines, official, stops, vehicles, alerts, selectedLine, onSelectLine, onOpenAlerts }) {
   const trams = [...lines.values()]
     .filter((l) => l.mode === 'tram')
     .sort((a, b) => a.id.localeCompare(b.id, 'fr', { numeric: true }));
-
-  const buttons = trams.map((line) => {
-    let total = 0;
-    let count = 0;
-    for (const v of vehicles.values()) {
-      if (v.line === line.id && v.why?.index != null) {
-        total += v.why.index;
-        count += 1;
-      }
-    }
-    const avg = count ? total / count : 0;
-    const active = selectedLine === line.id;
-    const button = el('button', {
-      type: 'button',
-      className: `line-btn${selectedLine && !active ? ' off' : ''}`,
-      onclick: () => onSelectLine(active ? null : line.id),
-    }, dot(line), bar(line.color, avg));
-    button.setAttribute('aria-pressed', String(active));
-    button.setAttribute('aria-label', `Ligne ${line.name} : ${line.longName}`);
-    return button;
-  });
+  const running = new Map(trams.map((line) => [line.id, []]));
+  const selected = lines.get(selectedLine);
+  if (selected && !running.has(selectedLine)) running.set(selectedLine, []);
+  for (const vehicle of vehicles.values()) running.get(vehicle.line)?.push(vehicle);
 
   const blocks = [];
-  if (selectedLine && lines.has(selectedLine)) {
-    const line = lines.get(selectedLine);
-    let count = 0;
-    for (const v of vehicles.values()) {
-      if (v.line === selectedLine) count += 1;
+  if (selected) {
+    const own = running.get(selectedLine);
+    blocks.push(isolatedBlock(selected, summarize(own), () => onSelectLine(null)));
+    if (selected.mode === 'tram' && own.length) {
+      const thread = threadBlock(selected, official.get(selectedLine), own, stops);
+      if (thread) blocks.push(thread);
     }
-    blocks.push(isolatedBlock(line, count, () => onSelectLine(null)));
+  } else if (trams.length) {
+    const network = summarize(trams.flatMap((line) => running.get(line.id)));
+    const help = legendBlock(lines.get('1') ?? trams[0]);
+    help.hidden = !today.open.has('help');
+    const toggle = el('button', { type: 'button', className: 'help-btn' }, '?');
+    toggle.setAttribute('aria-label', 'Comprendre les jauges et les halos');
+    toggle.setAttribute('aria-expanded', String(!help.hidden));
+    toggle.onclick = () => {
+      help.hidden = !help.hidden;
+      today.open[help.hidden ? 'delete' : 'add']('help');
+      toggle.setAttribute('aria-expanded', String(!help.hidden));
+    };
+    blocks.push(
+      el('div', { className: 'network' },
+        el('div', {},
+          el('p', { className: 'network-state' }, NETWORK[network.level] ?? 'Trams et Bustram'),
+          el('p', { className: 'network-count' }, ...trafficText(network, ['véhicule', 'véhicules']))),
+        toggle),
+      help);
   }
 
   if (trams.length) {
-    blocks.push(el('div', { className: 'tram-lines' }, ...buttons));
-    const sample = (selectedLine && lines.get(selectedLine)?.mode === 'tram')
-      ? lines.get(selectedLine)
-      : (lines.get('1') ?? trams[0]);
-    blocks.push(legendBlock(sample));
+    blocks.push(el('div', { className: 'tram-lines' },
+      ...trams.map((line) => gaugeButton(line, summarize(running.get(line.id)), selectedLine, onSelectLine))));
   }
 
   if (alerts.length) {
