@@ -1,4 +1,4 @@
-"""Pages des arrêts et des lignes de tram : du texte lisible sans carte ni JavaScript, aussi par un moteur de recherche."""
+"""Pages des arrêts et des lignes : du texte lisible sans carte ni JavaScript, aussi par un moteur de recherche."""
 
 import re
 import unicodedata
@@ -8,6 +8,8 @@ from datetime import date
 from html import escape
 from statistics import median
 from urllib.parse import quote_plus
+
+from .punctuality import legs
 
 SITE = "https://tramontpel.fr"
 DAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
@@ -34,22 +36,27 @@ class Site:
 
 
 def slug(name: str) -> str:
-    """« Place de l'Europe » donne « place-de-l-europe ». `stopSlug` (web/nav.js) suit la même règle."""
+    """« Place de l'Europe » donne « place-de-l-europe »."""
     plain = unicodedata.normalize("NFKD", name.replace("œ", "oe").replace("Œ", "Oe"))
     plain = "".join(c for c in plain if not unicodedata.combining(c))
     return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
 
 
 def build_site(network: dict, timetable: dict, schedule: dict) -> Site:
-    """Rassemble réseau et horaires du jour ; seuls les trams et le Bustram ont leurs pages."""
-    lines = {line["id"]: line for line in network["lines"] if line["mode"] == "tram"}
-    stops, by_name = {}, {}
-    for stop in network["stops"]:
-        served = [i for i in stop["lines"] if i in lines]
-        if served:
-            entry = {"id": stop["id"], "name": stop["name"], "lines": served}
-            stops.setdefault(slug(stop["name"]), entry)
-            by_name[stop["name"]] = stop["id"]
+    """Rassemble réseau et horaires du jour ; trams et Bustram passent avant les bus."""
+    lines = {line["id"]: line for line in sorted(network["lines"], key=is_bus)}
+    rank = {line_id: i for i, line_id in enumerate(lines)}
+    entries = [
+        {"id": s["id"], "name": s["name"], "lines": sorted((i for i in s["lines"] if i in lines), key=rank.get)}
+        for s in network["stops"]
+    ]
+    stops = {}
+    # Deux arrêts de même nom : celui du tram garde l'adresse simple, l'autre y ajoute son numéro.
+    for entry in sorted(entries, key=lambda e: min((rank[i] for i in e["lines"]), default=len(rank))):
+        key = slug(entry["name"])
+        if entry["lines"]:
+            stops[f"{key}-{slug(entry['id'])}" if key in stops else key] = entry
+    ids = station_ids(entries, timetable["stations"])
 
     runs = defaultdict(list)
     for pattern, start, *gaps in timetable["trips"]:
@@ -59,17 +66,48 @@ def build_site(network: dict, timetable: dict, schedule: dict) -> Site:
         runs[pattern].append(times)
     journeys = defaultdict(list)
     for index, pattern in enumerate(timetable["patterns"]):
-        ids = [by_name.get(timetable["stations"][i]["name"]) for i in pattern["stops"]]
-        if pattern["line"] in lines and None not in ids and len(ids) > 1:
-            journeys[pattern["line"]].append((ids, runs[index]))
+        called = [ids[i] for i in pattern["stops"]]
+        if pattern["line"] in lines and None not in called and len(called) > 1 and runs[index]:
+            journeys[pattern["line"]].append((called, runs[index]))
+    buses = {i: journeys[i] for i, line in lines.items() if is_bus(line) and i in journeys}
+    departures = bus_departures(buses)
+    served = {**schedule["stations"]}
+    for stop_id, series in departures.items():
+        served[stop_id] = served.get(stop_id, []) + series
     return Site(
         day=date.fromisoformat(schedule["date"]),
         lines=lines,
         stops=stops,
         line_slugs={slug(line["name"]): i for i, line in lines.items()},
-        schedule=schedule["stations"],
+        schedule=served,
         journeys=dict(journeys),
     )
+
+
+def is_bus(line: dict) -> bool:
+    return line["mode"] != "tram"
+
+
+def station_ids(entries: list[dict], stations: list[dict]) -> list[str | None]:
+    """Arrêt du réseau pour chaque arrêt des horaires : même rang, sinon même nom si les deux documents diffèrent."""
+    if [e["name"] for e in entries] == [s["name"] for s in stations]:
+        return [e["id"] if e["lines"] else None for e in entries]
+    by_name = {e["name"]: e["id"] for e in entries if e["lines"]}
+    return [by_name.get(s["name"]) for s in stations]
+
+
+def bus_departures(journeys: dict[str, list]) -> dict[str, list]:
+    """Départs des bus par arrêt, dans la même forme que `tram_schedule`, qui ne connaît que les trams."""
+    found = defaultdict(lambda: defaultdict(dict))
+    for line_id, courses in journeys.items():
+        for stops, runs in courses:
+            for i, following, terminus in legs(stops):
+                for run in runs:
+                    found[stops[i]][line_id, following].setdefault(run[i], terminus)
+    return {
+        stop_id: [[line_id, after, [[m, d[m]] for m in sorted(d)], None] for (line_id, after), d in series.items()]
+        for stop_id, series in found.items()
+    }
 
 
 def addresses(site: Site) -> list[str]:
@@ -111,10 +149,20 @@ def badge(line: dict, link: bool = False) -> str:
     return f'<span class="badge" style="{style}">{name}</span>'
 
 
-def vehicles(lines: list[dict]) -> str:
-    """« tram », « Bustram », ou les deux."""
-    kinds = {line.get("vehicle") == "bustram" for line in lines}
-    return "tram et Bustram" if len(kinds) == 2 else "Bustram" if True in kinds else "tram"
+def vehicle(line: dict) -> str:
+    return "bus" if is_bus(line) else "Bustram" if line.get("vehicle") == "bustram" else "tram"
+
+
+def by_vehicle(lines: list[dict]) -> dict[str, list[str]]:
+    """Noms des lignes par véhicule : {"tram": ["1", "4"], "bus": ["11"]}."""
+    out = defaultdict(list)
+    for line in lines:
+        out[vehicle(line)].append(line["name"])
+    return out
+
+
+def capital(text: str) -> str:
+    return text[0].upper() + text[1:]
 
 
 def names(site: Site) -> dict[str, tuple[str, str]]:
@@ -180,9 +228,8 @@ def stop_page(site: Site, key: str, punctuality: dict | None = None) -> str:
     stop = site.stops[key]
     known = names(site)
     lines = [site.lines[i] for i in stop["lines"]]
-    kind = vehicles(lines)
-    called = enumeration([line["name"] for line in lines])
-    served = f"ligne{'s' if len(lines) > 1 else ''} {called}"
+    kinds = by_vehicle(lines)
+    served = ", ".join(f"{k} ligne{'s' if len(n) > 1 else ''} {enumeration(n)}" for k, n in kinds.items())
     series = site.schedule.get(stop["id"], [])
     planned = [minute for _, _, departures, _ in series for minute, _ in departures]
     day = spoken(site.day)
@@ -207,10 +254,10 @@ def stop_page(site: Site, key: str, punctuality: dict | None = None) -> str:
         body += [_first_and_last(site, series, known, day), _by_hour(planned)]
     body.append(_on_time(site, stop, punctuality))
     return document(
-        f"Arrêt {stop['name']} : horaires du {kind} et prochains passages",
+        f"Arrêt {stop['name']} : horaires {enumeration([f'du {k}' for k in kinds])}, prochains passages",
         f"Arrêt {stop['name']}",
-        f"{kind[0].upper()}{kind[1:]} {served} à l’arrêt {stop['name']}, à Montpellier et alentour : prochains passages "
-        "en direct, premier et dernier départ du jour, fréquence et ponctualité mesurée.",
+        f"{capital(served)} à l’arrêt {stop['name']}, à Montpellier et alentour : prochains passages en direct, "
+        f"premier et dernier départ du jour, fréquence{'' if set(kinds) == {'bus'} else ' et ponctualité mesurée'}.",
         f"/arret/{key}/",
         "\n".join(filter(None, body)),
         '\n  <script type="module" src="/horaires/horaires.js"></script>',
@@ -218,12 +265,12 @@ def stop_page(site: Site, key: str, punctuality: dict | None = None) -> str:
 
 
 def _first_and_last(site: Site, series: list, known: dict, day: str) -> str:
-    rows = []
+    groups = defaultdict(list)  # deux quais ou deux rues pour un même terminus : une seule direction
     for line_id, _, departures, way in series:
-        if line_id not in site.lines or not departures:
-            continue
-        name = main_termini(Counter(t for _, t in departures), known)
-        minutes = [m for m, _ in departures]
+        if line_id in site.lines and departures:
+            groups[line_id, main_termini(Counter(t for _, t in departures), known), way] += [m for m, _ in departures]
+    rows = []
+    for (line_id, name, way), minutes in groups.items():
         often = sum(DAYTIME[0] <= m < DAYTIME[1] for m in minutes)
         every = f"{round((DAYTIME[1] - DAYTIME[0]) / often)} min" if often > 1 else "–"
         rows.append(
@@ -294,38 +341,37 @@ def line_page(site: Site, key: str) -> str:
     line = site.lines[site.line_slugs[key]]
     known = names(site)
     journeys = sorted(site.journeys.get(line["id"], []), key=lambda j: (-len(j[1]), -len(j[0]), j[0]))
-    kind = vehicles([line])
     day = spoken(site.day)
-    title = f"{kind[0].upper()}{kind[1:]} ligne {line['name']}"
+    title = f"{capital(vehicle(line))} ligne {line['name']}"
     actions = (
         f'    <p class="actions"><a class="main" href="/?ligne={escape(quote_plus(line["name"]))}">'
         f"Suivre la ligne {escape(line['name'])} en direct</a></p>"
     )
     if not journeys:
-        body = [f"    <p>{escape(line['longName'])}. Aucun départ prévu ce {day}.</p>", actions]
+        body = [f"    <p>{escape(line['longName'])} : aucun départ prévu ce {day}.</p>", actions]
         served = [s for s in site.stops.values() if line["id"] in s["lines"]]
         items = "".join(_stop_item(site, line, s["id"], known) for s in sorted(served, key=lambda s: s["name"]))
         body.append(f"    <h2>Arrêts</h2>\n    <ol {_line_color(line)}>{items}</ol>")
     else:
-        # La course la plus fréquente parmi les plus longues décrit la ligne ; les autres y ajoutent leurs branches.
-        longest = max(len(set(stops)) for stops, _ in journeys)
-        main = next(j for j in journeys if len(set(j[0])) >= longest * 0.9)
+        # Le trajet le plus complet décrit la ligne, sauf s'il est rare ; les autres y ajoutent leurs branches.
+        usual = [j for j in journeys if len(j[1]) >= len(journeys[0][1]) * MAIN_SHARE]
+        main = max(usual, key=lambda j: (len(set(j[0])), len(j[1])))
         stops, runs = main
         minutes = typical_minutes(runs)
         loop = stops[0] == stops[-1]
-        where = f"En boucle depuis {known[stops[0]][0]}" if loop else f"De {known[stops[0]][0]} à {known[stops[-1]][0]}"
+        where = f"En boucle depuis {known[stops[0]][0]}" if loop else f"Entre {known[stops[0]][0]} et {known[stops[-1]][0]}"
         total = len({s for j, _ in journeys for s in j})
         intro = (
             f"{where}, environ {minutes[-1]} minutes {'le tour complet' if loop else 'de bout en bout'}. "
             f"{total} arrêts desservis ce {day}."
         )
         body = [f"    <p>{escape(intro)}</p>", actions, _directions(site, line, journeys, main, known, day)]
-        for part, part_minutes in parts(sorted(journeys, key=lambda j: not _forward(j[0], main[0])), main):
+        for part, part_minutes, forward in parts(journeys, main):
             first, last = known[part[0]][0], known[part[-1]][0]
             if part == stops:
                 heading = "Arrêts et temps de trajet"
-            elif part[0] in stops and part[-1] in stops:  # détour, le plus souvent dans un seul sens
-                heading = f"Autre passage, de {first} à {last}"
+            elif part[0] in stops and part[-1] in stops:
+                heading = f"{'Variante' if forward else 'Dans l’autre sens'}, entre {first} et {last}"
             else:
                 heading = f"Autre branche, {f'depuis {first}' if part[-1] in stops else f'vers {last}'}"
             items = "".join(
@@ -373,17 +419,21 @@ def _forward(stops: list[str], main: list[str]) -> bool:
     return places == sorted(places)
 
 
-def parts(journeys: list, main: tuple) -> list[tuple[list[str], list[int]]]:
-    """Trajet principal, puis ce que les autres itinéraires desservent en plus, depuis leur dernier arrêt commun."""
-    out = [(main[0], typical_minutes(main[1]))]
+def parts(journeys: list, main: tuple) -> list[tuple[list[str], list[int], bool]]:
+    """Trajet principal, puis ce que les autres itinéraires desservent en plus, entre deux arrêts déjà cités."""
+    out = [(main[0], typical_minutes(main[1]), True)]
     seen = set(main[0])
-    for stops, runs in journeys:
+    ordered = sorted(((_forward(stops, main[0]), stops, runs) for stops, runs in journeys), key=lambda j: not j[0])
+    for forward, stops, runs in ordered:
         fresh = [i for i, s in enumerate(stops) if s not in seen]
         if not fresh:
             continue
         minutes = typical_minutes(runs)
-        first, last = max(fresh[0] - 1, 0), min(fresh[-1] + 1, len(stops) - 1)
-        out.append((stops[first : last + 1], minutes[first : last + 1]))
+        while fresh:  # un même itinéraire peut s'écarter en plusieurs endroits
+            size = next((n for n, i in enumerate(fresh) if i != fresh[0] + n), len(fresh))
+            first, last = max(fresh[0] - 1, 0), min(fresh[size - 1] + 1, len(stops) - 1)
+            out.append((stops[first : last + 1], minutes[first : last + 1], forward))
+            fresh = fresh[size:]
         seen.update(stops)
     return out
 

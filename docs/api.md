@@ -45,7 +45,7 @@ Ces réponses portent un `ETag` : en le renvoyant dans `If-None-Match`, on reço
 
 | Route | Contenu |
 | --- | --- |
-| `/arret/{nom}/` | Un arrêt de tram ou de Bustram : départs du jour, ponctualité mesurée, prochains passages |
+| `/arret/{nom}/` | Un arrêt : départs du jour, ponctualité mesurée (tram et Bustram), prochains passages |
 | `/ligne/{nom}/` | Une ligne : premiers et derniers départs, arrêts, correspondances, temps de trajet |
 | `/sitemap.xml` | Les pages fixes de `web/sitemap.xml`, puis toutes celles ci-dessus |
 

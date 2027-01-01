@@ -53,10 +53,14 @@ td small, th small { display: block; font-weight: 400; }
 .gauge { flex: 1; min-width: 80px; height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; }
 .gauge i { display: block; height: 100%; border-radius: 4px; background: var(--good); }
 
-.stops { margin: 12px 0 18px 6px; padding: 0; border-left: 5px solid var(--line); list-style: none; }
+.stops {
+  /* Un peu d'encre : les teintes les plus sombres (Amigo, ligne 4) se perdraient sur le fond de nuit. */
+  --shown: color-mix(in oklab, var(--line) 75%, var(--ink));
+  margin: 12px 0 18px 6px; padding: 0; border-left: 5px solid var(--shown); list-style: none;
+}
 .stops li { position: relative; display: flex; align-items: center; gap: 10px; min-height: 40px; padding-left: 20px; }
 .stops li::before {
-  content: ''; position: absolute; left: -9px; width: 7px; height: 7px; border: 3px solid var(--line);
+  content: ''; position: absolute; left: -9px; width: 7px; height: 7px; border: 3px solid var(--shown);
   border-radius: 50%; background: var(--paper);
 }
 .stops li span { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -64,6 +68,9 @@ td small, th small { display: block; font-weight: 400; }
 .stops em { margin-left: auto; color: var(--soft); font-size: 14px; font-style: normal; white-space: nowrap; }
 
 @media (max-width: 480px) {
+  th, td { padding-right: 8px; }
+  td { font-size: 14px; overflow-wrap: anywhere; }
+  td:nth-last-child(-n+3) { min-width: 42px; }
   .on-time small { flex-basis: 100%; }
   .actions a { flex: 1 1 100%; text-align: center; }
 }

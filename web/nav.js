@@ -26,10 +26,6 @@ export function tabHref(baseHref, stop, origin = 'https://tramontpel.fr/') {
   return `${clean}?${new URLSearchParams([[param, stop]])}`;
 }
 
-/** Nom d'un arrêt dans l'adresse de sa page : « Place de l'Europe » donne « place-de-l-europe » (voir backend/pages.py). */
-export const stopSlug = (name) => name.replaceAll(/œ/gi, 'oe').normalize('NFKD').replaceAll(/\p{M}/gu, '')
-  .toLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '');
-
 let chosenStop = null;
 
 export function setStop(

@@ -639,13 +639,19 @@ def create_app(
             return Response(status_code=304, headers=headers)
         return Response(body, media_type=media_type, headers=headers)
 
+    def by_id(kind: str, key: str, slugs: dict[str, str]) -> Response:
+        """La carte ne connaît que les identifiants : elle est renvoyée vers l'adresse lisible."""
+        if key in slugs:
+            return RedirectResponse(f"/{kind}/{slugs[key]}/", 307)
+        return HTMLResponse(pages.missing_page(), 404)
+
     @app.api_route("/arret/{key}/", methods=["GET", "HEAD"])
     async def get_stop_page(key: str, request: Request):
         state = request.app.state
         site = await get_site(state)
         stop = site.stops.get(key)
         if stop is None:
-            return HTMLResponse(pages.missing_page(), 404)
+            return by_id("arret", key, {s["id"]: k for k, s in site.stops.items()})
         try:
             _, line_order = await _network_index(state) or (None, {})
             measured = json.loads((await get_punctuality_document(state, stop["id"], line_order)).body)
@@ -657,7 +663,7 @@ def create_app(
     async def get_line_page(key: str, request: Request):
         site = await get_site(request.app.state)
         if key not in site.line_slugs:
-            return HTMLResponse(pages.missing_page(), 404)
+            return by_id("ligne", key, {i: k for k, i in site.line_slugs.items()})
         return send_page(request, pages.line_page(site, key))
 
     @app.api_route("/arret/{key}", methods=["GET", "HEAD"])

@@ -1,6 +1,5 @@
 // Panneau latéral (et tiroir sur téléphone) : résumé du réseau, fiches véhicule, arrêt et infos trafic.
 import { tramDrawing } from './drawings.js';
-import { stopSlug } from './nav.js';
 import {
   bigWait, clock, delayText, el, eventNote, isBus, meters, note, refill, stopBlocks, today, waiting, whyBlock,
 } from './sheets.js';
@@ -91,7 +90,7 @@ function isolatedBlock(line, summary, onRelease) {
     el('div', { className: 'isolated-info' },
       el('p', { className: 'isolated-name' }, line.longName),
       el('p', { className: 'isolated-count' }, ...trafficText(summary, isBus(line) ? ['bus', 'bus'] : ['tram', 'trams'])),
-      line.mode === 'tram' && pageLink(`ligne/${stopSlug(line.name)}/`, 'Arrêts et horaires')),
+      pageLink(`ligne/${encodeURIComponent(line.id)}/`, 'Arrêts et horaires')),
     closeButton(onRelease, `Ne plus filtrer sur la ligne ${line.name}`));
 }
 
@@ -633,10 +632,10 @@ export function renderStopSheet({ stop, lines, data, error, onSelectLine, onClos
   const header = el('div', { className: 'sheet-head' }, el('h2', {}, stop.name), closeButton(onClose));
   if (error) return [header, note('Prochains départs indisponibles pour le moment.')];
   return [header, ...stopBlocks(data, lines, stop.lines, onSelectLine),
-    ...(stop.lines.some((id) => lines.get(id)?.mode === 'tram')
-      ? [pageLink(`arret/${stopSlug(stop.name)}/`, 'Horaires et ponctualité de cet arrêt')] : [])];
+    pageLink(`arret/${encodeURIComponent(stop.id)}/`, 'Tous les horaires de cet arrêt')];
 }
 
+/** Page écrite par le serveur, qui remplace l'identifiant par le nom dans l'adresse. */
 const pageLink = (href, text) => el('p', { className: 'page-link' }, el('a', { href }, text));
 
 /** Fiche des infos trafic en cours. */

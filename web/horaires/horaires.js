@@ -3,7 +3,7 @@ import { everyVisible } from '../nav.js';
 import { badge, bigWait, directions, el, following, note, punctuality, today } from '../sheets.js';
 
 const REFRESH_MS = 30_000;
-const MAX_ROWS = 8;
+const MAX_ROWS = 12;
 
 const section = document.querySelector('.live');
 const box = document.getElementById('departures');
@@ -25,7 +25,7 @@ async function refresh() {
     lines ??= new Map((await api('network')).lines.map((line) => [line.id, line]));
     const data = await api(`stops/${encodeURIComponent(section.dataset.stop)}/departures`);
     const rows = directions(data).rows
-      .filter((row) => lines.get(row.line)?.mode === 'tram').slice(0, MAX_ROWS);
+      .filter((row) => lines.has(row.line)).slice(0, MAX_ROWS);
     box.replaceChildren(...(rows.length ? rows.map(row) : [note('Aucun départ annoncé prochainement.')]));
   } catch (error) {
     console.warn(error);
