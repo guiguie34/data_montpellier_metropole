@@ -19,6 +19,8 @@ dev = ["fakeredis>=2.26", "pgserver>=0.1", "pytest>=8"]
 ridership = ["numpy>=1.26", "scipy>=1.11"]
 # Uniquement pour tools/build_model.py
 maquette = ["mapbox-earcut>=1.0", "numpy>=1.26", "pillow>=10", "scipy>=1.11"]
+# Uniquement pour le site de documentation (docs/)
+docs = ["zensical==0.1.8"]
 
 [tool.uv]
 package = false

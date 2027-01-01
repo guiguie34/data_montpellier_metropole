@@ -1,0 +1,60 @@
+# Site de documentation, publié sur GitHub Pages par .github/workflows/documentation.yml
+[project]
+site_name = "Tramontpel"
+site_description = "Documentation technique de Tramontpel, les transports de Montpellier en direct"
+site_url = "https://guiguie34.github.io/data_montpellier_metropole/"
+docs_dir = "docs"
+site_dir = "site"
+dev_addr = "localhost:8001" # 8000 est pris par l'API
+extra_css = ["stylesheets/extra.css"]
+copyright = "Code sous licence MIT. Projet indépendant, sans lien avec la TaM."
+nav = [
+  { "Accueil" = "index.md" },
+  { "Comprendre" = [
+    { "Architecture" = "architecture.md" },
+    { "Position des rames" = "positions.md" },
+    { "Affluence" = "affluence.md" },
+    { "Les cinq vues" = "vues.md" },
+    { "La maquette 3D" = "maquette.md" },
+  ] },
+  { "Référence" = [
+    { "Données" = "donnees.md" },
+    { "Modifier un paramètre" = "parametres.md" },
+    { "API HTTP" = "api.md" },
+  ] },
+  { "Participer" = [
+    { "Contribuer" = "contribuer.md" },
+    { "Mise en ligne" = "https://github.com/guiguie34/data_montpellier_metropole/blob/main/deploy/README.md" },
+    { "Code source" = "https://github.com/guiguie34/data_montpellier_metropole" },
+  ] },
+]
+
+[project.theme]
+language = "fr"
+custom_dir = "docs-theme"
+logo = "images/onglet.svg"
+favicon = "images/onglet.svg"
+font = false # rien n'est demandé à Google Fonts
+features = ["navigation.sections", "navigation.top", "content.code.copy", "toc.follow"]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Passer en mode sombre"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Passer en mode clair"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+tables = {}
+toc.permalink = true
+pymdownx.highlight.anchor_linenums = false
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]

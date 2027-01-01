@@ -1,0 +1,73 @@
+# Les cinq vues
+
+| Vue | Adresse | Ce qu'elle montre |
+| --- | --- | --- |
+| En direct | `/` | Véhicules, affluence, prochains départs et infos trafic sur la carte |
+| Relief | `/relief/` | Flux de voyageurs estimé au fil de la journée |
+| Élastique | `/elastique/` | La ville redessinée selon le temps de trajet |
+| Ponctualité | `/ponctualite/` | Heure de passage habituelle par rapport à l'horaire |
+| Maquette | `/maquette/` | La métropole en 3D, décrite [à part](maquette.md) |
+
+S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`.
+
+## La vue en relief
+
+`/relief/` est une page séparée, avec sa propre interface. Le flux de voyageurs estimé y est élevé
+en murs le long des lignes ; les trams en direct roulent sur la crête. On remonte ou descend la
+journée avec le profil du bas, et l'éclairage suit le vrai lever et coucher du soleil. Le mode
+« Chaleur » montre à plat l'activité des arrêts.
+
+100 désigne le tronçon (ou l'arrêt, en mode chaleur) le plus chargé de la journée affichée : ce
+n'est pas un taux de remplissage. Adresse directe : `/relief/?h=18&mode=chaleur`.
+
+## La ville élastique
+
+`/elastique/` redessine Montpellier selon le temps de trajet depuis un point que l'on déplace à la
+main. Chaque lieu garde sa direction ; sa distance devient un nombre de minutes. Un anneau vaut dix
+minutes.
+
+- Les temps viennent des horaires **prévus** du jour (`/api/timetable`), trams et bus, marche
+  (4,5 km/h, 20 % de détours) et correspondances comprises. Les retards en direct ne comptent pas.
+- « Sans attente » : on part juste à temps, c'est le trajet le plus court de la demi-heure.
+  « Attente moyenne » ajoute l'attente à l'arrêt de départ (moyenne de huit départs).
+- Le calcul se fait dans le navigateur (`web/elastique/journeys.js`), la déformation dans `sheet.js`.
+- Les arrêts sont dessinés à leur temps calculé (écart médian inférieur à 0,2 minute). Entre eux, la
+  carte est interpolée : les rues sont une image de la ville, pas un temps à lire, et peuvent se
+  chevaucher.
+- Les voies de tram et le trajet affiché ne passent pas par cette interpolation (`tracks.js`) : chaque
+  point du tracé a son propre temps, qui progresse d'un arrêt au suivant.
+- Fond de ville : `uv run python -m tools.build_city` le refait (OpenFreeMap, données OpenStreetMap).
+
+Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
+
+## La ponctualité
+
+`/ponctualite/` montre, pour un arrêt, une ligne de tram ou de Bustram, une direction et un type de jour,
+à quelle heure la rame passe habituellement par rapport à l'horaire prévu (`/api/punctuality/{station_id}`).
+
+- **Dix types de jour jamais mélangés** : semaine, samedi et dimanche en période scolaire, petites vacances
+  ou vacances d'été (période contenant le 14 juillet), plus les jours fériés. Une date hors du calendrier
+  scolaire embarqué est laissée de côté avec un avertissement.
+- **Calcul quotidien (`ponctualite`, 5 h 10 Paris)** : pour chaque type, le collecteur retient jusqu'à 30
+  jours de service terminés les plus récents ayant des passages tram, écarte les courses annulées, les
+  arrêts ignorés, les arrivées au terminus et les écarts au-delà de ±30 min, puis rattache chaque passage
+  au départ de référence le plus proche à 2 min près au plus (au plus un passage par jour et par départ).
+  Le sens est donné par l'arrêt suivant : la TaM réécrit les noms de terminus au fil des périodes, et la
+  ligne 4 porte le même dans les deux sens. La page y écrit « Sens A » ou « Sens B », d'après le code de sens du GTFS.
+  Les départs de référence viennent du jour le plus récent, complété par les quatre précédents du même type :
+  une panne d'un jour n'efface donc rien.
+  Le résultat remplace le type dans `typical_delays` en une transaction. L'heure réelle retenue est la
+  dernière estimation publiée par la TaM avant le passage.
+- **Affichage** : sous 3 jours observés, seul l'horaire prévu est affiché (aucun nuage ni médiane) ; entre
+  3 et 9 jours, les bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 »
+  (10e et 90e centiles), toujours arrondi vers le bas à la minute. Pour le type du jour courant, les
+  départs affichés sont ceux de l'horaire publié (`tram_schedule`), chacun avec son historique s'il existe.
+- **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
+  dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
+  ```sql
+  INSERT INTO excluded_days (day, reason)
+  VALUES ('2027-03-18', 'Grève nationale')
+  ON CONFLICT (day) DO UPDATE SET reason = EXCLUDED.reason;
+  ```
+
+Adresse directe : `/ponctualite/?arret=Corum`.
