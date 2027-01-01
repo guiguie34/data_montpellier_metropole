@@ -325,3 +325,52 @@ def test_only_dated_tiles_are_kept_by_the_browser(tmp_path):
 
     assert "immutable" in asyncio.run(cache("/maquette/tiles/0_0/1-1.webp?v=abc"))
     assert asyncio.run(cache("/maquette/tiles/0_0/1-1.webp")) == "no-cache"
+
+
+def test_departures_name_the_real_terminus_way_and_variant():
+    """Un terminus écrit de deux façons reste un seul terminus ; une boucle garde ses deux sens."""
+    files = {
+        **GTFS,
+        "trips": "route_id,service_id,trip_id,trip_headsign,direction_id\n"
+        "6,S,V1,Ch Gaulle Via Aig,0\n6,S,V2,Charles de Gaulle,0\n"
+        "1,S,A,Lorca,0\n1,S,B,Lorca B,1\n",
+        "stop_times": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+        "V1,08:00:00,08:00:00,c1,1\nV1,08:10:00,08:10:00,g1,2\n"
+        "V2,08:00:00,08:00:00,c1,1\nV2,08:10:00,08:10:00,g1,2\n"
+        "A,08:00:00,08:00:00,c1,1\nA,08:10:00,08:10:00,a1,2\n"
+        "B,08:00:00,08:00:00,c2,1\nB,08:10:00,08:10:00,a1,2\n",
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(f"{name}.txt", content)
+    loop = load_network(buffer.getvalue())
+    updates = {
+        trip: trip_update(trip, line, (stop, offset, 0))
+        for trip, line, stop, offset in [
+            ("V1", "6", "c1", 60), ("V2", "6", "c1", 120), ("A", "1", "c1", 180), ("B", "1", "c2", 240)
+        ]
+    }
+    result = realtime.departures(loop.stations["c1"], updates, loop, NOW)
+    assert [(d["terminus"], d["way"], d["via"], d["stop"]) for d in result] == [
+        ("Gare", None, "via Aiguelongue", "c1"),
+        ("Gare", None, None, "c1"),
+        ("Mosson", "A", None, "c1"),
+        ("Mosson", "B", None, "c2"),
+    ]
+    # La lettre que la TaM oublie est ajoutée, celle qu'elle écrit n'est pas doublée.
+    assert [d["headsign"] for d in result[2:]] == ["Lorca A", "Lorca B"]
+
+
+@pytest.mark.parametrize(
+    ("headsign", "expected"),
+    [
+        ("Occitanie - Aig", "via Aiguelongue"),
+        ("Sablassou - Zi", "par la zone industrielle"),
+        ("Grés Direct", "direct"),
+        ("Charles de Gaulle", None),
+        (None, None),
+    ],
+)
+def test_variant_is_written_in_full(headsign, expected):
+    assert realtime.variant(headsign) == expected

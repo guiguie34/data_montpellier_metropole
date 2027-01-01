@@ -31,7 +31,9 @@ contour orange signale un retard. La ligne 4, en boucle, affiche « Sens A » et
 
 ## Les fiches de la vue en direct
 
-- **Arrêt** : une ligne par destination, triées par prochain départ. Chacune donne l'affluence de la prochaine
+- **Arrêt** : une ligne par terminus et par sens, triées par prochain départ. La TaM écrit un même terminus de
+  plusieurs façons (« Ch Gaulle Via Aig », « Charles de Gaulle ») : c'est l'arrêt final qui compte, et l'itinéraire est
+  signalé à part (« via Aiguelongue »). Chacune donne l'affluence de la prochaine
   rame et du quai, et le retard s'il y en a un. Déplier une ligne montre tous ses départs et le détail du quai. Au-delà d'une ligne desservie, des pastilles filtrent la liste.
 - **Rame ou bus** : prochain arrêt et affluence, puis le parcours restant façon plan de ligne. Les arrêts lointains,
   l'origine de la position et le modèle sont repliés.

@@ -166,35 +166,40 @@ export function eventNote({ title, venue, start, lasting }) {
       : `${venue}, ${clock(start)} : affluence possible avant et après`));
 }
 
-/** Affluence d'un quai, avec son explication dépliable. */
-function platformRow(p, line, ...label) {
-  return explained(`${p.line} ${p.stop}`, p.why, line ?? p.line, ...label, crowdingGauge(p.crowding));
+/** Affluence d'un quai, avec son explication dépliable ; `place` : un quai peut figurer sous deux destinations. */
+function platformRow(place, p, line, ...label) {
+  return explained(`${place} ${p.line} ${p.stop}`, p.why, line ?? p.line, ...label, crowdingGauge(p.crowding));
 }
 
-/** Départs regroupés par ligne et destination, avec les quais correspondants ; `others` : quais sans départ annoncé. */
+/** Destination d'un départ : le vrai nom du terminus, et le sens si la ligne y finit dans les deux. */
+const destination = ({ terminus, way, headsign }) => (terminus ? terminus + (way ? ` sens\u00a0${way}` : '') : headsign);
+
+/** Départs regroupés par ligne et terminus, avec les quais correspondants ; `others` : quais sans départ annoncé. */
 export function directions({ departures, platforms }) {
   const groups = new Map();
   for (const departure of departures) {
-    const key = `${departure.line} ${departure.headsign ?? ''}`;
-    if (!groups.has(key)) groups.set(key, { key, line: departure.line, headsign: departure.headsign, departures: [] });
+    const name = destination(departure);
+    const key = `${departure.line} ${name ?? ''}`;
+    if (!groups.has(key)) groups.set(key, { key, line: departure.line, name, departures: [] });
     groups.get(key).departures.push(departure);
   }
   const rows = [...groups.values()].sort((a, b) => a.departures[0].time - b.departures[0].time);
   const used = new Set();
   for (const row of rows) {
-    // Un quai annonce toutes ses destinations : « Juvignac / Mosson ».
-    row.platforms = platforms.filter((p) => p.line === row.line && p.headsign.split(' / ').includes(row.headsign));
+    // Un même quai peut servir plusieurs destinations : « Juvignac / Mosson ».
+    const quays = new Set(row.departures.map((d) => d.stop));
+    row.platforms = platforms.filter((p) => p.line === row.line && quays.has(p.stop));
     row.platforms.forEach((p) => used.add(p));
   }
   return { rows, others: platforms.filter((p) => !used.has(p)) };
 }
 
-/** Départs suivants, en une courte ligne : « puis 11, 20 min », ou l'heure si le prochain est à plus d'une heure. */
+/** Départs suivants, en une courte ligne : « puis 11, 20 min », ou « puis à 22:55 » à plus d'une heure. */
 export function following(departures) {
   const next = departures.slice(1, 3).map((d) => waiting(d.time));
   if (!next.length) return null;
   const soon = next.filter((text) => text.endsWith(' min'));
-  return soon.length ? `puis ${soon.join(', ').replaceAll(' min', '')} min` : `puis ${next[0]}`;
+  return soon.length ? `puis ${soon.join(', ').replaceAll(' min', '')} min` : `puis à ${next[0]}`;
 }
 
 /** Attente en gros chiffres ; au-delà d'une heure, l'heure de passage. */
@@ -207,7 +212,7 @@ export function bigWait(time) {
 }
 
 /** Une destination : le prochain départ en gros ; déplié, tous les départs et le quai. */
-function directionRow({ key, line: lineId, headsign, departures, platforms }, line, onSelectLine) {
+function directionRow({ key, line: lineId, name, departures, platforms }, line, onSelectLine) {
   const [first] = departures;
   // Deux quais pour une même destination : le plus chargé des deux.
   const quay = platforms.map((p) => p.crowding).sort((a, b) => CROWDING[b][1] - CROWDING[a][1])[0];
@@ -216,18 +221,20 @@ function directionRow({ key, line: lineId, headsign, departures, platforms }, li
   const details = el('details', { className: 'explained direction', open: today.open.has(id) },
     el('summary', {},
       badge(line),
-      el('span', { className: 'label' }, headsign ?? line.longName,
+      el('span', { className: 'label' }, name ?? line.longName,
         el('span', { className: 'state' },
+          first.via && el('small', {}, first.via),
           shortGauge(isBus(line) ? 'Bus' : 'Rame', first.crowding), shortGauge('Quai', quay),
           !onTime && delayText(first.delay))),
       el('span', { className: 'when' }, bigWait(first.time), el('small', {}, following(departures)))),
     el('div', { className: 'direction-body' },
-      el('ul', {}, ...departures.map(({ time, crowding, delay }) =>
+      el('ul', {}, ...departures.map(({ time, crowding, delay, via }) =>
         el('li', {},
           el('span', { className: 'hour' }, clock(time)),
-          el('span', { className: 'label' }, crowdingGauge(crowding)),
+          el('span', { className: 'label' }, crowdingGauge(crowding), via && el('small', {}, via)),
           delayText(delay)))),
-      ...platforms.map((p) => platformRow(p, line, el('span', { className: 'label' }, 'Affluence du quai'))),
+      ...platforms.map((p) => platformRow(key, p, line, el('span', { className: 'label' }, 'Affluence du quai'))),
+      line.mode !== 'tram' && el('p', { className: 'sub' }, 'Affluence non estimée pour les bus.'),
       onSelectLine && el('button', { type: 'button', className: 'line-link', onclick: () => onSelectLine(lineId) },
         `Voir la ligne ${line.name} sur la carte`)));
   details.dataset.key = id;
@@ -259,7 +266,7 @@ export function stopBlocks(data, lines, stopLines, onSelectLine) {
       quays.length > 0 && el('div', { className: 'model' }, kept.length ? 'Autres quais' : 'Affluence estimée sur les quais',
         ...quays.map((p) => {
           const line = lines.get(p.line);
-          return platformRow(p, line, badge(line), el('span', { className: 'label' }, p.headsign));
+          return platformRow('autres', p, line, badge(line), el('span', { className: 'label' }, p.headsign));
         })),
     ].filter(Boolean));
   }
