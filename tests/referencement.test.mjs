@@ -38,3 +38,9 @@ test('chaque vue mène à la page À propos', () => {
     assert.match(read(path), /href="\.\.\/a-propos\/"/, path);
   }
 });
+
+test('la page À propos mène au code et à la documentation', () => {
+  const page = read('a-propos/index.html');
+  assert.match(page, /href="https:\/\/github\.com\/guiguie34\/data_montpellier_metropole"/);
+  assert.match(page, /href="https:\/\/guiguie34\.github\.io\/data_montpellier_metropole\/contribuer\/"/);
+});
