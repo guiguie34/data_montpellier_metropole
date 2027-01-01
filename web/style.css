@@ -148,22 +148,32 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
 }
 .line-btn[aria-pressed="true"] .gauge { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
 
-/* Fil de la ligne choisie : ses véhicules entre les terminus. */
-.thread { position: relative; margin: 0 8px 16px; }
-.thread svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.thread path {
+/* Fil de la ligne choisie : une voie par sens, ses véhicules en flèches entre les terminus. */
+.thread { position: relative; margin: 0 8px 14px; }
+.thread .rails { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.rails path {
   fill: none; stroke: color-mix(in srgb, var(--c) 45%, var(--surface));
   stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
 }
-.thread-end { position: absolute; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; color: var(--muted); }
-.thread-end.start { left: -8px; }
-.thread-end.end { right: -8px; }
-.thread-marks { position: absolute; inset: 0; }
-.thread-marks i {
-  position: absolute; width: 10px; height: 10px; border-radius: 50%; background: var(--c); transform: translate(-50%, -50%);
+.rails .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 4; }
+.thread > span { position: absolute; font-size: 13px; line-height: 18px; white-space: nowrap; }
+.thread-title { display: flex; gap: 6px; max-width: calc(100% + 16px); }
+.thread-title.right { right: -8px; }
+.thread-title.left { left: -8px; }
+.thread-title span { overflow: hidden; text-overflow: ellipsis; }
+.thread-title b { font-size: 16px; }
+.thread-mark { padding: 0 6px; color: var(--muted); background: var(--surface); transform: translateX(-50%); }
+.thread-branch { color: var(--muted); }
+.thread-branch.before { transform: translate(calc(-100% - 4px), -50%); }
+.thread-branch.after { transform: translate(4px, -50%); }
+.thread i {
+  position: absolute; width: 8px; height: 8px; border-radius: 50%; transform: translate(-50%, -50%);
   box-shadow: 0 0 var(--glow) calc(var(--glow) / 3) color-mix(in srgb, var(--c) 70%, transparent);
 }
-.thread-marks i.late { outline: 2px solid var(--late); outline-offset: 2px; }
+.thread i svg { position: absolute; left: -6px; top: -4px; width: 20px; height: 16px; overflow: visible; }
+.thread i.back svg { transform: scaleX(-1); }
+.thread i path { fill: var(--c); stroke: var(--surface); stroke-width: 1.5; }
+.thread i.late path { stroke: var(--late); stroke-width: 2.5; }
 
 .line-btn.off { opacity: 0.35; }
 .line-btn:hover { opacity: 1; }

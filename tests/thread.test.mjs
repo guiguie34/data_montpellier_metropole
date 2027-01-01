@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { summarize } from '../web/panel.js';
+import { lanesOf, summarize } from '../web/panel.js';
 import { buildThread } from '../web/thread.js';
 
 // Un fil d'ouest en est : 0,001° de longitude fait environ 80 m ici.
@@ -56,4 +56,24 @@ test('le résumé ignore les véhicules sans estimation et compte les vrais reta
   assert.deepEqual([all.count, all.late, all.level], [4, 1, 'medium']);
   assert.equal(all.index, 60);
   assert.deepEqual(summarize([]), { count: 0, late: 0, level: null, index: null });
+});
+
+test('chaque sens a sa voie, son titre et ses véhicules', () => {
+  const trunk = way([3.8, 43.6], [3.9, 43.6]);
+  const branch = way([3.8, 43.6], [3.88, 43.6], [3.88, 43.59]);
+  const stop = (name, lon, lat = 43.6) => ({ name, lon, lat });
+  const thread = buildThread([trunk, branch], [stop('Juvignac', 3.8), stop('Pérols', 3.9), stop('Lattes', 3.88, 43.59)]);
+  const tram = (headsign, bearing) => ({ headsign, bearing, lon: 3.84, lat: 43.6 });
+  const [right, left] = lanesOf(thread, [tram('Pérols', 90), tram('Juvignac', 270), tram('Pérols', null), tram('Mosson', null)]);
+  assert.deepEqual([right.title, left.title], ['Vers Lattes ou Pérols', 'Vers Juvignac']);
+  // Sans cap, on suit la destination ; sans rien pour trancher, on ne montre pas un sens au hasard.
+  assert.deepEqual([right.vehicles.length, left.vehicles.length], [2, 1]);
+});
+
+test('une ligne en boucle nomme ses sens A et B, même si un seul roule', () => {
+  const trunk = way([3.8, 43.6], [3.9, 43.6]);
+  const thread = buildThread([trunk], [{ name: 'Garcia Lorca', lon: 3.8, lat: 43.6 }, { name: 'Garcia Lorca', lon: 3.9, lat: 43.6 }]);
+  const tram = (headsign, bearing) => ({ headsign, bearing, lon: 3.84, lat: 43.6 });
+  assert.deepEqual(lanesOf(thread, [tram('Garcia Lorca A', 90)]).map((l) => l.title), ['Sens A', 'Sens B']);
+  assert.deepEqual(lanesOf(thread, [tram('Garcia Lorca A', 270)]).map((l) => l.title), ['Sens B', 'Sens A']);
 });

@@ -114,48 +114,107 @@ function gaugeButton(line, summary, selectedLine, onSelectLine) {
 
 const threads = new WeakMap(); // le fil d'une ligne ne change pas : calculé une fois
 
-const ROW_PX = 32;
-const LABEL_PX = 20;
+const TITLE_PX = 20;
+const LANE_PX = 24;
+const FORK_PX = 24; // hauteur ajoutée par une fourche
+const MARK_PX = 18;
+// Un seul arrêt connu par ligne pour se situer : le premier de cette liste qu'elle dessert.
+const LANDMARKS = new Map([
+  ['Gare Saint-Roch', 'Gare Saint-Roch'],
+  ['Gare Saint-Roch - République', 'Gare Saint-Roch'],
+  ['Gambetta', 'Gambetta'],
+]);
 
-/** Fil d'une ligne de tram : ses véhicules à leur place entre les terminus. */
+/**
+ * Véhicules rangés par sens et nom de chaque sens. Sans cap connu, un véhicule suit ceux qui ont sa destination.
+ * Une ligne en boucle a deux fois le même terminus : la TaM y écrit « Garcia Lorca A » et « Garcia Lorca B ».
+ */
+export function lanesOf(thread, vehicles) {
+  const placed = vehicles.map((vehicle) =>
+    ({ vehicle, ...thread.place(vehicle.shown ?? [vehicle.lon, vehicle.lat], vehicle.bearing) }));
+  const wayOf = new Map(placed.filter((p) => p.forward != null).map((p) => [p.vehicle.headsign, p.forward]));
+  for (const p of placed) p.forward ??= wayOf.get(p.vehicle.headsign) ?? null;
+
+  const ends = (atStart) => [
+    ...thread.branches.filter((b) => b.atStart === atStart).map((b) => b.name),
+    atStart ? thread.startName : thread.endName,
+  ].filter(Boolean);
+  const loop = thread.startName && thread.startName === thread.endName;
+  const letterOf = (forward) => placed.find((p) => p.forward === forward)?.vehicle.headsign?.match(/ ([AB])$/)?.[1];
+  const title = (forward) => {
+    if (loop) {
+      const letter = letterOf(forward) ?? { A: 'B', B: 'A' }[letterOf(!forward)];
+      return letter ? `Sens ${letter}` : `Vers ${thread.endName}`;
+    }
+    return ends(!forward).length ? `Vers ${ends(!forward).join(' ou ')}` : 'Autre sens';
+  };
+  return [true, false].map((forward) =>
+    ({ forward, title: title(forward), vehicles: placed.filter((p) => p.forward === forward) }));
+}
+
+/** Fil d'une ligne de tram : une voie par sens, et ses véhicules en flèches à leur place entre les terminus. */
 function threadBlock(line, officialLine, vehicles, stops) {
+  const own = () => [...stops.values()].filter((s) => s.lines.includes(line.id));
   if (!threads.has(officialLine)) {
-    threads.set(officialLine, buildThread(officialLine.paths, [...stops.values()].filter((s) => s.lines.includes(line.id))));
+    const thread = buildThread(officialLine.paths, own());
+    const known = own();
+    const name = [...LANDMARKS.keys()].find((key) => known.some((s) => s.name === key));
+    const stop = known.find((s) => s.name === name);
+    threads.set(officialLine, thread && {
+      ...thread, landmark: stop && { name: LANDMARKS.get(name), x: thread.place([stop.lon, stop.lat]).x },
+    });
   }
   const thread = threads.get(officialLine);
   if (!thread) return null;
-  const top = (row) => LABEL_PX + ROW_PX * (row + 0.5);
-  const height = LABEL_PX + ROW_PX * thread.rows + (thread.branches.length ? LABEL_PX : 0);
-  const svg = svgEl('svg', { viewBox: `0 0 100 ${height}`, preserveAspectRatio: 'none' });
-  const rail = (d) => svg.append(svgEl('path', { d, 'vector-effect': 'non-scaling-stroke' }));
-  rail(`M${thread.from * 100} ${top(0)}H${thread.to * 100}`);
-  for (const { from, to, row, atStart } of thread.branches) {
-    const bend = Math.min(5, Math.abs(to - from) * 50) * (atStart ? -1 : 1);
-    rail(`M${from * 100} ${top(0)}L${from * 100 + bend} ${top(row)}H${to * 100}`);
-  }
-  const label = (text, atStart, y) => {
-    const node = el('span', { className: `thread-end ${atStart ? 'start' : 'end'}` }, text);
-    node.style.top = `${y}px`;
+
+  const lanes = lanesOf(thread, vehicles);
+  const laneHeight = LANE_PX + FORK_PX * (thread.rows - 1);
+  const gap = thread.landmark ? MARK_PX : 4;
+  const height = 2 * (TITLE_PX + laneHeight) + gap;
+  const tops = [0, TITLE_PX + laneHeight + gap];
+  const y = (lane, row) => tops[lane] + TITLE_PX + LANE_PX / 2 + FORK_PX * row;
+  const svg = svgEl('svg', { class: 'rails', viewBox: `0 0 100 ${height}`, preserveAspectRatio: 'none' });
+  const rail = (d, name = '') => svg.append(svgEl('path', { d, class: name, 'vector-effect': 'non-scaling-stroke' }));
+  const put = (node, x, top) => {
+    node.style.left = `${x * 100}%`;
+    node.style.top = `${top}px`;
     return node;
   };
-  const marks = vehicles.map((vehicle) => {
-    const { x, row, forward } = thread.place(vehicle.shown ?? [vehicle.lon, vehicle.lat], vehicle.bearing);
-    const mark = el('i', { className: late(vehicle) ? 'late' : '' });
-    const crowd = (vehicle.why?.index ?? 0) / 100;
-    mark.style.left = `${x * 100}%`;
-    // On roule à droite : vers la droite du fil, le véhicule passe dessous.
-    mark.style.top = `${top(row) + (forward == null ? 0 : forward ? 6 : -6)}px`;
-    mark.style.setProperty('--glow', `${Math.round(crowd * 22)}px`);
-    return mark;
+  const nodes = [];
+
+  if (thread.landmark) {
+    const { name, x } = thread.landmark;
+    rail(`M${x * 100} ${y(0, 0)}V${y(1, 0)}`, 'guide');
+    nodes.push(put(el('span', { className: 'thread-mark' }, name), x, tops[1] - gap));
+  }
+  lanes.forEach(({ forward, title, vehicles: running }, lane) => {
+    rail(`M${thread.from * 100} ${y(lane, 0)}H${thread.to * 100}`);
+    const heading = el('span', { className: `thread-title ${forward ? 'right' : 'left'}` },
+      ...(forward ? [el('span', {}, title), el('b', {}, '→')] : [el('b', {}, '←'), el('span', {}, title)]));
+    heading.style.top = `${tops[lane]}px`;
+    nodes.push(heading);
+    for (const { from, to, row, atStart, name } of thread.branches) {
+      const bend = Math.min(5, Math.abs(to - from) * 50) * (atStart ? -1 : 1);
+      rail(`M${from * 100} ${y(lane, 0)}L${from * 100 + bend} ${y(lane, row)}H${to * 100}`);
+      const label = el('span', { className: `thread-branch ${atStart ? 'after' : 'before'}` }, name);
+      nodes.push(put(label, from, y(lane, row)));
+    }
+    for (const { vehicle, x, row } of running) {
+      const mark = el('i', { className: `${forward ? '' : 'back'}${late(vehicle) ? ' late' : ''}` });
+      mark.style.setProperty('--glow', `${Math.round(((vehicle.why?.index ?? 0) / 100) * 22)}px`);
+      const arrow = svgEl('svg', { viewBox: '0 0 20 16' });
+      arrow.append(svgEl('path', { d: 'M4 2h7l6 6-6 6H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z' }));
+      mark.append(arrow);
+      nodes.push(put(mark, x, y(lane, row)));
+    }
   });
-  const box = el('div', { className: 'thread' }, svg,
-    label(thread.startName, true, 0), label(thread.endName, false, 0),
-    ...thread.branches.map(({ name, atStart, row }) => label(name, atStart, top(row) + 12)),
-    el('div', { className: 'thread-marks' }, ...marks));
+
+  const box = el('div', { className: 'thread' }, svg, ...nodes);
   box.style.height = `${height}px`;
   box.style.setProperty('--c', line.color);
   box.setAttribute('role', 'img');
-  box.setAttribute('aria-label', `Position des véhicules de la ligne ${line.name} entre ses terminus`);
+  box.setAttribute('aria-label', `Véhicules de la ligne ${line.name}. ${
+    lanes.map(({ title, vehicles: running }) => `${title} : ${running.length}`).join(', ')}`);
   return box;
 }
 

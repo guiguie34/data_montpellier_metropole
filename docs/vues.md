@@ -25,8 +25,9 @@ Sans sélection, le panneau dit si le réseau est calme ou chargé, combien de v
 de retard ou plus. Chaque ligne de tram a une jauge remplie selon l'affluence moyenne de ses véhicules ; le mot dessous
 est la moyenne de leurs niveaux. Le « ? » explique les jauges et les halos de la carte.
 
-Toucher une ligne montre son fil (`web/thread.js`) : le tracé déroulé entre les terminus, avec les fourches de la
-ligne 3. Un point est un véhicule ; son halo suit l'affluence et un anneau signale un retard.
+Toucher une ligne montre son fil (`web/thread.js`) : le tracé déroulé entre les terminus, une voie par sens, avec les
+fourches de la ligne 3 et un arrêt connu comme repère. Une flèche est un véhicule ; son halo suit l'affluence et un
+contour orange signale un retard. La ligne 4, en boucle, affiche « Sens A » et « Sens B » d'après le nom donné par la TaM.
 
 ## Les fiches de la vue en direct
 
