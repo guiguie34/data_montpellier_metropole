@@ -22,6 +22,9 @@ const MAJOR_STOPS = new Set([
 const VEHICLE_LAYERS = ['vehicle-selected', 'vehicles-tram', 'vehicles-bus'];
 const STOP_LAYERS = ['tram-stops', 'bus-stops'];
 
+const BUS_LINE_WIDTH = ['interpolate', ['linear'], ['zoom'], 11, 2.2, 16, 4.5];
+const BUS_NETWORK_WIDTH = ['interpolate', ['linear'], ['zoom'], 11, 1.2, 16, 2.6];
+
 export const stripeWidth = (zoom) => Math.max(3, Math.min(5.5, 3 + ((zoom - 11) / 5) * 2.5));
 
 const fadeDuration = () =>
@@ -247,6 +250,23 @@ const GLOW_RADIUS_EXPR = [
 
 // ---------- Construction des sources ----------
 
+const TRACED_MAX_STEP_M = 300; // écart moyen entre deux points ; un vrai tracé en a un tous les 40 m au plus
+
+/** Faux si la ligne n'est connue que d'arrêt en arrêt : ses traits droits couperaient à travers la ville. */
+export function isTraced(paths) {
+  let length = 0;
+  let steps = 0;
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i += 1) {
+      const [lon, lat] = path[i];
+      const [fromLon, fromLat] = path[i - 1];
+      length += Math.hypot((lon - fromLon) * Math.cos((lat * Math.PI) / 180), lat - fromLat) * 111_195;
+      steps += 1;
+    }
+  }
+  return steps > 0 && length / steps < TRACED_MAX_STEP_M;
+}
+
 function buildSources(lines, stops, corridors) {
   const busLineFeatures = [];
   for (const line of lines.values()) {
@@ -254,7 +274,7 @@ function buildSources(lines, stops, corridors) {
     busLineFeatures.push({
       type: 'Feature',
       geometry: { type: 'MultiLineString', coordinates: line.paths },
-      properties: { line: line.id },
+      properties: { line: line.id, traced: isTraced(line.paths) },
     });
   }
 
@@ -362,7 +382,7 @@ export function addLayers(map, { lines, stops, corridors, theme: themeName = 'ni
   const tramTrackMix = themeName === 'night' ? 0.72 : 0.78;
   const zero = { duration: 0, delay: 0 };
 
-  // 1. Lignes de bus (visibles uniquement lorsqu'une ligne de bus est choisie).
+  // 1. Lignes de bus : toutes, en filigrane, quand les bus sont affichés ; en plein quand une seule est choisie.
   map.addLayer({
     id: 'bus-lines',
     type: 'line',
@@ -370,7 +390,7 @@ export function addLayers(map, { lines, stops, corridors, theme: themeName = 'ni
     layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
     paint: {
       'line-color': lineColorMatch(lines, themeName, 0.8),
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2.2, 16, 4.5],
+      'line-width': BUS_LINE_WIDTH,
       'line-opacity': 0.88,
     },
   });
@@ -700,7 +720,11 @@ export function filterLayers(map, { line = null, modes = new Set(['tram']), line
   if (line) {
     const isTram = activeLines.get(line)?.mode === 'tram';
     setVisibility(map, 'bus-lines', !isTram);
-    if (!isTram) map.setFilter('bus-lines', ['==', ['get', 'line'], line]);
+    if (!isTram) {
+      map.setFilter('bus-lines', ['==', ['get', 'line'], line]);
+      map.setPaintProperty('bus-lines', 'line-width', BUS_LINE_WIDTH);
+      setPaintWithFade(map, 'bus-lines', 'line-opacity', 0.88, transition);
+    }
 
     // Les autres lignes de tram restent visibles mais très estompées.
     setVisibility(map, 'tram-lines', true);
@@ -753,7 +777,12 @@ export function filterLayers(map, { line = null, modes = new Set(['tram']), line
   const showTram = modes.has('tram');
   const showBus = modes.has('bus');
 
-  setVisibility(map, 'bus-lines', false);
+  setVisibility(map, 'bus-lines', showBus);
+  if (showBus) {
+    map.setFilter('bus-lines', ['get', 'traced']);
+    map.setPaintProperty('bus-lines', 'line-width', BUS_NETWORK_WIDTH);
+    setPaintWithFade(map, 'bus-lines', 'line-opacity', 0.5, transition);
+  }
   setVisibility(map, 'tram-lines', showTram);
   setPaintWithFade(map, 'tram-lines', 'line-opacity', 1, transition);
   setVisibility(map, 'tram-lines-selected', false);
