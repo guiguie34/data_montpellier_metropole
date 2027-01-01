@@ -37,6 +37,7 @@ class Trip:
     route: Route | None = None  # parcours sur la voie, pour les trams et bustrams
     terminus: str | None = None  # quai final ; None si la course revient à son point de départ
     block: str | None = None  # courses enchaînées dans la journée par un même véhicule
+    way: str | None = None  # « A » ou « B » si les deux sens finissent au même terminus
 
 
 @dataclass
@@ -101,6 +102,30 @@ def distance_m(lat1, lon1, lat2, lon2) -> float:
 def color(value: str | None, default: str) -> str:
     """Couleur CSS ; tout autre texte serait injecté tel quel dans le style des pages."""
     return "#" + (value if value and re.fullmatch(r"[0-9A-Fa-f]{6}", value) else default)
+
+
+WAYS = {"0": "A", "1": "B"}  # codes de sens du GTFS, tels que la TaM les écrit sur la ligne 4
+
+
+def name_ways(trips: dict, directions: dict, stop_names: dict) -> None:
+    """Distingue les deux sens d'une ligne en boucle, qui finissent au même terminus.
+
+    Selon la période, la TaM écrit « Garcia Lorca A » ou seulement « Garcia Lorca » : la lettre
+    est alors ajoutée, sinon les deux sens seraient confondus.
+    """
+    names = defaultdict(lambda: defaultdict(set))  # {(ligne, terminus): {sens: noms sans lettre}}
+    for trip_id, trip in trips.items():
+        if trip.terminus:
+            name = re.sub(r"( Sens)? [AB]$", "", trip.headsign)
+            names[trip.line_id, stop_names[trip.terminus]][directions[trip_id]].add(name)
+    for trip_id, trip in trips.items():
+        if not trip.terminus:
+            continue
+        by_way = names[trip.line_id, stop_names[trip.terminus]]
+        if len(by_way) > 1 and set.intersection(*by_way.values()):
+            trip.way = WAYS.get(directions[trip_id])
+            if trip.way and not trip.headsign.endswith(f" {trip.way}"):
+                trip.headsign = f"{trip.headsign} {trip.way}"
 
 
 def load_network(
@@ -171,6 +196,7 @@ def load_network(
         patterns[trip.line_id, directions[trip_id]][pattern] += 1
         if lines[trip.line_id].mode == "tram":
             tram_trips[trip.line_id, pattern].append(trip)
+    name_ways(trips, directions, {stop_id: name for stop_id, (name, _, _) in stops.items()})
     for (line_id, _), counter in patterns.items():
         for pattern in counter:
             for stop_id in pattern:

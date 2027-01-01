@@ -10,6 +10,36 @@
 
 S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`.
 
+## La recherche et les modes
+
+La recherche (`web/search.js`) donne les arrêts d'abord, avec leurs lignes : ceux dont le nom commence par le texte
+tapé, puis les arrêts de tram avant ceux de bus. Un numéro exact (« 13 », « bus 15 ») met la ligne en tête.
+
+« Trams » et « Bus » choisissent les véhicules affichés. En mode « Bus », les tracés du réseau apparaissent en
+filigrane, sauf ceux qui ne sont connus que d'arrêt en arrêt (Amigo, 91) : leurs traits droits couperaient à travers
+la ville. Ils restent visibles quand la ligne est choisie seule.
+
+## Le résumé du réseau
+
+Sans sélection, le panneau dit si le réseau est calme ou chargé, combien de véhicules roulent et combien ont 2 minutes
+de retard ou plus. Chaque ligne de tram a une jauge remplie selon l'affluence moyenne de ses véhicules ; le mot dessous
+est la moyenne de leurs niveaux. Le « ? » explique les jauges et les halos de la carte.
+
+Toucher une ligne montre son fil (`web/thread.js`) : le tracé déroulé entre les terminus, une voie par sens, avec les
+fourches de la ligne 3 et un arrêt connu comme repère. Une flèche est un véhicule ; son halo suit l'affluence et un
+contour orange signale un retard. La ligne 4, en boucle, affiche « Sens A » et « Sens B » d'après le nom donné par la TaM.
+
+## Les fiches de la vue en direct
+
+- **Arrêt** : une ligne par terminus et par sens, triées par prochain départ. La TaM écrit un même terminus de
+  plusieurs façons (« Ch Gaulle Via Aig », « Charles de Gaulle ») : c'est l'arrêt final qui compte, et l'itinéraire est
+  signalé à part (« via Aiguelongue »). Chacune donne l'affluence de la prochaine
+  rame et du quai, et le retard s'il y en a un. Déplier une ligne montre tous ses départs et le détail du quai. Au-delà d'une ligne desservie, des pastilles filtrent la liste.
+- **Rame ou bus** : prochain arrêt et affluence, puis le parcours restant façon plan de ligne. Les arrêts lointains,
+  l'origine de la position et le modèle sont repliés.
+
+La fiche d'arrêt est la même dans la maquette ; celle des rames y garde sa présentation.
+
 ## La vue en relief
 
 `/relief/` est une page séparée, avec sa propre interface. Le flux de voyageurs estimé y est élevé

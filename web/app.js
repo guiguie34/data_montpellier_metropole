@@ -9,6 +9,7 @@ import { askedStop, breathe, everyVisible, pageShown, recall, remember, setStop,
 import {
   dot, mountPanel, renderAlertsSheet, renderOverview, renderStopSheet, renderVehicleSheet,
 } from './panel.js';
+import { find, normalize, split } from './search.js';
 import { clock, crowdingGauge, el, isBus, summary, today, whyBlock } from './sheets.js';
 import { lineColors, theme } from './theme.js';
 
@@ -55,9 +56,6 @@ async function api(path) {
   return response.json();
 }
 
-const normalize = (text) =>
-  text.normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[-’']/g, ' ').toLowerCase();
-
 function mapPadding() {
   const rect = map.getContainer().getBoundingClientRect();
   if (isDesktop()) {
@@ -66,7 +64,7 @@ function mapPadding() {
   }
   const panelHeight = $('panel').getBoundingClientRect().height;
   const bottom = Math.min(Math.round(rect.height * 0.42), Math.round(panelHeight + 28));
-  return { top: 80, bottom, left: 20, right: 20 };
+  return { top: 130, bottom, left: 20, right: 20 };
 }
 
 function flyOffset() {
@@ -463,11 +461,13 @@ async function refreshAlerts() {
 // ---------- Panneau et sélection ----------
 
 function select(selection) {
+  if (selection) clearSearch(); // toucher la carte referme les résultats, qui cachent la fiche
   const same = selection?.type === state.selection?.type && selection?.id === state.selection?.id;
   if (same) return;
   state.selection = selection;
   lastSheet = null;
   today.open.clear();
+  today.line = null;
   setStop(selection?.type === 'stop' ? state.stops.get(selection.id)?.name ?? null : null);
   selectStop(map, selection?.type === 'stop' ? selection.id : null);
   renderVehicles(performance.now(), 0);
@@ -493,6 +493,7 @@ function selectLine(id) {
   state.selection = null;
   lastSheet = null;
   today.open.clear();
+  today.line = null;
   setStop(null);
   selectStop(map, null);
   applyFilter();
@@ -510,6 +511,8 @@ async function renderPanel({ quiet = false, useCache = false } = {}) {
   if (!selection) {
     const content = renderOverview({
       lines: state.lines,
+      official: state.official,
+      stops: state.stops,
       vehicles: state.vehicles,
       alerts: state.alerts,
       selectedLine: state.line,
@@ -579,72 +582,77 @@ async function renderPanel({ quiet = false, useCache = false } = {}) {
 
 // ---------- Recherche ----------
 
+const SEARCH_BADGES = 4; // au-delà, un arrêt annonce seulement combien de lignes il reste
+
 function search() {
-  const query = normalize($('search').value.trim()).replace(/^ligne\s+/, '');
   const results = $('results');
-  results.hidden = !query;
-  if (!query) return;
+  const found = find($('search').value, state.lines, state.stops);
+  results.hidden = !found;
+  $('search-clear').hidden = !$('search').value;
+  if (!found) return;
 
-  const kindMatch = (l) => {
-    if (query.length >= 3 && 'bustram'.startsWith(query)) return l.vehicle === 'bustram';
-    const m = query.match(/^(bustram|tram|bus)\s+(.+)$/);
-    if (!m) return false;
-    const [, kind, rest] = m;
-    if (kind === 'bustram' && l.vehicle !== 'bustram') return false;
-    if (kind === 'tram' && (l.mode !== 'tram' || isBus(l))) return false;
-    if (kind === 'bus' && !isBus(l)) return false;
-    return normalize(l.name) === rest || normalize(l.longName).includes(rest);
+  const name = (text) => {
+    const [before, match, after] = split(text, found.query);
+    return el('span', { className: 'label' }, before, match && el('b', {}, match), after);
   };
-  const lines = [...state.lines.values()]
-    .filter((l) => normalize(l.name) === query || normalize(l.longName).includes(query) || kindMatch(l))
-    .sort((a, b) =>
-      ((normalize(b.name) === query) || kindMatch(b)) - ((normalize(a.name) === query) || kindMatch(a)));
-  const stops = [...state.stops.values()]
-    .filter((s) => normalize(s.name).includes(query))
-    .sort((a, b) =>
-      normalize(b.name).startsWith(query) - normalize(a.name).startsWith(query)
-      || a.name.localeCompare(b.name, 'fr'));
-
   const item = (action, ...content) =>
     el('li', {}, el('button', {
       type: 'button',
       onclick: () => {
-        $('search').value = '';
         $('search').blur();
-        results.hidden = true;
+        clearSearch();
         action();
       },
     }, ...content));
+  const group = (title, items) =>
+    (items.length ? [el('li', { className: 'results-title' }, title), ...items] : []);
 
-  results.replaceChildren(
-    ...lines.slice(0, 6).map((l) => item(() => selectLine(l.id), dot(l), l.longName)),
-    ...stops.slice(0, 12).map((s) => item(() => {
-      if (state.line && !s.lines.includes(state.line)) state.line = null;
-      if (s.lines.every((id) => state.official.get(id)?.mode === 'bus') && !state.modes.has('bus')) {
-        state.modes.add('bus');
-      }
-      applyFilter();
-      map.flyTo({ center: [s.lon, s.lat], zoom: 15.5, offset: flyOffset() });
-      select({ type: 'stop', id: s.id });
-    }, s.name)),
-  );
+  const lines = group('Lignes', found.lines.map((l) => item(() => selectLine(l.id), dot(l), name(l.longName))));
+  const stops = group('Arrêts', found.stops.map((stop) => {
+    const served = stop.lines.map((id) => state.lines.get(id)).filter(Boolean);
+    // Un numéro de trop prendrait la même place que « +1 ».
+    const shown = served.length > SEARCH_BADGES + 1 ? served.slice(0, SEARCH_BADGES) : served;
+    const badges = el('span', { className: 'results-lines' }, ...shown.map(dot),
+      served.length > shown.length && el('small', {}, `+${served.length - shown.length}`));
+    const button = item(() => openStop(stop), name(stop.name), badges);
+    button.firstChild.setAttribute('aria-label', `${stop.name}, ${served.length > 1 ? 'lignes' : 'ligne'} ${served.map((l) => l.name).join(', ')}`);
+    return button;
+  }));
+  results.replaceChildren(...(found.linesFirst ? [...lines, ...stops] : [...stops, ...lines]));
   if (!results.children.length) {
     results.append(el('li', { className: 'empty' }, 'Aucune ligne ni aucun arrêt trouvé'));
   }
+  results.scrollTop = 0;
+}
+
+function clearSearch() {
+  $('search').value = '';
+  search();
+}
+
+function openStop(stop) {
+  if (state.line && !stop.lines.includes(state.line)) state.line = null;
+  if (stop.lines.every((id) => state.official.get(id)?.mode === 'bus')) state.modes.add('bus');
+  applyFilter();
+  map.flyTo({ center: [stop.lon, stop.lat], zoom: 15.5, offset: flyOffset() });
+  select({ type: 'stop', id: stop.id });
 }
 
 // ---------- Démarrage ----------
 
 function bindControls() {
   $('search').addEventListener('input', search);
+  $('search-clear').onclick = () => {
+    clearSearch();
+    $('search').focus();
+  };
   $('search').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') $('results').querySelector('button')?.click();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if ($('search').value || !$('results').hidden) {
-      $('search').value = '';
-      search();
+    if ($('search').value) {
+      clearSearch();
     } else if (state.selection) {
       select(null);
     }
