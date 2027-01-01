@@ -196,6 +196,7 @@ def test_api_all_routes_with_data_and_format_matches_legacy(pg_url, tmp_path):
                     "stop",
                     "time",
                     "delay",
+                    "planned",
                     "crowding",
                     "length",
                 }
