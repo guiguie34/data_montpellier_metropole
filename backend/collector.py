@@ -1892,7 +1892,7 @@ class Collector:
             )
 
     async def run_habits(self) -> None:
-        """Apprend l'allure habituelle des trams dans les positions des derniers jours."""
+        """Apprend l'allure habituelle des trams et des bus dans les positions des derniers jours."""
         started = self.clock()
         if self.pool is None or self.network is None or await self.check_lock() != "held":
             await self._record_status(
@@ -1900,27 +1900,29 @@ class Collector:
             )
             return
         try:
-            routes = {
-                trip_id: (trip.line_id, trip.route)
-                for trip_id, trip in self.network.trips.items()
-                if trip.route is not None
-            }
+            trips = self.network.trips.items()
+            trams = {trip_id: (trip.line_id, trip.route) for trip_id, trip in trips if trip.route}
+            buses = {trip_id: (trip.line_id, trip.road) for trip_id, trip in trips if trip.road}
             today = _utc(self.clock()).date()
             learned = []
-            for line_id in await db.load_tram_line_ids(self.pool):
-                # Un jour et une ligne à la fois, pour ne pas charger toutes les positions en mémoire.
-                for back in range(HABIT_DAYS + 1):  # aujourd'hui compris
-                    positions = await db.load_line_positions(
-                        self.pool, today - timedelta(days=back), line_id
-                    )
-                    learned.append(await asyncio.to_thread(habits.learn, positions, routes))
-                    del positions
-            self.habits = await asyncio.to_thread(habits.Habits, learned)
-            log.info(
-                "Allure des trams apprise : %d exemples en %.0f s",
-                len(self.habits),
-                self.clock() - started,
-            )
+            for name, routes in (("trams", trams), ("bus", buses)):
+                for line_id in sorted({line_id for line_id, _ in routes.values()}):
+                    # Un jour et une ligne à la fois, pour ne pas charger toutes les positions en mémoire.
+                    for back in range(HABIT_DAYS + 1):  # aujourd'hui compris
+                        positions = await db.load_line_positions(
+                            self.pool, today - timedelta(days=back), line_id
+                        )
+                        learned.append(await asyncio.to_thread(habits.learn, positions, routes))
+                        del positions
+                # Au démarrage, les trams n'attendent pas les bus ; ensuite, tout change d'un coup.
+                if name == "bus" or self.habits is None:
+                    self.habits = await asyncio.to_thread(habits.Habits, learned)
+                log.info(
+                    "Allure apprise (%s) : %d exemples en tout, %.0f s",
+                    name,
+                    sum(len(rows) for day in learned for rows in day.values()),
+                    self.clock() - started,
+                )
             await self._record_status("allures", started, True, None, continuous=False)
         except Exception as err:
             # L'apprentissage précédent, ou à défaut les prévisions, continue de servir.

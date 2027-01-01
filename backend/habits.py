@@ -1,4 +1,4 @@
-"""Avance habituelle d'un tram, apprise des positions enregistrées.
+"""Avance habituelle d'un tram ou d'un bus, apprise des positions enregistrées.
 
 Un tram vu ici, à cette vitesse et arrêté depuis tant de secondes : on cherche les trams déjà vus
 dans la même situation et on regarde où ils étaient ensuite (méthode des plus proches voisins).
@@ -6,6 +6,7 @@ dans la même situation et on regarde où ils étaient ensuite (méthode des plu
 
 import math
 from itertools import groupby
+from typing import NamedTuple
 
 import numpy as np
 
@@ -20,7 +21,6 @@ from .motion import (
 )
 
 NEIGHBORS = 15
-WINDOW_M = 60  # on ne compare qu'à des trams vus à cette distance au plus
 # Écarts comptant autant l'un que l'autre dans la ressemblance entre deux situations.
 DISTANCE_SCALE_M = 15
 SPEED_SCALE = 1.5  # m/s
@@ -28,12 +28,24 @@ STILL_SCALE_S = 12
 HORIZON_SCALE_S = 2
 FAST = 15  # m/s ; au-delà, les trams se ressemblent
 MAX_STILL_S = 60
-TOO_DIFFERENT = 9  # écart total au-delà duquel le dernier voisin ne ressemble plus
 STILL_M = 15  # déplacement en dessous duquel un tram n'a pas bougé (imprécision de la position)
 MIN_HORIZON_S = 5
 MAX_NEXT = 6  # positions suivantes retenues pour chaque situation
 MAX_BACK_M = 60  # recul au-delà duquel la suite n'est plus la même course
 CHUNK = 32  # paquets tenant dans le cache du processeur : deux fois plus rapide
+
+
+class Likeness(NamedTuple):
+    """Jusqu'où une situation passée est comparable."""
+
+    window: float  # on ne compare qu'à des véhicules vus à cette distance au plus, en mètres
+    too_different: float  # écart total au-delà duquel le dernier voisin ne ressemble plus
+
+
+TRAM = Likeness(60, 9)
+# Moins de passages au même endroit et des allures plus variées : il faut chercher plus loin.
+BUS = Likeness(120, 20)
+SEAM_M = max(TRAM.window, BUS.window)
 
 
 def track_key(line_id: str, route: Route) -> tuple:
@@ -131,7 +143,7 @@ def _on_one_lap(rows: np.ndarray, track: Track) -> np.ndarray:
         return rows
     rows[:, 0] %= track.lap
     # Les abords du raccord sont répétés de l'autre côté, pour garder tous leurs voisins.
-    before, after = rows[rows[:, 0] > track.lap - WINDOW_M], rows[rows[:, 0] < WINDOW_M]
+    before, after = rows[rows[:, 0] > track.lap - SEAM_M], rows[rows[:, 0] < SEAM_M]
     shift = np.array([track.lap, 0, 0, 0, 0], dtype=np.float32)
     return np.concatenate([before - shift, rows, after + shift])
 
@@ -161,7 +173,9 @@ class Habits:
     def forget_others(self, trip_ids) -> None:
         self._since = {trip: known for trip, known in self._since.items() if trip in trip_ids}
 
-    def advances(self, key: tuple, distance: float, speed: float, still: float) -> list | None:
+    def advances(
+        self, key: tuple, distance: float, speed: float, still: float, likeness: Likeness = TRAM
+    ) -> list | None:
         """Avance prévue toutes les STEP_S secondes, ou None si trop peu de trams se ressemblent.
 
         `distance` : endroit de la voie, ramené à un seul tour sur une boucle (`Track.place`).
@@ -169,7 +183,7 @@ class Habits:
         if key not in self.tracks or not math.isfinite(speed):
             return None
         rows = self.tracks[key]
-        low, high = np.searchsorted(rows[0], (distance - WINDOW_M, distance + WINDOW_M))
+        low, high = np.searchsorted(rows[0], (distance - likeness.window, distance + likeness.window))
         if high - low < NEIGHBORS:
             return None
         distances, speeds, stills, horizons, advances = rows[:, low:high]
@@ -182,7 +196,7 @@ class Habits:
         gap = gap + ((horizons - wanted) / HORIZON_SCALE_S) ** 2
         nearest = np.argpartition(gap, NEIGHBORS - 1, axis=1)[:, :NEIGHBORS]
         worst = np.take_along_axis(gap, nearest, axis=1).max(axis=1)
-        if np.median(worst) > TOO_DIFFERENT**2:
+        if np.median(worst) > likeness.too_different**2:
             return None
         expected = np.median(advances[nearest], axis=1)
         return [0.0, *np.maximum.accumulate(np.maximum(expected, 0)).tolist()]

@@ -35,6 +35,7 @@ class Trip:
     line_id: str
     headsign: str
     route: Route | None = None  # parcours sur la voie, pour les trams et bustrams
+    road: Route | None = None  # même chose pour un bus ; à part, car l'affluence s'appuie sur `route`
     terminus: str | None = None  # quai final ; None si la course revient à son point de départ
     block: str | None = None  # courses enchaînées dans la journée par un même véhicule
     way: str | None = None  # « A » ou « B » si les deux sens finissent au même terminus
@@ -200,7 +201,7 @@ def load_network(
     # Parcours le plus fréquent de chaque ligne et sens, et lignes desservant chaque quai.
     patterns = defaultdict(Counter)
     stop_lines = defaultdict(set)
-    tram_trips = defaultdict(list)
+    tram_trips, bus_trips = defaultdict(list), defaultdict(list)
     shared = {}  # des milliers de courses ont les mêmes temps de trajet : une seule copie
     for trip_id, sequence in sequences.items():
         trip = trips.get(trip_id)
@@ -215,8 +216,8 @@ def load_network(
         if pattern[0] != pattern[-1]:
             trip.terminus = pattern[-1]
         patterns[trip.line_id, directions[trip_id]][pattern] += 1
-        if lines[trip.line_id].mode == "tram":
-            tram_trips[trip.line_id, pattern].append(trip)
+        by_pattern = tram_trips if lines[trip.line_id].mode == "tram" else bus_trips
+        by_pattern[trip.line_id, pattern].append(trip)
     name_ways(trips, directions, {stop_id: name for stop_id, (name, _, _) in stops.items()})
     for (line_id, _), counter in patterns.items():
         for pattern in counter:
@@ -242,6 +243,9 @@ def load_network(
         )
 
     assign_routes(lines, stops, tram_trips)
+    # Sans tracé officiel, la ligne est droite d'un arrêt à l'autre : un bus ne peut pas la suivre.
+    bus_trips = {key: found for key, found in bus_trips.items() if key[0] in drawn}
+    assign_roads(lines, stops, bus_trips)
 
     return Network(
         lines=lines,
@@ -252,11 +256,28 @@ def load_network(
 
 
 def assign_routes(lines: dict, stops: dict, tram_trips: dict) -> None:
-    """Cale chaque course de tram ou de bustram sur sa voie, une seule fois par suite d'arrêts."""
+    """Cale chaque course de tram ou de bustram sur sa voie."""
+    used = {}  # voies suivies par au moins une course de tram
+    for line_id, trips, route in match_trips(lines, stops, tram_trips):
+        for trip in trips:
+            trip.route = route
+        if route and lines[line_id].vehicle == "tram":
+            used[id(route.track)] = route.track
+    link_junctions(list(used.values()))
+
+
+def assign_roads(lines: dict, stops: dict, bus_trips: dict) -> None:
+    """Cale chaque course de bus sur le tracé de sa ligne."""
+    for _, trips, route in match_trips(lines, stops, bus_trips):
+        for trip in trips:
+            trip.road = route
+
+
+def match_trips(lines: dict, stops: dict, by_pattern: dict):
+    """(ligne, courses, parcours ou None), calculé une seule fois par suite d'arrêts."""
     tracks = {
-        line.id: orient(line.paths, single_track=line.vehicle == "tram")
-        for line in lines.values()
-        if line.mode == "tram"
+        line_id: orient(lines[line_id].paths, single_track=lines[line_id].vehicle == "tram")
+        for line_id in {line_id for line_id, _ in by_pattern}
     }
     passes = {}
 
@@ -267,14 +288,8 @@ def assign_routes(lines: dict, stops: dict, tram_trips: dict) -> None:
             passes[key] = track.project(lat, lon, MAX_STOP_OFFSET_M)
         return passes[key]
 
-    used = {}  # voies suivies par au moins une course de tram
-    for (line_id, pattern), trips in tram_trips.items():
-        route = match_route(pattern, tracks[line_id], project)
-        for trip in trips:
-            trip.route = route
-        if route and lines[line_id].vehicle == "tram":
-            used[id(route.track)] = route.track
-    link_junctions(list(used.values()))
+    for (line_id, pattern), trips in by_pattern.items():
+        yield line_id, trips, match_route(pattern, tracks[line_id], project)
 
 
 def line_name(properties: dict) -> str:

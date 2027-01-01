@@ -10,7 +10,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from backend import db, motion
 from backend.collector import Collector
-from backend.habits import Habits, learn, project_all, track_key
+from backend.habits import BUS, Habits, learn, project_all, track_key
 from backend.motion import Move, Track
 from backend.realtime import movement
 from tests.test_punctuality import _fresh_pool, pg_url  # noqa: F401
@@ -131,13 +131,29 @@ def test_collector_learns_from_the_last_days_and_keeps_working_without(pg_url):
                             for trip, v, t, lat, lon, speed in seen
                         ],
                     )
+                await db.save_positions(
+                    pool,
+                    [
+                        (datetime.fromtimestamp(hours + t, timezone.utc), "bus", trip, "6", lat, lon, None, speed)
+                        for trip, _, t, lat, lon, speed in ride("B0", [(0, 100, 10), (30, 400, 10)])
+                    ],
+                )
                 await col.run_habits()  # pas encore de réseau
                 assert col.habits is None
                 col.network = SimpleNamespace(
-                    trips={trip: SimpleNamespace(line_id=line, route=route) for trip, (line, route) in ROUTES.items()}
+                    trips={
+                        **{
+                            trip: SimpleNamespace(line_id=line, route=route, road=None)
+                            for trip, (line, route) in ROUTES.items()
+                        },
+                        "B0": SimpleNamespace(line_id="6", route=None, road=ROUTE),
+                    }
                 )
                 await col.run_habits()
-                assert len(col.habits) == len(learned(rows)) + 1
+                bus_key = track_key("6", ROUTE)
+                assert set(col.habits.tracks) == {KEY, bus_key}
+                assert col.habits.tracks[bus_key].shape[1] == 1
+                assert len(col.habits) == len(learned(rows)) + 2
                 assert col.habits.advances(KEY, 100, 10, 0)[6] > 150
 
                 known = col.habits
@@ -172,7 +188,7 @@ def test_impossible_jumps_are_not_learned():
 
 
 def test_a_tram_held_for_long_stays_until_it_moves():
-    network = SimpleNamespace(trips={"T0": SimpleNamespace(line_id="1", route=ROUTE)})
+    network = SimpleNamespace(trips={"T0": SimpleNamespace(line_id="1", route=ROUTE, road=None)})
     habits = learned(passing(40))
 
     def seen(time, meters, speed=0):
@@ -194,7 +210,7 @@ def test_a_tram_held_for_long_stays_until_it_moves():
 
 
 def test_an_unexpected_error_only_costs_the_learned_advance(caplog):
-    network = SimpleNamespace(trips={"T0": SimpleNamespace(line_id="1", route=ROUTE)})
+    network = SimpleNamespace(trips={"T0": SimpleNamespace(line_id="1", route=ROUTE, road=None)})
     vehicle = pb.VehiclePosition(timestamp=1000)
     vehicle.trip.trip_id = "T0"
     vehicle.position.latitude, vehicle.position.longitude = 43.6, 3.81
@@ -204,3 +220,27 @@ def test_an_unexpected_error_only_costs_the_learned_advance(caplog):
         move = movement(vehicle, pb.TripUpdate(), network, None, habits)
         assert move is not None and move.advances is None
     assert caplog.text.count("Allure apprise inutilisable") == 1
+
+
+def test_a_bus_is_compared_with_passages_seen_further_away():
+    """Un bus passe moins souvent qu'un tram : à 100 m du dernier exemple, il en tire encore parti."""
+    habits = learned([row for i in range(40) for row in ride(f"T{i}", [(0, 200, 10), (30, 500, 10)], 1000 * i)])
+    assert habits.advances(KEY, 100, 10, 0) is None
+    assert habits.advances(KEY, 100, 10, 0, BUS)[6] == pytest.approx(300, abs=5)
+    network = SimpleNamespace(
+        trips={
+            "tram": SimpleNamespace(line_id="1", route=ROUTE, road=None),
+            "bus": SimpleNamespace(line_id="1", route=None, road=ROUTE),
+            "sans tracé": SimpleNamespace(line_id="1", route=None, road=None),
+        }
+    )
+    moves = {}
+    for trip in network.trips:
+        vehicle = pb.VehiclePosition(timestamp=1000)
+        vehicle.trip.trip_id = trip
+        vehicle.position.latitude, vehicle.position.longitude = 43.6, 3.80 + 100 * M
+        vehicle.position.speed = 10
+        moves[trip] = movement(vehicle, pb.TripUpdate(), network, None, habits)
+    assert moves["tram"].advances is None
+    assert moves["bus"].advances is not None
+    assert moves["sans tracé"] is None

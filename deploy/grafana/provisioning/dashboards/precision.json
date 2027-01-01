@@ -47,7 +47,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  SUM(sum_abs_m)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  SUM(sum_abs_m)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE line_id ~ '$vehicules' AND service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
         }
       ],
       "description": "Écart absolu moyen entre la position prévue et celle relevée ensuite par la TaM, par jour de service et par ligne. Aucune donnée tant que les premiers relevés ne sont pas enregistrés.",
@@ -104,7 +104,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  CASE WHEN learned THEN 'Apprises' ELSE 'Estimées' END AS metric,\n  SUM(sum_abs_m)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, learned\nORDER BY service_day, learned DESC"
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  CASE WHEN learned THEN 'Apprises' ELSE 'Estimées' END AS metric,\n  SUM(sum_abs_m)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE line_id ~ '$vehicules' AND service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, learned\nORDER BY service_day, learned DESC"
         }
       ],
       "description": "Écart absolu moyen par jour, toutes lignes confondues, selon que la trajectoire utilisait l'allure apprise ou la seule estimation. Aucune donnée tant que les premiers relevés ne sont pas enregistrés.",
@@ -161,7 +161,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  100.0 * SUM(within_50)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  100.0 * SUM(within_50)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE line_id ~ '$vehicules' AND service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
         }
       ],
       "description": "Part des relevés dont l'écart absolu est inférieur à 50 m, par jour et par ligne. Plus la courbe est haute, meilleure est la précision.",
@@ -219,7 +219,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  100.0 * SUM(over_200)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
+          "rawSql": "SELECT\n  service_day::timestamp AT TIME ZONE 'Europe/Paris' AS time,\n  'Ligne ' || line_id AS metric,\n  100.0 * SUM(over_200)::double precision / NULLIF(SUM(points), 0) AS value\nFROM position_errors\nWHERE line_id ~ '$vehicules' AND service_day BETWEEN ($__timeFrom()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n                      AND ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\nGROUP BY service_day, line_id\nORDER BY service_day, line_id"
         }
       ],
       "description": "Part des relevés dont l'écart absolu dépasse 200 m, par jour et par ligne. Doit rester aussi basse que possible.",
@@ -288,7 +288,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH dernier AS (\n  SELECT MAX(service_day) AS jour\n  FROM position_errors\n  WHERE service_day <= ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n)\nSELECT\n  e.line_id AS \"Ligne\",\n  to_char(e.service_day, 'YYYY-MM-DD') AS \"Jour\",\n  SUM(e.points) AS \"Relevés\",\n  SUM(e.sum_abs_m)::double precision / NULLIF(SUM(e.points), 0) AS \"Écart moyen\",\n  SUM(e.sum_m)::double precision / NULLIF(SUM(e.points), 0) AS \"Biais\",\n  100.0 * SUM(e.within_50)::double precision / NULLIF(SUM(e.points), 0) AS \"% < 50 m\"\nFROM position_errors e\nJOIN dernier d ON d.jour = e.service_day\nGROUP BY e.service_day, e.line_id\nORDER BY e.line_id"
+          "rawSql": "WITH dernier AS (\n  SELECT MAX(service_day) AS jour\n  FROM position_errors\n  WHERE line_id ~ '$vehicules' AND service_day <= ($__timeTo()::timestamptz AT TIME ZONE 'Europe/Paris')::date\n)\nSELECT\n  e.line_id AS \"Ligne\",\n  to_char(e.service_day, 'YYYY-MM-DD') AS \"Jour\",\n  SUM(e.points) AS \"Relevés\",\n  SUM(e.sum_abs_m)::double precision / NULLIF(SUM(e.points), 0) AS \"Écart moyen\",\n  SUM(e.sum_m)::double precision / NULLIF(SUM(e.points), 0) AS \"Biais\",\n  100.0 * SUM(e.within_50)::double precision / NULLIF(SUM(e.points), 0) AS \"% < 50 m\"\nFROM position_errors e\nJOIN dernier d ON d.jour = e.service_day\nWHERE e.line_id ~ '$vehicules'\nGROUP BY e.service_day, e.line_id\nORDER BY e.line_id"
         }
       ],
       "description": "Cumul du dernier jour disponible, par ligne. Biais positif : la position affichée est en avant de la position relevée ; négatif : en retard. Aucune ligne tant que les premiers relevés ne sont pas enregistrés.",
@@ -377,5 +377,34 @@
         "cellHeight": "sm"
       }
     }
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "vehicules",
+        "label": "Véhicules",
+        "type": "custom",
+        "query": "Trams et Bustram : ^([1-5]|A)$, Bus : ^([6-9]|[1-9][0-9]+)$",
+        "current": {
+          "text": "Trams et Bustram",
+          "value": "^([1-5]|A)$"
+        },
+        "options": [
+          {
+            "text": "Trams et Bustram",
+            "value": "^([1-5]|A)$",
+            "selected": true
+          },
+          {
+            "text": "Bus",
+            "value": "^([6-9]|[1-9][0-9]+)$",
+            "selected": false
+          }
+        ],
+        "multi": false,
+        "includeAll": false,
+        "hide": 0
+      }
+    ]
+  }
 }
