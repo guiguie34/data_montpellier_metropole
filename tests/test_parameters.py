@@ -381,7 +381,7 @@ def test_snapshot_is_deeply_immutable():
 
 
 def test_readme_sql_examples_execute_cleanly(pg_url):
-    """Vérifie exactement les exemples SQL documentés dans le README."""
+    """Vérifie exactement les exemples SQL documentés dans docs/parametres.md."""
 
     async def scenario():
         pool = await _fresh_pool(pg_url)

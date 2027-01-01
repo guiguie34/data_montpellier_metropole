@@ -1,0 +1,8 @@
+/* Couleurs du logo Tramontpel. */
+[data-md-color-scheme="default"] {
+  --md-accent-fg-color: #c65c00;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-accent-fg-color: #ff9124;
+}
