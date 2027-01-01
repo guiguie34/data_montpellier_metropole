@@ -163,3 +163,28 @@ test('un seul bloc réunit l’origine de la position et sa précision', () => {
     assert.match(block.querySelector('.accuracy-table').text, /420 m trop en avant/);
   });
 });
+
+test('le parcours replie les arrêts lointains mais garde le terminus', () => {
+  const line = { id: '1', name: '1', longName: 'Mosson - Odysseum', color: '#005ca9', textColor: '#fff', mode: 'tram' };
+  const t0 = Math.round(Date.now() / 1000);
+  const vehicle = { id: '2001', headsign: 'Odysseum', time: t0, delay: 180, follower: {}, motion: { learned: true }, crowding: 'low', why: { index: 28, causes: {}, stops: [] } };
+  const sheet = (count) => renderVehicleSheet({
+    vehicle, line, officialLine: line, stops: Array.from({ length: count }, (_, i) => ({ name: `Arrêt${i + 1}`, time: t0 + 90 + i * 60 })),
+    accuracy: [], stopsError: null, onClose: () => {},
+  });
+  withFakeDom(() => {
+    const long = sheet(14);
+    const route = long.find((b) => b.className === 'route');
+    assert.equal(route.children.length, 7); // cinq arrêts, le repli, le terminus
+    assert.match(route.querySelector('details').text, /^8 autres arrêts/);
+    assert.match(route.children.at(-1).text, /^Arrêt14/);
+    assert.match(long[1].text, /Prochain arrêt Arrêt1 .*Faible .*28 sur 100/);
+    assert.match(long[0].text, /3 min de retard +· relevé de/);
+
+    // Jamais de repli pour un seul arrêt.
+    assert.equal(sheet(7).find((b) => b.className === 'route').children.length, 7);
+    assert.equal(sheet(7).find((b) => b.className === 'route').querySelector('details'), null);
+    assert.equal(sheet(1).find((b) => b.className === 'route').children.length, 1);
+    assert.match(sheet(0).find((b) => b.className === 'sub').text, /Fin de parcours/);
+  });
+});

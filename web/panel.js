@@ -1,7 +1,7 @@
 // Panneau latéral (et tiroir sur téléphone) : résumé du réseau, fiches véhicule, arrêt et infos trafic.
 import { tramDrawing } from './drawings.js';
 import {
-  clock, delayText, el, eventNote, isBus, meters, note, refill, stopBlocks, today, whyBlock,
+  bigWait, clock, delayText, el, eventNote, isBus, meters, note, refill, stopBlocks, today, waiting, whyBlock,
 } from './sheets.js';
 
 const LEVEL = { low: 'faible', medium: 'moyenne', high: 'forte' };
@@ -385,7 +385,35 @@ function positionBlock(vehicle, points) {
   return details;
 }
 
-/** Fiche d'un véhicule : identité, retard, affluence, événements, prochains arrêts, puis la rame. */
+const STOPS_SHOWN = 5;
+
+function tile(label, ...children) {
+  return el('div', { className: 'tile' }, el('small', {}, label), ...children);
+}
+
+function routeStop(stop, className = '') {
+  const hour = clock(stop.time);
+  const wait = waiting(stop.time);
+  return el('li', { className },
+    el('span', { className: 'label' }, stop.name),
+    wait !== hour && el('small', {}, hour),
+    el('b', {}, wait));
+}
+
+/** Parcours restant, façon plan de ligne ; au milieu, les arrêts lointains sont repliés. */
+function routeBlock(stops, line) {
+  const last = stops.at(-1);
+  const hidden = stops.slice(STOPS_SHOWN, -1);
+  const shown = hidden.length > 1 ? stops.slice(0, STOPS_SHOWN) : stops.slice(0, -1);
+  const more = hidden.length > 1 && el('li', { className: 'more' },
+    detailsBlock('vehicle-stops', `${hidden.length} autres arrêts`,
+      el('ol', {}, ...hidden.map((stop) => routeStop(stop)))));
+  const route = el('ol', { className: 'route' }, ...shown.map((stop) => routeStop(stop)), more, routeStop(last, 'end'));
+  route.style.setProperty('--c', line.color);
+  return route;
+}
+
+/** Fiche d'un véhicule : prochain arrêt et affluence, parcours restant, puis les explications. */
 export function renderVehicleSheet({
   vehicle, line, officialLine, stops, accuracy, stopsError, onClose,
 }) {
@@ -396,32 +424,26 @@ export function renderVehicleSheet({
     ];
   }
 
+  const delay = delayText(vehicle.delay);
+  if (delay) delay.textContent = delay.textContent.replace(/^./, (c) => c.toUpperCase());
   const blocks = [
     el('div', { className: 'sheet-head' },
       dot(line),
-      el('h2', {}, vehicle.headsign ?? line.longName),
+      el('div', { className: 'sheet-title' },
+        el('h2', {}, vehicle.headsign ?? line.longName),
+        el('p', { className: 'sheet-delay' }, delay, el('small', {}, `${delay ? ' · relevé' : 'Relevé'} de ${clock(vehicle.time)}`))),
       closeButton(onClose)),
   ];
 
-  const delay = delayText(vehicle.delay);
-  if (delay) {
-    delay.textContent = delay.textContent.replace(/^./, (c) => c.toUpperCase());
-    blocks.push(el('p', { className: 'sheet-delay' }, delay));
-  }
-  // Sans mouvement prévu (véhicule hors tracé), il n'y a rien à comparer.
-  const comparable = !stopsError && (vehicle.motion || accuracy?.length);
-  blocks.push(positionBlock(vehicle, comparable ? accuracy ?? [] : null));
-
-  if (vehicle.why) {
-    const indexText = vehicle.why.traces ? 'indice < 1, plein à 100' : `indice ${vehicle.why.index}, plein à 100`;
-    blocks.push(
-      el('p', { className: 'af' },
-        el('strong', {}, `Affluence ${LEVEL[vehicle.crowding] ?? 'inconnue'}`),
-        el('small', {}, indexText)),
-      bar(line.color, vehicle.why.index),
-      detailsBlock('vehicle', 'Pourquoi ?', whyBlock(vehicle.why, line.id, isBus(officialLine))),
-    );
-  }
+  const { why } = vehicle;
+  const tiles = [
+    stops?.length && tile('Prochain arrêt', el('strong', {}, stops[0].name), bigWait(stops[0].time)),
+    why && tile('Affluence estimée',
+      el('strong', {}, (LEVEL[vehicle.crowding] ?? 'inconnue').replace(/^./, (c) => c.toUpperCase())),
+      bar(line.color, why.index),
+      el('small', {}, `${why.traces ? 'moins de 1' : why.index} sur 100`)),
+  ].filter(Boolean);
+  if (tiles.length) blocks.push(el('div', { className: 'tiles' }, ...tiles));
 
   for (const event of today.events) {
     if (event.active && event.lines.includes(line.id)) blocks.push(eventNote(event));
@@ -432,24 +454,28 @@ export function renderVehicleSheet({
       ? 'Pas de prévision pour cette course.'
       : 'Prochains arrêts indisponibles pour le moment.'));
   } else if (stops) {
-    blocks.push(stops.length
-      ? el('ul', { className: 'rows' }, ...stops.map((stop) =>
-        el('li', {},
-          el('span', { className: 'label' }, stop.name),
-          el('span', { className: 'when' }, clock(stop.time)))))
-      : note('Fin de parcours.'));
+    blocks.push(stops.length ? routeBlock(stops, line) : note('Fin de parcours.'));
   }
 
-  blocks.push(detailsBlock(
+  if (why) {
+    blocks.push(detailsBlock('vehicle', 'Pourquoi cette affluence ?', whyBlock(why, line.id, isBus(officialLine))));
+  }
+  // Sans mouvement prévu (véhicule hors tracé), il n'y a rien à comparer.
+  const comparable = !stopsError && (vehicle.motion || accuracy?.length);
+  blocks.push(positionBlock(vehicle, comparable ? accuracy ?? [] : null));
+  const info = detailsBlock(
     'vehicle-info',
     isBus(officialLine) ? 'Le bus' : 'La rame',
     modelBlock(vehicle, officialLine),
-  ));
+  );
+  info.querySelector('summary').append(
+    el('span', { className: 'aside' }, [vehicle.model?.name, `n° ${vehicle.id}`].filter(Boolean).join(' · ')));
+  blocks.push(info);
 
   return blocks;
 }
 
-/** Fiche d'un arrêt : nom, lignes, événements, affluence des quais et prochains départs. */
+/** Fiche d'un arrêt : nom, événements, puis les prochains départs par destination. */
 export function renderStopSheet({ stop, lines, data, error, onSelectLine, onClose }) {
   if (!stop) {
     return [
@@ -457,22 +483,9 @@ export function renderStopSheet({ stop, lines, data, error, onSelectLine, onClos
       note('Arrêt introuvable.'),
     ];
   }
-  const badges = el('div', { className: 'badges' }, ...stop.lines.map((lineId) => {
-    const line = lines.get(lineId);
-    const button = el('button', {
-      type: 'button',
-      className: 'badge-hit',
-      onclick: () => onSelectLine(lineId),
-    }, dot(line));
-    button.setAttribute('aria-label', `Afficher la ligne ${line.name}`);
-    return button;
-  }));
-  const header = [
-    el('div', { className: 'sheet-head' }, el('h2', {}, stop.name), closeButton(onClose)),
-    badges,
-  ];
-  if (error) return [...header, note('Prochains départs indisponibles pour le moment.')];
-  return [...header, ...stopBlocks(data, lines)];
+  const header = el('div', { className: 'sheet-head' }, el('h2', {}, stop.name), closeButton(onClose));
+  if (error) return [header, note('Prochains départs indisponibles pour le moment.')];
+  return [header, ...stopBlocks(data, lines, stop.lines, onSelectLine)];
 }
 
 /** Fiche des infos trafic en cours. */

@@ -10,6 +10,15 @@
 
 S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`.
 
+## Les fiches de la vue en direct
+
+- **Arrêt** : une ligne par destination, triées par prochain départ. Déplier une ligne montre tous ses départs et
+  l'affluence du quai. Au-delà d'une ligne desservie, des pastilles filtrent la liste.
+- **Rame ou bus** : prochain arrêt et affluence, puis le parcours restant façon plan de ligne. Les arrêts lointains,
+  l'origine de la position et le modèle sont repliés.
+
+La fiche d'arrêt est la même dans la maquette ; celle des rames y garde sa présentation.
+
 ## La vue en relief
 
 `/relief/` est une page séparée, avec sa propre interface. Le flux de voyageurs estimé y est élevé

@@ -468,6 +468,7 @@ function select(selection) {
   state.selection = selection;
   lastSheet = null;
   today.open.clear();
+  today.line = null;
   setStop(selection?.type === 'stop' ? state.stops.get(selection.id)?.name ?? null : null);
   selectStop(map, selection?.type === 'stop' ? selection.id : null);
   renderVehicles(performance.now(), 0);
@@ -493,6 +494,7 @@ function selectLine(id) {
   state.selection = null;
   lastSheet = null;
   today.open.clear();
+  today.line = null;
   setStop(null);
   selectStop(map, null);
   applyFilter();

@@ -34,8 +34,8 @@ Deux modèles statistiques complètent l'enquête :
   achats et sur les autres trajets. Aucune fête n'est listée : seuls comptent les écarts qui
   reviennent d'une année à l'autre. Le transfert de Paris à Montpellier est une hypothèse.
 
-Survoler un tram ou un arrêt, ou déplier « Affluence estimée » dans sa fiche, montre ce qui compose
-l'estimation : motifs de trajet à cette date, type de jour, trains, météo, événements, voyageurs
+Survoler un tram ou un arrêt, ou déplier l'affluence dans sa fiche (« Pourquoi cette affluence ? » pour une rame,
+« Affluence du quai » sous une destination pour un arrêt), montre ce qui compose l'estimation : motifs de trajet à cette date, type de jour, trains, météo, événements, voyageurs
 refusés par une rame pleine, ou descendus d'un tram à terminus partiel ou d'une autre branche (la
 moitié des voyageurs qui vont ailleurs le prennent quand même, par hypothèse, et attendent la suite au
 dernier arrêt commun). Chaque facteur est donné en points d'un indice (100 = rame pleine ou
