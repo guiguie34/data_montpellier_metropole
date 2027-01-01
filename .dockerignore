@@ -14,3 +14,6 @@ deploy/
 sauvegardes/
 surveillance/
 .github/
+docs/
+docs-theme/
+site/

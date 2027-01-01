@@ -146,7 +146,7 @@ uv run pytest -q
 ```
 
 Sur chaque image : pas de reste de l'ancien bâtiment, base posée au sol, voisins intacts, quais et voies dégagés,
-arbres hors des murs, bonne orientation. Puis compléter le tableau des monuments de `README.md`.
+arbres hors des murs, bonne orientation. Puis compléter le tableau des monuments de `docs/maquette.md`.
 
 ## Un quartier entier
 
