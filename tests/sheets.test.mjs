@@ -10,7 +10,7 @@ globalThis.document = {
     get text() { return this.children.map((c) => c.text ?? String(c)).join(' '); },
   }),
 };
-const { directions, following, today, whyBlock } = await import('../web/sheets.js');
+const { directions, following, punctuality, today, whyBlock } = await import('../web/sheets.js');
 
 const MARKET = { title: 'Marché de Noël', lines: ['4', '5'], active: true };
 const MATCH = { title: 'Rugby', lines: ['5'], active: false };
@@ -81,4 +81,12 @@ test('un terminus écrit de deux façons ne fait qu’une ligne, mais deux sens 
   );
   // Course absente des horaires : seul le nom du flux reste.
   assert.deepEqual(names(go('6', 'Euromédecine', null, null, 3)), [['Euromédecine', [3]]]);
+});
+
+test('un passage calculé n’est jamais annoncé « à l’heure », mais son retard connu reste affiché', () => {
+  assert.equal(punctuality({ delay: 0, planned: true }).text, 'horaire prévu');
+  assert.equal(punctuality({ delay: null, planned: true }).text, 'horaire prévu');
+  assert.equal(punctuality({ delay: 240, planned: true }).text, '4 min de retard');
+  assert.equal(punctuality({ delay: 0, planned: false }).text, 'à l’heure');
+  assert.equal(punctuality({ delay: null }), null);
 });

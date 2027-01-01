@@ -38,6 +38,7 @@ class Trip:
     terminus: str | None = None  # quai final ; None si la course revient à son point de départ
     block: str | None = None  # courses enchaînées dans la journée par un même véhicule
     way: str | None = None  # « A » ou « B » si les deux sens finissent au même terminus
+    calls: tuple = ()  # (quai, secondes depuis le départ) prévus ; partagé entre courses identiques
 
 
 @dataclass
@@ -102,6 +103,20 @@ def distance_m(lat1, lon1, lat2, lon2) -> float:
 def color(value: str | None, default: str) -> str:
     """Couleur CSS ; tout autre texte serait injecté tel quel dans le style des pages."""
     return "#" + (value if value and re.fullmatch(r"[0-9A-Fa-f]{6}", value) else default)
+
+
+def planned_calls(sequence: list) -> tuple:
+    """(quai, secondes depuis le départ) de chaque arrêt ; vide si un horaire est inutilisable."""
+    times = []
+    for _, _, text in sequence:
+        found = re.fullmatch(r"(\d+):(\d\d):(\d\d)", (text or "").strip())
+        if not found:
+            return ()
+        hours, minutes, seconds = map(int, found.groups())
+        times.append(hours * 3600 + minutes * 60 + seconds)
+    if times != sorted(times):
+        return ()
+    return tuple((stop_id, time - times[0]) for (_, stop_id, _), time in zip(sequence, times))
 
 
 WAYS = {"0": "A", "1": "B"}  # codes de sens du GTFS, tels que la TaM les écrit sur la ligne 4
@@ -169,7 +184,9 @@ def load_network(
 
         sequences = defaultdict(list)
         for r in rows("stop_times"):
-            sequences[r["trip_id"]].append((int(r["stop_sequence"]), r["stop_id"]))
+            sequences[r["trip_id"]].append(
+                (int(r["stop_sequence"]), r["stop_id"], r.get("departure_time"))
+            )
 
     # Les lignes décrites par le fichier Bustram sont hissées au rang des trams avant le calage.
     bustram_tracks = (
@@ -184,13 +201,17 @@ def load_network(
     patterns = defaultdict(Counter)
     stop_lines = defaultdict(set)
     tram_trips = defaultdict(list)
+    shared = {}  # des milliers de courses ont les mêmes temps de trajet : une seule copie
     for trip_id, sequence in sequences.items():
         trip = trips.get(trip_id)
         if trip is None:
             continue
-        pattern = tuple(stop_id for _, stop_id in sorted(sequence) if stop_id in stops)
+        sequence = sorted(call for call in sequence if call[1] in stops)
+        pattern = tuple(stop_id for _, stop_id, _ in sequence)
         if not pattern:
             continue
+        calls = planned_calls(sequence)
+        trip.calls = shared.setdefault(calls, calls)
         if pattern[0] != pattern[-1]:
             trip.terminus = pattern[-1]
         patterns[trip.line_id, directions[trip_id]][pattern] += 1

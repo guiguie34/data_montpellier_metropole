@@ -27,6 +27,7 @@ APPROACH_S = 7  # la TaM compte aussi l'entrée et la sortie du quai : 31 s pour
 MIN_DWELLS = 3  # arrêts observés à un quai pour s'y fier
 MIN_ALL_DWELLS = 20  # et sur tout le réseau
 HOLD_S = 90  # arrêté depuis plus longtemps, un tram attend une correspondance ou un incident
+START_GRACE_S = 120  # le temps que la TaM publie le détail d'une course qui vient de partir
 MOVING_SPEED = 2  # m/s ; à partir de là, il repart
 
 CANCELED = pb.TripDescriptor.CANCELED
@@ -232,6 +233,27 @@ def variant(headsign: str | None) -> str | None:
     return None
 
 
+def planned_passage(trip_update, trip, stop_ids: set, now: float):
+    """(quai, heure, retard) à cet arrêt d'un véhicule dont la TaM n'annonce que le départ du terminus.
+
+    Sur certaines lignes, le détail des arrêts n'est publié qu'au départ. Le temps de trajet prévu
+    est alors ajouté à l'heure de départ annoncée, qui tient déjà compte d'un éventuel retard.
+    """
+    if trip is None or not trip.calls or len(trip_update.stop_time_update) != 1:
+        return None
+    start = trip_update.stop_time_update[0]
+    left = event_time(start)
+    if start.stop_id != trip.calls[0][0] or start.schedule_relationship == SKIPPED or not left:
+        return None
+    # Resté sans détail après l'heure du départ, il n'est sans doute pas parti.
+    if left < now - START_GRACE_S:
+        return None
+    for stop_id, offset in trip.calls[1:-1]:
+        if stop_id in stop_ids and left + offset >= now:
+            return stop_id, left + offset, event_delay(start)
+    return None
+
+
 def departures(station, trip_updates: dict, network: Network, now: float, limit=20) -> list:
     stop_ids = set(station.stop_ids)
     result = []
@@ -242,25 +264,34 @@ def departures(station, trip_updates: dict, network: Network, now: float, limit=
         if line_id not in network.lines:
             continue
         known = network.trips.get(trip_id)
-        for update, time in upcoming(trip_update, now):
-            # Au terminus, on ne peut pas monter (le flux y annonce parfois un départ).
-            is_terminus = known and update.stop_id == known.terminus
-            if update.stop_id in stop_ids and not is_terminus:
-                result.append(
-                    {
-                        "line": line_id,
-                        "trip": trip_id,
-                        "headsign": headsign,
-                        # La TaM écrit un même terminus de plusieurs façons : regrouper par son arrêt.
-                        "terminus": network.stop_names.get(known.terminus) if known else None,
-                        "way": known.way if known else None,
-                        "via": variant(headsign),
-                        "stop": update.stop_id,
-                        "time": time,
-                        "delay": event_delay(update),
-                    }
-                )
-                break
+        # Au terminus, on ne peut pas monter (le flux y annonce parfois un départ).
+        announced = next(
+            (
+                (update.stop_id, time, event_delay(update))
+                for update, time in upcoming(trip_update, now)
+                if update.stop_id in stop_ids and not (known and update.stop_id == known.terminus)
+            ),
+            None,
+        )
+        passage = announced or planned_passage(trip_update, known, stop_ids, now)
+        if passage is None:
+            continue
+        stop_id, time, delay = passage
+        result.append(
+            {
+                "line": line_id,
+                "trip": trip_id,
+                "headsign": headsign,
+                # La TaM écrit un même terminus de plusieurs façons : regrouper par son arrêt.
+                "terminus": network.stop_names.get(known.terminus) if known else None,
+                "way": known.way if known else None,
+                "via": variant(headsign),
+                "stop": stop_id,
+                "time": time,
+                "delay": delay,
+                "planned": announced is None,
+            }
+        )
     result.sort(key=lambda d: d["time"])
     return result[:limit]
 

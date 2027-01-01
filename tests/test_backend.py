@@ -9,7 +9,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from backend.motion import Move
 from backend import fleet, realtime
-from backend.gtfs import load_network
+from backend.gtfs import load_network, planned_calls
 
 NOW = 1_800_000_000
 
@@ -215,6 +215,37 @@ def test_departures_exclude_terminus_but_keep_loops(network):
     }
     result = realtime.departures(network.stations["g1"], updates, network, NOW)
     assert [d["trip"] for d in result] == ["LOOP"]
+
+
+def test_departures_complete_trips_announced_only_at_their_first_stop(network):
+    """T1 : Mosson 8 h 00, Comédie 8 h 10, Gare 8 h 20."""
+    def at(station, *stops, **trip):
+        update = trip_update("T1", "1", *stops)
+        for name, value in trip.items():
+            setattr(update.trip, name, value)
+        found = realtime.departures(network.stations[station], {"T1": update}, network, NOW)
+        return [(d["stop"], d["time"] - NOW, d["delay"], d["planned"]) for d in found]
+
+    assert at("c1", ("a1", 300, 120)) == [("c1", 900, 120, True)]  # le retard est déjà dans l'heure
+    assert at("a1", ("a1", 300, 0)) == [("a1", 300, 0, False)]  # annoncé par la TaM
+    assert at("g1", ("a1", 300, 0)) == []  # au terminus, on ne monte pas
+    assert at("c1", ("a1", -60, 0)) == [("c1", 540, 0, True)]  # vient de partir
+    assert at("c1", ("a1", -300, 0)) == []  # jamais parti
+    assert at("c1", ("g1", 300, 0)) == []  # seul arrêt restant d'une course presque finie
+    assert at("c1", ("a1", 0, 0), ("c1", 700, 100)) == [("c1", 700, 100, False)]
+    assert at("c1", ("a1", 300, 0), schedule_relationship=pb.TripDescriptor.CANCELED) == []
+    skipped = trip_update("T1", "1", ("a1", 300, 0))
+    skipped.stop_time_update[0].schedule_relationship = pb.TripUpdate.StopTimeUpdate.SKIPPED
+    assert realtime.departures(network.stations["c1"], {"T1": skipped}, network, NOW) == []
+
+
+@pytest.mark.parametrize("times", [("08:00:00", ""), ("08:00:00", "07:00:00"), ("abc", "08:00:00")])
+def test_unusable_timetable_gives_no_planned_calls(times):
+    assert planned_calls([(i, "s", time) for i, time in enumerate(times)]) == ()
+
+
+def test_planned_calls_go_past_midnight():
+    assert planned_calls([(1, "a", "23:55:00"), (2, "b", "24:05:30")]) == (("a", 0), ("b", 630))
 
 
 def vehicle_feed(*vehicles):
