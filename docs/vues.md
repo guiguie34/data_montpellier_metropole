@@ -10,6 +10,15 @@
 
 S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`.
 
+## La recherche et les modes
+
+La recherche (`web/search.js`) donne les arrêts d'abord, avec leurs lignes : ceux dont le nom commence par le texte
+tapé, puis les arrêts de tram avant ceux de bus. Un numéro exact (« 13 », « bus 15 ») met la ligne en tête.
+
+« Trams » et « Bus » choisissent les véhicules affichés. En mode « Bus », les tracés du réseau apparaissent en
+filigrane, sauf ceux qui ne sont connus que d'arrêt en arrêt (Amigo, 91) : leurs traits droits couperaient à travers
+la ville. Ils restent visibles quand la ligne est choisie seule.
+
 ## Les fiches de la vue en direct
 
 - **Arrêt** : une ligne par destination, triées par prochain départ. Chacune donne l'affluence de la prochaine

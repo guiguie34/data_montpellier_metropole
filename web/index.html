@@ -80,8 +80,12 @@
 
   <aside class="side" aria-label="Recherche et informations">
     <div class="search">
-      <input id="search" type="search" placeholder="Ligne ou arrêt" aria-label="Rechercher une ligne ou un arrêt"
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/></svg>
+      <input id="search" type="search" placeholder="Chercher une ligne ou un arrêt" aria-label="Chercher une ligne ou un arrêt"
              autocomplete="off" enterkeyhint="search">
+      <button id="search-clear" type="button" aria-label="Effacer la recherche" hidden>×</button>
+    </div>
+    <div class="modes" role="group" aria-label="Véhicules affichés">
       <button type="button" class="mode-btn" data-mode="tram" aria-pressed="true">Trams</button>
       <button type="button" class="mode-btn" data-mode="bus" aria-pressed="false">Bus</button>
     </div>

@@ -12,7 +12,7 @@ const SHELL = [
   'nav.js',
   'vendor/archivo/archivo.woff2', 'manifest.webmanifest', 'icons/icon-192.png',
   'icons/onglet.svg', 'icons/symbole-jour.svg', 'icons/symbole-nuit.svg',
-  'app.js', 'panel.js', 'corridors.js', 'theme.js', 'basemap.js', 'layers.js',
+  'app.js', 'panel.js', 'search.js', 'corridors.js', 'theme.js', 'basemap.js', 'layers.js',
   'sheets.js', 'drawings.js', 'bus.js', 'motion.js', 'clock.js',
   'relief/relief.js', 'relief/ridges.js',
   'elastique/elastique.js', 'elastique/draw.js', 'elastique/journeys.js',
