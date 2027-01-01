@@ -67,10 +67,14 @@ small.good, .good { color: var(--good); }
 .choice:first-child[aria-pressed="true"] { font-weight: 680; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
 .explained.direction { margin: 0; border-top: 1px solid var(--border); }
 .direction > summary { min-height: 56px; padding: 6px 0; }
+.direction > summary .badge { padding: 0 4px; } /* « 2 » et « 13 » prennent la même largeur */
 .direction .label { overflow-wrap: anywhere; line-height: 1.25; }
 .direction > summary .label { font-weight: 600; }
 .direction .state { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 2px; font-weight: 400; }
-.direction .state small, .direction-body li small { font-size: 13px; }
+.direction .state small, .direction-body small { font-size: 13px; }
+.direction .state small:not([class]), .direction-body .label small { color: var(--muted); }
+.direction-body .crowding + small { margin-left: 8px; }
+.direction-body .sub { padding: 8px 0; border-top: 1px solid var(--border); font-size: 14px; }
 .direction .when { flex: none; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .direction .when > small { display: block; font-size: 13px; color: var(--muted); }
 .big { display: block; font-size: 23px; line-height: 1.1; font-weight: 720; }

@@ -2,6 +2,7 @@
 
 import logging
 import math
+import re
 from collections import defaultdict
 from statistics import median
 
@@ -215,6 +216,22 @@ def next_stops(trip_update, network: Network, now: float) -> list:
     ]
 
 
+# Itinéraires que la TaM signale en abrégé au bout de la destination.
+VARIANTS = (
+    (re.compile(r"\bAig$"), "via Aiguelongue"),
+    (re.compile(r"\bZi$", re.IGNORECASE), "par la zone industrielle"),
+    (re.compile(r"\bDirect$"), "direct"),
+)
+
+
+def variant(headsign: str | None) -> str | None:
+    """Itinéraire particulier d'une course : « Ch Gaulle Via Aig » passe par Aiguelongue."""
+    for pattern, text in VARIANTS:
+        if pattern.search(headsign or ""):
+            return text
+    return None
+
+
 def departures(station, trip_updates: dict, network: Network, now: float, limit=20) -> list:
     stop_ids = set(station.stop_ids)
     result = []
@@ -234,6 +251,11 @@ def departures(station, trip_updates: dict, network: Network, now: float, limit=
                         "line": line_id,
                         "trip": trip_id,
                         "headsign": headsign,
+                        # La TaM écrit un même terminus de plusieurs façons : regrouper par son arrêt.
+                        "terminus": network.stop_names.get(known.terminus) if known else None,
+                        "way": known.way if known else None,
+                        "via": variant(headsign),
+                        "stop": update.stop_id,
                         "time": time,
                         "delay": event_delay(update),
                     }

@@ -12,7 +12,7 @@ routes sont en lecture seule et répondent en JSON.
 | Route | Contenu |
 | --- | --- |
 | `/api/vehicles` | Véhicules en service, événements et conditions du moment |
-| `/api/stops/{stop_id}/departures` | Départs à venir d'un arrêt (20 au plus), affluence des quais, événements proches |
+| `/api/stops/{stop_id}/departures` | Départs à venir d'un arrêt (20 au plus), affluence des quais, événements proches. Chaque départ donne son terminus réel (`terminus`), le sens d'une ligne en boucle (`way`), un itinéraire particulier (`via`) et son quai (`stop`) |
 | `/api/trips/{trip_id}` | Prochains arrêts d'une course (`stops`) et écarts de position sur 30 min (`accuracy`) |
 | `/api/alerts` | Infos trafic en cours |
 
