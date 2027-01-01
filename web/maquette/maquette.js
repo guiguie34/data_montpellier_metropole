@@ -3,7 +3,7 @@ import { MapControls } from '../vendor/three/MapControls.js';
 import { tramDrawing } from '../drawings.js';
 import { follow } from '../motion.js';
 import { askedStop, everyVisible, pageShown, recall, remember, setStop } from '../nav.js';
-import { badge, clock, crowdingGauge, el, eventNote, explained, note, refill, stopBlocks, today } from '../sheets.js';
+import { clock, crowdingGauge, el, eventNote, explained, note, refill, stopBlocks, today } from '../sheets.js';
 import { EffectComposer } from '../vendor/three/postprocessing/EffectComposer.js';
 import { OutputPass } from '../vendor/three/postprocessing/OutputPass.js';
 import { RenderPass } from '../vendor/three/postprocessing/RenderPass.js';
@@ -396,6 +396,7 @@ function release({ keepStop = false } = {}) {
   state.followed = state.visited = null;
   if (!keepStop) setStop(null);
   today.open.clear();
+  today.line = null;
   $('card').hidden = true;
   $('card-body').scrollTop = 0;
   for (const part of ['drawing', 'facts', 'live', 'stops']) $(`card-${part}`).replaceChildren();
@@ -443,10 +444,10 @@ function visit(stop) {
 async function renderStop() {
   const stop = state.visited;
   const blocks = await api(`stops/${encodeURIComponent(stop.id)}/departures`)
-    .then((data) => stopBlocks(data, state.lines))
+    .then((data) => stopBlocks(data, state.lines, stop.lines))
     .catch(() => [note('Prochains départs indisponibles pour le moment.')]);
   if (state.visited !== stop) return; // fermée ou remplacée entre-temps
-  refill($('card-live'), el('div', { className: 'badges' }, ...stop.lines.map((id) => badge(state.lines.get(id)))), ...blocks);
+  refill($('card-live'), ...blocks);
 }
 
 /** Arrêt sous le curseur : son nom, ou ses quais, même quand un tram arrêté cache le nom. */
