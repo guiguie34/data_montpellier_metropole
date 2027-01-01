@@ -115,20 +115,72 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
   font-weight: 760; font-size: 15px; line-height: 1;
 }
 
-/* Résumé sans sélection : les lignes de tram et bustram, légende brume et infos trafic. */
-.tram-lines { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
-.line-btn {
-  display: grid; justify-items: center; gap: 10px; min-width: 44px; min-height: 44px;
-  padding: 4px 3px; border: 0; background: none; transition: opacity 0.25s;
+/* Résumé sans sélection : état du réseau et une jauge par ligne de tram ou de Bustram. */
+.network { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.network > div { flex: 1; min-width: 0; }
+.network-state { margin: 0; font-size: 17px; font-weight: 660; line-height: 1.25; }
+.network-count { margin: 2px 0 0; font-size: 14px; color: var(--muted); }
+.help-btn {
+  position: relative; flex: none; width: 28px; height: 28px; margin-top: 4px; padding: 0;
+  border: 1.5px solid var(--border); border-radius: 50%; background: none; font-size: 14px; color: var(--muted);
 }
-.line-btn .dot { width: 36px; height: 36px; font-size: 18px; }
-.line-btn .bar { width: 100%; }
+.help-btn::after { content: ''; position: absolute; inset: -9px; } /* zone à toucher de 44 px */
+.help-btn:hover, .help-btn[aria-expanded="true"] { color: var(--text); border-color: currentColor; }
+.help { margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.help p { margin: 0; font-size: 14px; color: var(--muted); }
+.help .legend { padding-bottom: 24px; }
+
+.tram-lines { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+.line-btn {
+  display: block; min-width: 0; padding: 0; border: 0; background: none; text-align: center; transition: opacity 0.25s;
+}
+.line-btn small { display: block; margin-top: 4px; font-size: 12px; font-stretch: 88%; color: var(--muted); }
+.gauge {
+  position: relative; display: grid; place-items: center; height: 46px; border-radius: 10px; overflow: hidden;
+  background: color-mix(in srgb, var(--c) 24%, var(--surface));
+}
+.gauge i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c); }
+/* Un contour à la couleur du fond garde le numéro lisible quand le niveau le coupe en deux. */
+.gauge b {
+  position: relative; font-size: 20px; font-weight: 780; line-height: 1;
+  text-shadow: 2px 0 var(--surface), -2px 0 var(--surface), 0 2px var(--surface), 0 -2px var(--surface),
+    1.4px 1.4px var(--surface), -1.4px 1.4px var(--surface), 1.4px -1.4px var(--surface), -1.4px -1.4px var(--surface);
+}
+.line-btn[aria-pressed="true"] .gauge { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
+
+/* Fil de la ligne choisie : une voie par sens, ses véhicules en flèches entre les terminus. */
+.thread { position: relative; margin: 0 8px 14px; }
+.thread .rails { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.rails path {
+  fill: none; stroke: color-mix(in srgb, var(--c) 45%, var(--surface));
+  stroke-width: 3; stroke-linecap: round; stroke-linejoin: round;
+}
+.rails .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 4; }
+.thread > span { position: absolute; font-size: 13px; line-height: 18px; white-space: nowrap; }
+.thread-title { display: flex; gap: 6px; max-width: calc(100% + 16px); }
+.thread-title.right { right: -8px; }
+.thread-title.left { left: -8px; }
+.thread-title span { overflow: hidden; text-overflow: ellipsis; }
+.thread-title b { font-size: 16px; }
+.thread-mark { padding: 0 6px; color: var(--muted); background: var(--surface); transform: translateX(-50%); }
+.thread-branch { color: var(--muted); }
+.thread-branch.before { transform: translate(calc(-100% - 4px), -50%); }
+.thread-branch.after { transform: translate(4px, -50%); }
+.thread i {
+  position: absolute; width: 8px; height: 8px; border-radius: 50%; transform: translate(-50%, -50%);
+  box-shadow: 0 0 var(--glow) calc(var(--glow) / 3) color-mix(in srgb, var(--c) 70%, transparent);
+}
+.thread i svg { position: absolute; left: -6px; top: -4px; width: 20px; height: 16px; overflow: visible; }
+.thread i.back svg { transform: scaleX(-1); }
+.thread i path { fill: var(--c); stroke: var(--surface); stroke-width: 1.5; }
+.thread i.late path { stroke: var(--late); stroke-width: 2.5; }
+
 .line-btn.off { opacity: 0.35; }
 .line-btn:hover { opacity: 1; }
 
 .isolated {
   display: flex; align-items: center; gap: 10px;
-  margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+  margin-bottom: 10px;
 }
 .isolated-info { flex: 1; min-width: 0; }
 .isolated-name { margin: 0; font-size: 15px; font-weight: 640; line-height: 1.25; }

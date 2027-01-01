@@ -511,6 +511,8 @@ async function renderPanel({ quiet = false, useCache = false } = {}) {
   if (!selection) {
     const content = renderOverview({
       lines: state.lines,
+      official: state.official,
+      stops: state.stops,
       vehicles: state.vehicles,
       alerts: state.alerts,
       selectedLine: state.line,
