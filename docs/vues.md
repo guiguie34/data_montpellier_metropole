@@ -8,7 +8,7 @@
 | Ponctualité | `/ponctualite/` | Heure de passage habituelle par rapport à l'horaire |
 | Maquette | `/maquette/` | La métropole en 3D, décrite [à part](maquette.md) |
 
-S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`.
+S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`, et une page par arrêt et par ligne de tram.
 
 ## La recherche et les modes
 
@@ -42,6 +42,22 @@ contour orange signale un retard. La ligne 4, en boucle, affiche « Sens A » et
   l'origine de la position et le modèle sont repliés.
 
 La fiche d'arrêt est la même dans la maquette ; celle des rames y garde sa présentation.
+
+## Les pages des arrêts et des lignes
+
+`/arret/corum/` et `/ligne/1/` donnent les horaires du jour, la fréquence, les temps de trajet et la ponctualité. Le
+serveur les écrit en entier (`backend/pages.py`) : elles se lisent sans JavaScript, et un moteur de recherche les
+comprend, ce que la carte ne permet pas. Seuls les prochains passages sont ajoutés par le navigateur.
+
+- Elles existent pour les lignes et arrêts de tram et de Bustram, à partir de `network`, `timetable` et `tram_schedule` ;
+  un nouvel arrêt a donc sa page, et sa place dans `/sitemap.xml`, sans rien faire.
+- L'adresse vient du nom, sans accents. La règle est écrite deux fois, côté serveur (`slug`) et côté carte
+  (`stopSlug` dans `web/nav.js`), avec les mêmes exemples dans les tests.
+- La ponctualité est la part des passages entre une minute d'avance et trois minutes de retard, tous types de jour
+  réunis. Elle n'apparaît qu'à partir de 30 mesures.
+- Le service worker ne les garde pas : elles seraient fausses dès le lendemain.
+
+La carte s'ouvre aussi sur une ligne : `/?ligne=3`.
 
 ## La vue en relief
 

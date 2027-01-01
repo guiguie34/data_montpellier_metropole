@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-import { readStop, recall, remember, setStop, tabHref } from '../web/nav.js';
+import { readStop, recall, remember, setStop, stopSlug, tabHref } from '../web/nav.js';
 
 const ORIGIN = 'https://tramontpel.fr';
 const web = new URL('../web/', import.meta.url);
@@ -448,4 +448,18 @@ test('le logo : chaque image citée existe, celles du menu restent disponibles h
   const menu = [...read('views.css').matchAll(/url\((icons\/[^)]+)\)/g)].map((m) => m[1]);
   assert.equal(menu.length, 2);
   for (const icon of [...menu, 'icons/onglet.svg']) assert.ok(worker.includes(`'${icon}'`), icon);
+});
+
+test('l’adresse d’un arrêt suit la même règle que le serveur (tests/test_pages.py)', () => {
+  assert.equal(stopSlug("Place de l'Europe"), 'place-de-l-europe');
+  assert.equal(stopSlug('Moularès (Hôtel de Ville)'), 'moulares-hotel-de-ville');
+  assert.equal(stopSlug("L’Œuf - Château d'Ô"), 'l-oeuf-chateau-d-o');
+});
+
+test('les pages du jour ne sont jamais gardées par le service worker', async () => {
+  const sw = createSwHarness({ fetchImpl: async () => new Response('page') });
+  for (const path of ['/arret/corum/', '/ligne/1/', '/sitemap.xml']) {
+    const request = { url: `${ORIGIN}${path}`, method: 'GET', mode: 'navigate', destination: 'document' };
+    assert.equal((await sw.dispatch('fetch', { request })).responded, false, path);
+  }
 });

@@ -746,6 +746,13 @@ async function start() {
     };
   });
 
+  const askedLine = new URLSearchParams(location.search).get('ligne');
+  const line = [...state.lines.values()].find((l) => askedLine && normalize(l.name) === normalize(askedLine));
+  if (line) {
+    if (line.mode === 'bus') state.modes.add('bus');
+    whenVisible(() => { map.resize(); selectLine(line.id); });
+  }
+
   if (askedStop) {
     const stops = [...state.stops.values()];
     const found = stops.find((s) => s.name === askedStop)
