@@ -709,7 +709,7 @@ class Collector:
             fresh = (
                 not force
                 and stored_info is not None
-                and (now - stored_info[2].timestamp()) < TRACKS_MAX_AGE_S
+                and ("traces" in self._paused or (now - stored_info[2].timestamp()) < TRACKS_MAX_AGE_S)
             )
             if not fresh:
                 try:
@@ -779,7 +779,7 @@ class Collector:
                 self.tam.remember(sources.GTFS_URL, lm)
             if self.gtfs_zip is None:
                 self.gtfs_zip = body
-            fresh = not force and (now - fetched_at.timestamp()) < GTFS_MAX_AGE_S
+            fresh = not force and ("tam-gtfs" in self._paused or (now - fetched_at.timestamp()) < GTFS_MAX_AGE_S)
             if fresh:
                 return False
 
@@ -1049,6 +1049,10 @@ class Collector:
         """Initialise l'état au démarrage : paramètres, partitions, pause, crowding, réseau."""
         if self.pool is not None:
             try:
+                # Avant tout téléchargement : une source en pause garde sa copie, même ancienne.
+                self._paused = await db.load_paused(self.pool)
+                if self._paused:
+                    log.info("Tâches en pause : %s", ", ".join(sorted(self._paused)))
                 await self._ensure_day_partitions(_utc(self.clock()).date())
                 self._saved_lines = await db.load_line_ids(self.pool)
             except DB_ERRORS as err:
@@ -2406,7 +2410,7 @@ class Collector:
 
                 self._scheduler = self.build_scheduler()
                 self._ordered.clear()
-                await self._sync_orders()  # les pauses valent dès le démarrage
+                await self._sync_orders()  # avant de lancer la première tâche
                 tasks = [
                     asyncio.create_task(self._loop_dynamic("tam-live", self.tick_live), name="tam-live"),
                     asyncio.create_task(self._loop_dynamic("tam-alertes", self.tick_alerts), name="tam-alertes"),
