@@ -270,9 +270,9 @@ export function atPlace({ departures, platforms }, { quays }) {
   };
 }
 
-const placeHead = ({ lines: served, away }, lines) => el('h3', { className: 'place' },
-  ...served.map((id) => badge(lines.get(id))),
-  away != null && el('small', {}, away < 1 ? 'Arrêt choisi' : `à ${Math.round(away / 10) * 10} m`));
+const placeHead = ({ lines: served, away }, lines) => el('h3', {},
+  away != null && el('span', {}, away < 1 ? 'Arrêt choisi' : `À ${Math.round(away / 10) * 10} m`),
+  ...served.map((id) => badge(lines.get(id))));
 
 /**
  * Fiche d'un arrêt : événements proches, filtre par ligne, puis une ligne par destination.
@@ -307,8 +307,7 @@ export function stopBlocks(data, lines, stopLines, onSelectLine, places = []) {
   function groupBlocks({ place, rows, others }, wanted) {
     const kept = rows.filter(wanted);
     const quays = others.filter(wanted);
-    return [
-      place && placeHead(place, lines),
+    const blocks = [
       ...kept.map((row) => directionRow(row, lines.get(row.line), onSelectLine)),
       !kept.length && note('Aucun départ annoncé prochainement.'),
       quays.length > 0 && el('div', { className: 'model' }, kept.length ? 'Autres quais' : 'Affluence estimée sur les quais',
@@ -317,6 +316,7 @@ export function stopBlocks(data, lines, stopLines, onSelectLine, places = []) {
           return platformRow('autres', p, line, badge(line), el('span', { className: 'label' }, p.headsign));
         })),
     ];
+    return place ? [el('section', { className: 'place' }, placeHead(place, lines), ...blocks)] : blocks;
   }
   show(choices.includes(today.line) ? today.line : null);
   return [

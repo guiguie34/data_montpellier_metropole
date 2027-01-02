@@ -621,7 +621,6 @@ export function renderVehicleSheet({
   return blocks;
 }
 
-/** Fiche d'un arrêt : nom, événements, puis les prochains départs par destination. */
 /** Endroits d'un arrêt, celui touché sur la carte en premier, puis les autres du plus proche au plus loin. */
 export function splitPlaces(places, spot) {
   if (!places || !spot) return places ?? [];
@@ -630,6 +629,7 @@ export function splitPlaces(places, spot) {
   return places.map((place) => ({ ...place, away: away(place) })).sort((a, b) => a.away - b.away);
 }
 
+/** Fiche d'un arrêt : nom, événements, puis les prochains départs par destination. */
 export function renderStopSheet({ stop, spot, lines, data, error, onSelectLine, onClose }) {
   if (!stop) {
     return [
