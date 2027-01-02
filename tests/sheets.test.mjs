@@ -95,6 +95,6 @@ test('les lignes sans direct sont nommées une fois chacune', () => {
   const lines = new Map([['21', { name: '21' }], ['27', { name: '27' }], ['31', { name: '31' }]]);
   const go = (line, untracked) => ({ line, untracked });
   assert.equal(untrackedText([go('21')], lines), null);
-  assert.match(untrackedText([go('21', true), go('21', true), go('27')], lines), /pas la ligne 21 en direct/);
-  assert.match(untrackedText([go('21', true), go('27', true), go('31', true)], lines), /pas les lignes 21, 27 et 31 en direct/);
+  assert.match(untrackedText([go('21', true), go('21', true), go('27')], lines), /pour la ligne 21 :/);
+  assert.match(untrackedText([go('21', true), go('27', true), go('31', true)], lines), /pour les lignes 21, 27 et 31 :/);
 });

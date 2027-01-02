@@ -255,7 +255,7 @@ export function untrackedText(departures, lines) {
   const names = [...new Set(departures.filter((d) => d.untracked).map((d) => lines.get(d.line)?.name))].filter(Boolean);
   if (!names.length) return null;
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} et ${names.at(-1)}` : names[0];
-  return `La TaM ne publie pas ${names.length > 1 ? 'les lignes' : 'la ligne'} ${list} en direct pour le moment : ce sont les horaires prévus.`;
+  return `Pas de suivi en direct pour ${names.length > 1 ? 'les lignes' : 'la ligne'} ${list} : ce sont les horaires prévus.`;
 }
 
 /** Fiche d'un arrêt : événements proches, filtre par ligne, puis une ligne par destination. */
