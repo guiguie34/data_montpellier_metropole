@@ -35,6 +35,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
     index: 0,
     color: '#4aa3ff',
     hoverIndex: null,
+    pickedIndex: -1, // jour détaillé sous le nuage
   };
   let particles = [];
   let medianX = null;
@@ -145,7 +146,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
           p[1] = t.y;
         }
       }
-      ctx.fillStyle = state.hoverIndex === i ? INK : state.color;
+      ctx.fillStyle = state.hoverIndex === i || state.pickedIndex === i ? INK : state.color;
       ctx.beginPath();
       ctx.arc(p[0], p[1], radius, 0, Math.PI * 2);
       ctx.fill();
