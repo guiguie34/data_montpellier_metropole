@@ -1,6 +1,6 @@
 // Attente réelle : l'écart avec le véhicule précédent, qui dit si un retard se compense.
 
-import { MIN_DAYS_FOR_STATS, formatMinute } from './format.js';
+import { formatMinute } from './format.js';
 import { el, svg } from './dom.js';
 
 export const FREQUENT_GAP_M = 15; // au-delà, on vise un horaire : c'est le retard qui compte
@@ -89,10 +89,10 @@ export function waitSummary(departures) {
   };
 }
 
-/** Le bloc n'a de sens que si les passages sont rapprochés et assez observés. */
+/** Le bloc n'a de sens que si les passages sont rapprochés et observés. */
 export function isFrequent(departures, index) {
   const dep = departures[index];
-  return index > 0 && dep.days >= MIN_DAYS_FOR_STATS && dep.hasStats
+  return index > 0 && dep.hasStats
     && dep.minute - departures[index - 1].minute <= FREQUENT_GAP_M;
 }
 

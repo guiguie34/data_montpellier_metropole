@@ -54,7 +54,7 @@ test('bilan : un décalage régulier ne fait pas attendre plus', () => {
   assert.ok(Math.abs(paired.extraWait - 4 / 3) < 1e-9);
 });
 
-test('bloc réservé aux passages rapprochés et assez observés', () => {
+test('bloc réservé aux passages rapprochés et observés', () => {
   const list = [departure(600, [0, 0, 0]), departure(615, [0, 0, 0]), departure(631, [0, 0, 0]), { minute: 640, days: 2, hasStats: false }];
   assert.deepEqual(list.map((_, i) => isFrequent(list, i)), [false, true, false, false]);
 });

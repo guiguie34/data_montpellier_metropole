@@ -114,7 +114,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
     ctx.textAlign = 'right';
     ctx.fillText('prévu', xPlanned - 8, 20);
 
-    // Plage tôt -> tard (centiles 10/90 dès 10 jours, min/max réels de 3 à 9 jours)
+    // Plage tôt -> tard (centiles 10/90 dès 10 jours, min/max réels de 1 à 9 jours)
     const xLow = cloudX(width, Math.max(CLOUD_MIN_M, info.rangeLowMin));
     const xHigh = cloudX(width, Math.min(CLOUD_MIN_M + CLOUD_SPAN_M, info.rangeHighMin));
     ctx.fillStyle = '#f3f1d612';
@@ -220,7 +220,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
         ctx.lineTo(x, top - pad);
         ctx.stroke();
       } else {
-        // Départ sans assez de jours : simple repère discret sur la ligne d'horaire prévu.
+        // Départ jamais observé : simple repère discret sur la ligne d'horaire prévu.
         ctx.strokeStyle = selected ? INK : MUTED;
         ctx.globalAlpha = selected ? 0.95 : 0.4;
         ctx.lineWidth = selected ? 3 : Math.max(1.2, baseWidth);

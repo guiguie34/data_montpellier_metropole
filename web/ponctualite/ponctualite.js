@@ -225,7 +225,7 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
     'aria-valuetext',
     info.trueTime !== null
       ? `Prévu ${info.planned}, passe vers ${info.trueTime}`
-      : `Prévu ${info.planned}, pas encore assez de jours observés`,
+      : `Prévu ${info.planned}, pas encore observé`,
   );
   $('nuage').setAttribute('aria-label', info.plain);
 

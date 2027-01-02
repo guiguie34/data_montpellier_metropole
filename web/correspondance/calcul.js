@@ -124,7 +124,7 @@ export function opposite(series, { line, next }) {
   return same.length === 2 ? same.find((s) => s.next !== next) ?? null : null;
 }
 
-/** Au moins un départ de cet arrêt a assez de jours relevés pour ce type de jour. */
+/** Au moins un départ de cet arrêt a été relevé pour ce type de jour. */
 export const isMeasured = (payload, dayType) => (payload.types[dayType] ?? [])
   .some((s) => s.departures.some((d) => d.length >= 8));
 
