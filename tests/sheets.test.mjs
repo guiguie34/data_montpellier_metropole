@@ -10,7 +10,7 @@ globalThis.document = {
     get text() { return this.children.map((c) => c.text ?? String(c)).join(' '); },
   }),
 };
-const { directions, following, punctuality, today, whyBlock } = await import('../web/sheets.js');
+const { directions, following, punctuality, today, untrackedText, whyBlock } = await import('../web/sheets.js');
 
 const MARKET = { title: 'Marché de Noël', lines: ['4', '5'], active: true };
 const MATCH = { title: 'Rugby', lines: ['5'], active: false };
@@ -89,4 +89,12 @@ test('un passage calculé n’est jamais annoncé « à l’heure », mais son r
   assert.equal(punctuality({ delay: 240, planned: true }).text, '4 min de retard');
   assert.equal(punctuality({ delay: 0, planned: false }).text, 'à l’heure');
   assert.equal(punctuality({ delay: null }), null);
+});
+
+test('les lignes sans direct sont nommées une fois chacune', () => {
+  const lines = new Map([['21', { name: '21' }], ['27', { name: '27' }], ['31', { name: '31' }]]);
+  const go = (line, untracked) => ({ line, untracked });
+  assert.equal(untrackedText([go('21')], lines), null);
+  assert.match(untrackedText([go('21', true), go('21', true), go('27')], lines), /pour la ligne 21 :/);
+  assert.match(untrackedText([go('21', true), go('27', true), go('31', true)], lines), /pour les lignes 21, 27 et 31 :/);
 });

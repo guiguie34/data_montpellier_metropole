@@ -274,7 +274,8 @@ def test_full_cycle_redis_and_postgres_and_304_reuse(pg_url, tmp_path):
                 veh = await live.get(r, "live:vehicles")
                 assert len(veh["vehicles"]) == 1 and veh["vehicles"][0]["id"] == "2001"
                 dep = await live.get_field(r, "live:departures", "s2")
-                assert dep is not None and len(dep["departures"]) == 1
+                # T2 n'est pas dans le flux : sa ligne sans direct garde son horaire prévu.
+                assert [(d["trip"], d.get("untracked", False)) for d in dep["departures"]] == [("T1", False), ("T2", True)]
                 assert dep["departures"][0]["trip"] == "T1"
                 trip = await live.get_field(r, "live:trips", "T1")
                 assert trip is not None and len(trip["stops"]) == 2
