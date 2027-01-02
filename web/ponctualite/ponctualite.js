@@ -2,9 +2,10 @@
 
 import { serviceHour } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
+import { writeChoices } from '../correspondance/calcul.js';
+import { createStopSearch, searchableStations } from './arrets.js';
 import { renderWait } from './attente.js';
 import { createRenderer } from './canvas.js';
-import { renderConnection } from './correspondance.js';
 import { el } from './dom.js';
 import {
   DAY_TYPES,
@@ -24,7 +25,6 @@ import {
 } from './format.js';
 
 const $ = (id) => document.getElementById(id);
-const SEARCH_BADGES = 5; // au-delà, seulement le nombre de lignes restantes
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const kept = recall();
 
@@ -41,14 +41,11 @@ const state = {
   departures: [],
   index: 0,
   observed: null, // jour touché dans le nuage ; par défaut, le dernier relevé
-  second: { key: null, margin: null }, // ligne suivante du simulateur de correspondance
-  others: [], // autres lignes de l'arrêt ce type de jour
-  searchActive: 0,
-  searchMatches: [],
   controller: null,
 };
 
 let renderer;
+let search;
 
 const vehicleNoun = () => (state.lines.get(state.lineId)?.mode === 'tram' ? 'tram' : 'bus');
 const stationName = (id) => state.names.get(id) ?? 'arrêt inconnu';
@@ -86,50 +83,6 @@ function currentTargetMinute() {
   if (state.departures[state.index]) return state.departures[state.index].minute;
   if (!kept.moved && typeof kept.minute === 'number') return kept.minute;
   return null;
-}
-
-// ---------- Recherche d'arrêt ----------
-
-function closeSearch() {
-  $('liste').hidden = true;
-  $('q').setAttribute('aria-expanded', 'false');
-}
-
-function updateSearchSelection() {
-  const items = $('liste').querySelectorAll('li[data-id]');
-  items.forEach((item, idx) => item.setAttribute('aria-selected', String(idx === state.searchActive)));
-  items[state.searchActive]?.scrollIntoView({ block: 'nearest' });
-}
-
-function renderSearch() {
-  const query = normalizeSearch($('q').value);
-  const matches = state.stations
-    .filter((s) => !query || s.key.includes(query))
-    .sort((a, b) => Number(b.key.startsWith(query)) - Number(a.key.startsWith(query))
-      || Number(b.tram) - Number(a.tram) || a.name.localeCompare(b.name, 'fr'))
-    .slice(0, 40);
-  state.searchMatches = matches;
-  state.searchActive = 0;
-
-  if (!matches.length) {
-    $('liste').replaceChildren(el('li', { className: 'vide', textContent: 'Aucun arrêt trouvé' }));
-  } else {
-    $('liste').replaceChildren(...matches.map((station, idx) => {
-      const badges = el('span', { className: 'badges' }, ...station.lines.slice(0, SEARCH_BADGES).map(makeBadge),
-        station.lines.length > SEARCH_BADGES && `+${station.lines.length - SEARCH_BADGES}`);
-      const item = el('li', { role: 'option' }, el('span', { textContent: station.name }), badges);
-      item.dataset.id = station.id;
-      item.setAttribute('aria-selected', String(idx === 0));
-      item.addEventListener('pointerdown', (event) => {
-        event.preventDefault();
-        $('q').blur();
-        selectStation(station);
-      });
-      return item;
-    }));
-  }
-  $('liste').hidden = false;
-  $('q').setAttribute('aria-expanded', 'true');
 }
 
 // ---------- Rendu ligne / direction / type de jour / départ ----------
@@ -280,7 +233,9 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   const dates = dep.dates ?? [];
   const observed = dates.includes(state.observed) ? state.observed : dates.reduce((a, b) => (b > a ? b : a), '');
   renderWait($('attente'), { departures: state.departures, index: state.index, iso: observed, color, noun: vehicleNoun() });
-  showConnection();
+  $('changer').href = `../correspondance/?${writeChoices({
+    stop: state.station.name, from: { line: state.lineId, next: state.next }, minute: dep.minute, dayType: state.dayType,
+  })}`;
   renderer.update(
     {
       departures: state.departures,
@@ -291,26 +246,6 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
     },
     { reset: resetCloud },
   );
-}
-
-function showConnection() {
-  const lineOf = (id) => ({ name: state.lines.get(id)?.name ?? id, color: lineTone(state.lines.get(id)) });
-  renderConnection($('correspondance'), {
-    first: { departures: state.departures, ...lineOf(state.lineId) },
-    index: state.index,
-    series: state.others,
-    nameOf: stationName,
-    lineOf,
-    noun: vehicleNoun(),
-    choice: state.second,
-    choose: (choice) => {
-      const focused = [...$('correspondance').querySelectorAll('button')].indexOf(document.activeElement);
-      state.second = choice;
-      showConnection();
-      // Le bloc est redessiné : sans cela, le clavier perdrait sa place.
-      if (focused >= 0) $('correspondance').querySelectorAll('button')[focused]?.focus({ preventScroll: true });
-    },
-  });
 }
 
 function applySelection(targetMinute, { resetCloud = false } = {}) {
@@ -330,9 +265,6 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
   const dates = state.payload?.dates ?? [];
   state.termini = chosen?.termini ?? [];
   state.departures = (chosen?.departures ?? []).map((raw) => parseDeparture(raw, dates));
-  state.others = series.filter((s) => s.line !== state.lineId)
-    .map((s) => ({ ...s, parsed: s.departures.map((raw) => parseDeparture(raw, dates)) }))
-    .filter((s) => s.parsed.some((d) => d.hasStats));
   if (!state.departures.length) {
     setContentVisible(false);
     showStatus('Aucun départ disponible pour cette direction.');
@@ -390,7 +322,6 @@ async function loadStation(station, { preserveChoice = false } = {}) {
 }
 
 function selectStation(station) {
-  closeSearch();
   state.next = null;
   loadStation(station, { preserveChoice: false });
 }
@@ -417,33 +348,6 @@ function pickInitialStation() {
 // ---------- Interactions ----------
 
 function wireEvents() {
-  const q = $('q');
-  q.addEventListener('focus', () => {
-    q.value = '';
-    renderSearch();
-  });
-  q.addEventListener('input', renderSearch);
-  q.addEventListener('blur', () => {
-    closeSearch();
-    q.value = state.station?.name ?? '';
-  });
-  q.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && state.searchMatches[state.searchActive]) {
-      event.preventDefault();
-      const chosen = state.searchMatches[state.searchActive];
-      q.blur();
-      selectStation(chosen);
-    } else if (event.key === 'Escape') {
-      q.blur();
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (!state.searchMatches.length) return;
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
-      state.searchActive = Math.max(0, Math.min(state.searchMatches.length - 1, state.searchActive + delta));
-      updateSearchSelection();
-    }
-  });
-
   $('av').addEventListener('click', () => renderDeparture(state.index - 1));
   $('ap').addEventListener('click', () => renderDeparture(state.index + 1));
 
@@ -572,17 +476,8 @@ async function boot() {
 
     state.lines = new Map(net.lines.map((line) => [line.id, line]));
     state.names = new Map(net.stops.map((stop) => [stop.id, stop.name]));
-    const tramIds = new Set(net.lines.filter((line) => line.mode === 'tram').map((line) => line.id));
-    state.stations = net.stops
-      .map((stop) => ({
-        id: stop.id,
-        name: stop.name,
-        key: normalizeSearch(stop.name),
-        lines: [...stop.lines].sort((a, b) => Number(tramIds.has(b)) - Number(tramIds.has(a))),
-        tram: stop.lines.some((id) => tramIds.has(id)),
-      }))
-      .filter((stop) => stop.lines.length > 0)
-      .sort((a, b) => Number(b.tram) - Number(a.tram) || a.name.localeCompare(b.name, 'fr'));
+    state.stations = searchableStations(net);
+    search.setStations(state.stations);
 
     if (!state.stations.length) {
       showStatus('Aucun arrêt disponible.', { error: true });
@@ -613,6 +508,13 @@ renderer = createRenderer({
   dayCanvas: $('jour'),
   isVisible: pageShown,
   reducedMotion,
+});
+search = createStopSearch({
+  input: $('q'),
+  list: $('liste'),
+  badge: makeBadge,
+  currentName: () => state.station?.name ?? '',
+  onPick: selectStation,
 });
 wireEvents();
 whenVisible(() => {

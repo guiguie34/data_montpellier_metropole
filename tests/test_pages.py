@@ -145,7 +145,7 @@ def test_routes(monkeypatch):
                 lost = await client.get(path)
                 assert lost.status_code == 404 and "noindex" in lost.text and "canonical" not in lost.text
             sitemap = (await client.get("/sitemap.xml")).text
-            assert sitemap.count("<loc>") == 7 + 3 + 7 and sitemap.rstrip().endswith("</urlset>")
+            assert sitemap.count("<loc>") == 8 + 3 + 7 and sitemap.rstrip().endswith("</urlset>")
 
     asyncio.run(scenario())
 
@@ -156,7 +156,7 @@ def test_without_data_the_fixed_pages_stay_listed(monkeypatch):
             async with client_for(monkeypatch, documents) as client:
                 assert (await client.get("/arret/depart/")).status_code == 503
                 sitemap = await client.get("/sitemap.xml")
-                assert sitemap.status_code == 200 and sitemap.text.count("<loc>") == 7
+                assert sitemap.status_code == 200 and sitemap.text.count("<loc>") == 8
 
     asyncio.run(scenario())
 

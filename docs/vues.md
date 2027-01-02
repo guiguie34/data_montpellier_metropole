@@ -6,6 +6,7 @@
 | Relief | `/relief/` | Flux de voyageurs estimé au fil de la journée |
 | Élastique | `/elastique/` | La ville redessinée selon le temps de trajet |
 | Ponctualité | `/ponctualite/` | Heure de passage habituelle par rapport à l'horaire |
+| Correspondance | `/correspondance/` | Chances de réussir un changement entre deux lignes |
 | Maquette | `/maquette/` | La métropole en 3D, décrite [à part](maquette.md) |
 
 S'y ajoutent deux pages de texte, `/a-propos/` et `/mentions-legales/`, et une page par arrêt et par ligne.
@@ -121,10 +122,6 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   sens donne le retard moyen et l'attente en plus pour qui arrive au hasard (somme des carrés des écarts, divisée par
   deux fois leur somme). Le bloc n'apparaît que si les passages sont espacés de 15 min au plus ; si le départ d'avant
   n'a pas été relevé, il le dit au lieu d'annoncer un trou.
-- **Correspondance** (`web/ponctualite/correspondance.js`) : le départ choisi sert de premier trajet, et l'on prend une
-  autre ligne au même arrêt. Le simulateur croise les passages relevés les mêmes jours. Un changement est tenu s'il
-  reste 1 min ; « sauvé » veut dire que le premier arrivait trop tard, mais que le second était en retard lui aussi. La
-  part sur 100 réunit tous les changements de même marge prévue, à partir de 30 cas.
 - **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
   dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
   ```sql
@@ -134,3 +131,21 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   ```
 
 Adresse directe : `/ponctualite/?arret=Corum`.
+
+## La correspondance
+
+`/correspondance/` dit si un changement tient. L'écran fait partie de la ponctualité : l'onglet reste le même, et deux
+volets passent de l'un à l'autre (« À un arrêt », « Avec un changement »). Il n'appelle que `/api/punctuality`.
+
+- **Trois étapes** : où l'on change, avec quoi on arrive, avec quoi on repart. Chaque étape remplie se replie et se
+  rouvre d'un toucher. Les choix sont dans l'adresse : Retour revient à l'étape d'avant, et la page se partage.
+- **Calcul** (`web/correspondance/calcul.js`) : les passages relevés les mêmes jours sont croisés. Un changement est tenu
+  s'il reste le temps de changer ; « sauvé » veut dire que le premier arrivait trop tard, mais que le second était en
+  retard lui aussi. La part sur 100 réunit tous les changements de même marge prévue, à partir de 30 cas.
+- **Arrêts voisins** : jusqu'à quatre arrêts à moins de 250 m, s'ils apportent une ligne de plus (Gare Saint-Roch et
+  République). On compte 1 min pour changer sur place ; à pied, la distance à vol d'oiseau augmentée de 30 %, à 75 m par
+  minute, arrondie à la minute du dessus. Un obstacle sur le chemin n'est pas connu.
+- **Limite** : un véhicule qui finit sa course à l'arrêt n'est pas proposé comme premier trajet, car la ponctualité
+  ne mesure que les départs.
+
+Adresse directe : `/correspondance/?arret=Corum`.

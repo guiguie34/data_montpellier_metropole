@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chance, countByMargin, dayByDay, nextChoices, outcome, shares } from '../web/ponctualite/correspondance.js';
+import {
+  chance, countByMargin, dayByDay, isMeasured, measuredDayType, nearbyStops, nextChoices, opposite, outcome, readChoices, shares,
+  walkMinutes, writeChoices,
+} from '../web/correspondance/calcul.js';
 
 const DAYS = ['2027-01-11', '2027-01-12', '2027-01-13'];
 const departure = (minute, delays, dates = DAYS) => ({
@@ -47,4 +50,43 @@ test('une part se dit à la dizaine', () => {
 
 test('un départ sans relevé ne donne aucun jour', () => {
   assert.deepEqual(dayByDay({ minute: 600, days: 0, hasStats: false }, departure(603, [0, 0, 0])), []);
+});
+
+test('changer d’arrêt demande le temps de marcher', () => {
+  assert.equal(outcome(600, 602, 602, 3), 'missed');
+  assert.equal(outcome(600, 602, 603, 3), 'saved');
+  assert.deepEqual(nextChoices([602, 603, 609].map((m) => departure(m, [0])), 600, 3).map((c) => c.margin), [3, 9]);
+  assert.equal(walkMinutes(10), 1);
+  assert.equal(walkMinutes(72), 2);
+  assert.equal(walkMinutes(200), 4);
+});
+
+test('arrêts voisins : les plus proches, et seulement s’ils apportent une ligne', () => {
+  const at = (id, metresNorth, lines) => ({ id, lat: 43.6 + metresNorth / 111_200, lon: 3.88, lines });
+  const gare = at('gare', 0, ['1', '2']);
+  const near = nearbyStops(gare, [gare, at('pont', 240, ['8']), at('republique', 70, ['3', '4']), at('meme', 50, ['1']),
+    at('doublon', 100, ['4']), at('loin', 260, ['9'])]);
+  assert.deepEqual(near.map((n) => [n.stop.id, n.change]), [['republique', 2], ['pont', 5]]);
+});
+
+test('les choix survivent à l’adresse de la page', () => {
+  const choices = {
+    stop: 'Place de l’Europe', from: { line: '4', next: '41129' }, to: { stop: '43127', line: '1', next: 'U_24' }, minute: 1445, dayType: 'week',
+  };
+  assert.deepEqual(readChoices(`?${writeChoices(choices)}`), choices);
+  assert.deepEqual(readChoices('?arret=Corum&de=4&vers=a.b&h=midi'), { stop: 'Corum', from: null, to: null, minute: null, dayType: null });
+  assert.equal(writeChoices({ stop: 'Corum' }), 'arret=Corum');
+});
+
+test('trajet retour et type de jour d’ouverture', () => {
+  const series = [{ line: '1', next: 'a' }, { line: '1', next: 'b' }, { line: '2', next: 'c' }];
+  assert.equal(opposite(series, series[0]), series[1]);
+  assert.equal(opposite(series, series[2]), null);
+  const measured = [{ departures: [[480, 3, 0, 0, 0, 0, [], []]] }];
+  const payload = { today: 'holiday', types: { holiday: [{ departures: [[480, 1, 0]] }], week: measured } };
+  assert.equal(isMeasured(payload, 'holiday'), false);
+  assert.equal(isMeasured(payload, null), false);
+  assert.equal(measuredDayType(payload, ['saturday', 'week']), 'week');
+  assert.equal(measuredDayType({ ...payload, today: 'week' }, []), 'week');
+  assert.equal(measuredDayType({ today: 'week', types: {} }, ['week']), null);
 });

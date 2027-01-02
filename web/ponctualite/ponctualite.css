@@ -42,6 +42,34 @@ body {
   outline-offset: 3px;
 }
 
+/* Les deux écrans de la ponctualité */
+.volets {
+  display: inline-flex;
+  margin: 6px 0 14px;
+  padding: 3px;
+  border-radius: 999px;
+  background: #123a45;
+}
+
+.volets a {
+  padding: 8px 16px;
+  border-radius: 999px;
+  color: var(--g);
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.volets a:hover {
+  color: var(--e);
+}
+
+.volets [aria-current] {
+  background: var(--e);
+  color: #0b2a33;
+  font-weight: 600;
+}
+
 /* Recherche d'arrêt */
 .champ {
   position: relative;
@@ -328,166 +356,6 @@ canvas {
   color: var(--g);
 }
 
-/* Simulateur de correspondance */
-#correspondance {
-  --kept: #58b598;
-  --saved: #f0b13c;
-  --missed: #ef7168;
-}
-
-.bloc h3 {
-  margin: 22px 0 8px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.bloc .suite {
-  margin-top: 12px;
-}
-
-.bloc .suite button {
-  min-height: 36px;
-}
-
-.departs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-  max-width: 520px;
-  margin-top: 16px;
-}
-
-.departs button {
-  padding: 8px 10px;
-  border: 1px solid #f3f1d633;
-  border-radius: 8px;
-  font-size: 13px;
-  color: var(--g);
-}
-
-.departs button b {
-  display: block;
-  font-size: 22px;
-  font-weight: 580;
-  font-stretch: 80%;
-  color: var(--e);
-}
-
-.departs button[aria-pressed="true"] {
-  border-color: var(--e);
-  background: #f3f1d616;
-}
-
-.bloc .grand {
-  margin-top: 18px;
-  font-size: 21px;
-  font-weight: 620;
-  color: var(--e);
-}
-
-.pastilles {
-  display: grid;
-  grid-template-columns: repeat(20, 1fr);
-  gap: 4px;
-  max-width: 340px;
-  margin-top: 12px;
-}
-
-.pastilles i {
-  aspect-ratio: 1;
-  border-radius: 50%;
-}
-
-.pastilles .kept, .jours .kept i, .legende .kept::before { background: var(--kept); }
-.pastilles .saved, .jours .saved i, .legende .saved::before { background: var(--saved); }
-.pastilles .missed, .jours .missed i, .legende .missed::before { background: var(--missed); }
-.jours .plan i { background: var(--g); }
-
-.bloc .legende {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  font-size: 13.5px;
-}
-
-.legende span::before {
-  content: '';
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  margin-right: 6px;
-  border-radius: 50%;
-}
-
-.jours, .marges {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-width: 520px;
-  font-size: 13.5px;
-}
-
-.jours li, .marges li {
-  display: grid;
-  align-items: center;
-  grid-template-columns: 84px 1fr 48px;
-  min-height: 34px;
-}
-
-.marges li {
-  grid-template-columns: 52px 1fr 48px;
-  min-height: 24px;
-  color: var(--g);
-}
-
-.marges .choisie {
-  color: var(--e);
-  font-weight: 600;
-}
-
-.jours span:first-child {
-  color: var(--g);
-}
-
-.jours span:last-child, .marges span:last-child {
-  text-align: right;
-}
-
-.jours div {
-  position: relative;
-  height: 34px;
-}
-
-.jours i {
-  position: absolute;
-  top: 15px;
-  height: 4px;
-}
-
-.jours .pas {
-  position: absolute;
-  top: 5px;
-  transform: translateX(-50%);
-}
-
-.marges div {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: #f3f1d61c;
-}
-
-.marges i {
-  display: block;
-  height: 100%;
-  border-radius: 4px;
-  background: #58b59899;
-}
-
-.marges .choisie i {
-  background: var(--kept);
-}
-
 .t2 {
   font-size: 14px;
   color: var(--g);
@@ -503,6 +371,31 @@ canvas {
   padding: 6px 10px;
   border-radius: 4px;
   white-space: nowrap;
+}
+
+/* Passage vers le simulateur, avec le départ choisi */
+.suivre {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 14px 18px;
+  border: 1px solid #f3f1d633;
+  border-radius: 8px;
+  color: var(--e);
+  text-decoration: none;
+}
+
+.suivre:hover {
+  background: #f3f1d616;
+}
+
+.suivre small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: var(--g);
 }
 
 /* Sélecteur léger des dix types de jour */

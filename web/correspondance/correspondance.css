@@ -1,0 +1,319 @@
+/* Simulateur de correspondance ; la base vient de ponctualite.css. */
+:root {
+  --kept: #58b598;
+  --saved: #f0b13c;
+  --missed: #ef7168;
+}
+
+.departs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  max-width: 520px;
+}
+
+.departs button {
+  padding: 8px 10px;
+  border: 1px solid #f3f1d633;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--g);
+}
+
+.departs button b {
+  display: block;
+  font-size: 22px;
+  font-weight: 580;
+  font-stretch: 80%;
+  color: var(--e);
+}
+
+.departs button[aria-pressed="true"] {
+  border-color: var(--e);
+  background: #f3f1d616;
+}
+
+.grand {
+  margin: 18px 0 0;
+  font-size: 21px;
+  font-weight: 620;
+  color: var(--e);
+}
+
+.pastilles {
+  display: grid;
+  grid-template-columns: repeat(20, 1fr);
+  gap: 4px;
+  max-width: 340px;
+  margin-top: 12px;
+}
+
+.pastilles i {
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+
+.pastilles .kept, .jours .kept i, .legende .kept::before { background: var(--kept); }
+.pastilles .saved, .jours .saved i, .legende .saved::before { background: var(--saved); }
+.pastilles .missed, .jours .missed i, .legende .missed::before { background: var(--missed); }
+.jours .plan i { background: var(--g); }
+
+.legende {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 13.5px;
+}
+
+.legende span::before {
+  content: '';
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+}
+
+.jours, .marges {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 520px;
+  font-size: 13.5px;
+}
+
+.jours li, .marges li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 84px 1fr 48px;
+  min-height: 34px;
+}
+
+.marges li {
+  grid-template-columns: 52px 1fr 48px;
+  min-height: 24px;
+  color: var(--g);
+}
+
+.marges .choisie {
+  color: var(--e);
+  font-weight: 600;
+}
+
+.jours span:first-child {
+  color: var(--g);
+}
+
+.jours span:last-child, .marges span:last-child {
+  text-align: right;
+}
+
+.jours div {
+  position: relative;
+  height: 34px;
+}
+
+.jours i {
+  position: absolute;
+  top: 15px;
+  height: 4px;
+}
+
+.jours .pas {
+  position: absolute;
+  top: 5px;
+  transform: translateX(-50%);
+}
+
+.marges div {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #f3f1d61c;
+}
+
+.marges i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: #58b59899;
+}
+
+.marges .choisie i {
+  background: var(--kept);
+}
+
+.bloc .grand {
+  margin: 0;
+}
+
+#resultat h2 {
+  margin: 26px 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* Les trois étapes, repliées une fois remplies */
+.etapes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.etapes li {
+  border-bottom: 1px solid #f3f1d622;
+}
+
+.etape {
+  display: grid;
+  grid-template-columns: 128px 1fr auto;
+  align-items: center;
+  gap: 4px 14px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 0;
+}
+
+.etape:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.quoi, .modifier {
+  font-size: 14px;
+  color: var(--g);
+}
+
+.etape:hover:not(:disabled) .modifier {
+  color: var(--e);
+  text-decoration: underline;
+}
+
+.choix-fait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.choix-fait .pas {
+  flex-shrink: 0;
+}
+
+.choix-fait small {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--g);
+}
+
+.panneau {
+  padding: 2px 0 20px;
+  outline: none;
+}
+
+.panneau .champ input {
+  font-size: 24px;
+}
+
+.reperes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.reperes button {
+  padding: 10px 14px;
+  border: 1px solid #f3f1d644;
+  border-radius: 999px;
+  font-size: 14px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 16px;
+  line-height: 1.25;
+}
+
+.option .pas {
+  flex-shrink: 0;
+}
+
+.option[aria-pressed="true"] {
+  background: #123a45;
+}
+
+.option:hover, .reperes button:hover, .departs button:hover {
+  background: #1d4d59;
+}
+
+.groupe h3 {
+  margin: 14px 0 4px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--g);
+}
+
+.groupe:first-child h3 {
+  margin-top: 4px;
+}
+
+.outils {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 28px;
+  padding-top: 18px;
+  border-top: 1px solid #f3f1d622;
+  font-size: 14px;
+  color: var(--g);
+}
+
+.outils select {
+  margin-left: 10px;
+  padding: 10px;
+  border: 1px solid #f3f1d644;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--e);
+  font: inherit;
+  font-size: 16px; /* en dessous, l'iPhone zoome sur le champ */
+}
+
+.retour {
+  padding: 11px 16px;
+  border: 1px solid #f3f1d655;
+  border-radius: 999px;
+  color: var(--e);
+}
+
+.retour:hover {
+  background: #f3f1d616;
+}
+
+@media (max-width: 560px) {
+  .etape {
+    grid-template-columns: 1fr auto;
+  }
+
+  .choix-fait {
+    grid-row: 2;
+  }
+
+  .modifier {
+    grid-row: 1 / 3;
+    grid-column: 2;
+  }
+}
