@@ -40,6 +40,8 @@ class Trip:
     block: str | None = None  # courses enchaînées dans la journée par un même véhicule
     way: str | None = None  # « A » ou « B » si les deux sens finissent au même terminus
     calls: tuple = ()  # (quai, secondes depuis le départ) prévus ; partagé entre courses identiques
+    start: int = 0  # départ prévu, en secondes depuis le début du jour de service ; utile si `calls`
+    service: str | None = None  # code des jours de circulation, voir `Network.services`
 
 
 @dataclass
@@ -58,6 +60,7 @@ class Network:
     trips: dict
     stop_names: dict
     stations: dict
+    services: dict = field(default_factory=dict)  # {jour « AAAAMMJJ »: codes de service qui circulent}
 
     def to_json(self) -> dict:
         return {
@@ -107,17 +110,17 @@ def color(value: str | None, default: str) -> str:
 
 
 def planned_calls(sequence: list) -> tuple:
-    """(quai, secondes depuis le départ) de chaque arrêt ; vide si un horaire est inutilisable."""
+    """Départ en secondes, puis (quai, secondes depuis le départ) de chaque arrêt ; vide si un horaire est inutilisable."""
     times = []
     for _, _, text in sequence:
         found = re.fullmatch(r"(\d+):(\d\d):(\d\d)", (text or "").strip())
         if not found:
-            return ()
+            return 0, ()
         hours, minutes, seconds = map(int, found.groups())
         times.append(hours * 3600 + minutes * 60 + seconds)
     if times != sorted(times):
-        return ()
-    return tuple((stop_id, time - times[0]) for (_, stop_id, _), time in zip(sequence, times))
+        return 0, ()
+    return times[0], tuple((stop_id, time - times[0]) for (_, stop_id, _), time in zip(sequence, times))
 
 
 WAYS = {"0": "A", "1": "B"}  # codes de sens du GTFS, tels que la TaM les écrit sur la ligne 4
@@ -173,7 +176,7 @@ def load_network(
         trips, directions = {}, {}
         for r in rows("trips"):
             trips[r["trip_id"]] = Trip(
-                r["route_id"], r["trip_headsign"], block=r.get("block_id") or None
+                r["route_id"], r["trip_headsign"], block=r.get("block_id") or None, service=r.get("service_id")
             )
             directions[r["trip_id"]] = r["direction_id"]
 
@@ -182,6 +185,12 @@ def load_network(
             for r in rows("stops")
             if r["stop_lat"] and r["stop_lon"]
         }
+
+        services = defaultdict(set)
+        if "calendar_dates.txt" in archive.namelist():
+            for r in rows("calendar_dates"):
+                if r["exception_type"] == "1":
+                    services[r["date"]].add(r["service_id"])
 
         sequences = defaultdict(list)
         for r in rows("stop_times"):
@@ -211,7 +220,7 @@ def load_network(
         pattern = tuple(stop_id for _, stop_id, _ in sequence)
         if not pattern:
             continue
-        calls = planned_calls(sequence)
+        trip.start, calls = planned_calls(sequence)
         trip.calls = shared.setdefault(calls, calls)
         if pattern[0] != pattern[-1]:
             trip.terminus = pattern[-1]
@@ -252,6 +261,7 @@ def load_network(
         trips=trips,
         stop_names={stop_id: name for stop_id, (name, _, _) in stops.items()},
         stations=group_stations(stops, stop_lines),
+        services=dict(services),
     )
 
 

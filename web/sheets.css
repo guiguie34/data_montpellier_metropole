@@ -54,6 +54,7 @@
 small.late, .late { color: var(--late); }
 small.good, .good { color: var(--good); }
 small.planned { color: var(--muted); }
+.untracked { padding-bottom: 10px; font-size: 14px; }
 
 /* Fiche d'un arrêt : filtre par ligne, puis une ligne dépliable par destination. */
 .choices { display: flex; flex-wrap: wrap; gap: 2px; margin: 6px -4px 4px; }

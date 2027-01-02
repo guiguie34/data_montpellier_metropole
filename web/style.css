@@ -412,7 +412,11 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
     position: static; border-top: 1px solid var(--border);
     padding: 16px 18px 18px; border-radius: 0 0 12px 12px; box-shadow: none;
   }
-  .panel.is-sheet { max-height: none; flex: 1; min-height: 0; }
+  /* La barre de défilement prend place dans la marge : le contenu garde la même largeur avec ou sans elle. */
+  .panel.is-sheet {
+    max-height: none; flex: 1; min-height: 0; padding-right: 7px;
+    scrollbar-width: thin; scrollbar-gutter: stable; scrollbar-color: color-mix(in srgb, var(--text) 35%, transparent) transparent;
+  }
   .status {
     position: absolute; bottom: 14px; left: 24px; max-width: 336px;
   }
