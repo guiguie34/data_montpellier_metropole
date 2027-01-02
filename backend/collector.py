@@ -1897,18 +1897,16 @@ class Collector:
         """Complète les heures prévues que la TaM n'envoie pas, d'après ses horaires publiés."""
         if self.gtfs_zip is None:
             return
-        for back in range(1, FILL_DAYS + 1):  # un jour à la fois, pour borner la mémoire
-            day = today - timedelta(days=back)
+        since = today - timedelta(days=FILL_DAYS)
+        trips = await db.load_unplanned_trips(self.pool, since, today)
+        if not trips:
+            return
+        # Une seule lecture des horaires, puis un jour à la fois. Les courses jamais suivies reviennent chaque nuit :
+        # elles ne doivent pas faire croire que les jours plus anciens sont complets.
+        times = await asyncio.to_thread(history.planned_times, self.gtfs_zip, {trip_id for _, trip_id in trips})
+        for day in sorted({day for day, _ in trips}):
             missing = await db.load_unplanned_passages(self.pool, day)
-            if not missing:
-                continue
-            times = await asyncio.to_thread(
-                history.planned_times, self.gtfs_zip, {trip_id for trip_id, _, _ in missing}
-            )
-            rows = history.fill_planned(day, missing, times)
-            if not rows:  # jour déjà complété, et donc les précédents aussi
-                return
-            await db.fill_planned(self.pool, rows)
+            await db.fill_planned(self.pool, history.fill_planned(day, missing, times))
 
     async def run_habits(self) -> None:
         """Apprend l'allure habituelle des trams dans les positions des derniers jours."""

@@ -392,7 +392,9 @@ def create_app(
                     today_schedule = [
                         series
                         for series in site.schedule.get(station_id, [])
-                        if series[0] in measured or not pages.is_bus(site.lines[series[0]])
+                        if series[0] in measured
+                        or not (line := site.lines.get(series[0]))
+                        or not pages.is_bus(line)
                     ]
             except HTTPException:
                 pass

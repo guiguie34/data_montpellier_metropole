@@ -679,6 +679,24 @@ async def load_line_ids(pool: asyncpg.Pool, *, timeout: float = 30.0) -> list[st
     return [row["id"] for row in rows]
 
 
+async def load_unplanned_trips(
+    pool: asyncpg.Pool, since: date, until: date, *, timeout: float = 60.0
+) -> list[tuple[date, str]]:
+    """Courses ayant des passages sans heure prévue, de `since` inclus à `until` exclu."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT DISTINCT service_day, trip_id FROM passages
+            WHERE service_day >= $1 AND service_day < $2
+              AND planned_at IS NULL AND NOT skipped AND estimated_at IS NOT NULL
+            """,
+            since,
+            until,
+            timeout=timeout,
+        )
+    return [tuple(row) for row in rows]
+
+
 async def load_unplanned_passages(
     pool: asyncpg.Pool, day: date, *, timeout: float = 60.0
 ) -> list[tuple[str, str, datetime]]:
