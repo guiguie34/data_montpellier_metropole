@@ -7,7 +7,7 @@ import math
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import date, datetime
-from itertools import groupby
+from itertools import groupby, pairwise
 
 from .download import open_zip
 from .gtfs import Network, line_sort_key
@@ -96,14 +96,12 @@ def legs(stations: list[str]) -> list[tuple[int, str, str]]:
     L'arrêt suivant donne le sens. Le nom du terminus ne suffit pas : la TaM le réécrit au fil des
     périodes, et la ligne 4 porte le même dans les deux sens.
     """
-    out = []
-    following = None
-    for i in range(len(stations) - 1, -1, -1):
-        if i + 1 < len(stations) and stations[i + 1] != stations[i]:
-            following = stations[i + 1]
-        if following is not None:
-            out.append((i, following, stations[-1]))
-    return out[::-1]
+    # Un bus peut desservir deux quais du même arrêt à la suite : il n'en part qu'une fois, du dernier.
+    return [
+        (i, following, stations[-1])
+        for i, (station, following) in enumerate(pairwise(stations))
+        if following != station
+    ]
 
 
 def planned_minute_paris(service_day: date, planned_at: datetime) -> int | None:

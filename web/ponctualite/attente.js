@@ -152,7 +152,7 @@ export function renderWait(box, { departures, index, iso, color, noun }) {
     const between = Math.round(gap);
     sentence.append(` et le ${noun} d’avant à ${formatMinute(previous.actual)} : `,
       el('b', { textContent: between ? `${between} min entre les deux` : 'ils se suivaient' }),
-      `, pour ${plannedGap} prévue${plannedGap > 1 ? 's' : ''}.`);
+      `, ${between ? 'pour' : 'au lieu de'} ${plannedGap} min prévue${plannedGap > 1 ? 's' : ''}.`);
   } else {
     sentence.append(`. Le ${noun} d’avant n’a pas été relevé ce jour-là.`);
   }
