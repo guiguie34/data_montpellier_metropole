@@ -22,6 +22,7 @@ import {
   chance,
   countByMargin,
   dayByDay,
+  estimate,
   isMeasured,
   measuredDayType,
   nearbyStops,
@@ -29,6 +30,7 @@ import {
   opposite,
   readChoices,
   shares,
+  similarCases,
   writeChoices,
 } from './calcul.js';
 
@@ -300,24 +302,32 @@ function timeBar(first, index) {
     el('div', { className: 'fl' }, arrow('‹', 'Arrivée précédente', index - 1), now, arrow('›', 'Arrivée suivante', index + 1)));
 }
 
-function verdict(counts, margin, change) {
-  const cases = counts.get(margin);
-  if (!cases || casesOf(cases) < MIN_CASES) {
-    return [el('p', { className: 'grand', textContent: 'Pas encore assez de passages relevés pour répondre.' })];
+const MIN_DAYS = 3;
+
+function verdict(similar, margin, days, change) {
+  const held = days.filter((d) => d.result !== 'missed').length;
+  const own = days.length >= MIN_DAYS && el('p', {}, 'Ce changement précis a réussi ',
+    el('b', { textContent: `${held} jour${held > 1 ? 's' : ''} sur ${days.length}` }), '.');
+  const total = casesOf(similar);
+  if (total < MIN_CASES) {
+    return [el('p', { className: 'grand', textContent: 'Pas encore assez de passages relevés pour répondre.' }), own].filter(Boolean);
   }
-  const part = shares(cases);
+  const part = shares(similar);
   const dots = el('div', { className: 'pastilles' });
   dots.setAttribute('aria-hidden', 'true');
   for (const kind of ['kept', 'saved', 'missed']) for (let i = 0; i < part[kind]; i += 1) dots.append(el('i', { className: kind }));
   return [
-    el('p', { className: 'grand', textContent: chance(part.kept + part.saved) }),
+    el('p', { className: 'grand', textContent: chance(estimate(similar, days)) }),
+    own,
+    el('h3', { textContent: 'Les changements semblables, sur 100' }),
     dots,
     el('p', { className: 'legende' },
       el('span', { className: 'kept', textContent: `${part.kept} tenus` }),
       el('span', { className: 'saved', textContent: `${part.saved} sauvés par le retard du second` }),
       el('span', { className: 'missed', textContent: `${part.missed} ratés` })),
-    el('p', { className: 'precision', textContent: `Sur 100, d’après ${casesOf(cases)} changements relevés avec ${margin} min prévues, à toute heure. On compte ${change} min pour changer.` }),
-  ];
+    el('p', { className: 'precision', textContent: `${total} changements relevés entre ces deux lignes, à toute heure, avec ${margin} min prévues à une minute près. On compte ${change} min pour changer.` }),
+    own && el('p', { className: 'precision', textContent: 'L’estimation réunit les deux. Tant qu’il y a peu de jours, les changements semblables pèsent le plus lourd.' }),
+  ].filter(Boolean);
 }
 
 function renderResult(found) {
@@ -349,7 +359,8 @@ function renderResult(found) {
       return button;
     })));
     const counts = countByMargin(first.parsed, second.parsed, change);
-    const answer = el('div', { className: 'bloc' }, ...verdict(counts, chosen.margin, change));
+    const observed = dayByDay(arrival, target, change);
+    const answer = el('div', { className: 'bloc' }, ...verdict(similarCases(counts, chosen.margin), chosen.margin, observed, change));
     const following = second.parsed[chosen.index + 1];
     if (following && following.minute - target.minute <= 60) {
       answer.append(el('p', {}, 'Si tu le rates, le suivant est prévu à ', el('b', { textContent: formatMinute(following.minute) }),
@@ -357,7 +368,7 @@ function renderResult(found) {
     }
     parts.push(answer);
 
-    const days = dayByDay(arrival, target, change).slice(0, DAYS_SHOWN);
+    const days = observed.slice(0, DAYS_SHOWN);
     if (days.length) {
       const times = [arrival.minute, target.minute, ...days.flatMap((d) => [d.arrival, d.departure])];
       const from = Math.min(...times);
@@ -367,7 +378,8 @@ function renderResult(found) {
         track('Prévu', arrival.minute, target.minute, 'plan', `${chosen.margin} min`, scale, lines),
         ...days.map((d) => track(longDay(d.iso).split(' ').slice(0, 2).join(' '), d.arrival, d.departure, d.result, WORDS[d.result], scale, lines))));
     }
-    const bars = [...counts].filter(([m, c]) => m <= BARS_TO_M && casesOf(c) >= MIN_CASES).sort(([a], [b]) => a - b);
+    const bars = [...counts.keys()].filter((m) => m <= BARS_TO_M).sort((a, b) => a - b)
+      .map((m) => [m, similarCases(counts, m)]).filter(([, c]) => casesOf(c) >= MIN_CASES);
     if (bars.length > 1) {
       parts.push(el('h2', { textContent: 'Selon le temps prévu entre les deux' }), el('ul', { className: 'marges' }, ...bars.map(([margin, c]) => {
         const part = shares(c);

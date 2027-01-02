@@ -43,6 +43,25 @@ export function countByMargin(first, second, change = CHANGE_M) {
   return counts;
 }
 
+/** Changements semblables : même marge prévue, à une minute près. Une seule marge donnerait des parts trop hésitantes. */
+export function similarCases(counts, margin) {
+  const sum = { kept: 0, saved: 0, missed: 0 };
+  for (const near of [margin - 1, margin, margin + 1]) {
+    for (const kind of Object.keys(sum)) sum[kind] += counts.get(near)?.[kind] ?? 0;
+  }
+  return sum;
+}
+
+// Poids des changements semblables, en jours. Mesuré en prédisant chaque jour par les autres (28 au 31 décembre 2026).
+const SIMILAR_WEIGHT_DAYS = 16;
+
+/** Chances sur 100 : les jours du changement précis comptent d'autant plus qu'ils sont nombreux. */
+export function estimate(similar, days) {
+  const held = days.filter((d) => d.result !== 'missed').length;
+  const share = (similar.kept + similar.saved) / casesOf(similar);
+  return (100 * (held + SIMILAR_WEIGHT_DAYS * share)) / (days.length + SIMILAR_WEIGHT_DAYS);
+}
+
 export const casesOf = (c) => c.kept + c.saved + c.missed;
 
 /** Parts sur 100 dont la somme fait toujours 100. */

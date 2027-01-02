@@ -147,6 +147,13 @@
   margin: 0;
 }
 
+.bloc h3 {
+  margin: 18px 0 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--g);
+}
+
 #resultat h2 {
   margin: 26px 0 10px;
   font-size: 16px;

@@ -141,7 +141,10 @@ volets passent de l'un à l'autre (« À un arrêt », « Avec un changement »)
   rouvre d'un toucher. Les choix sont dans l'adresse : Retour revient à l'étape d'avant, et la page se partage.
 - **Calcul** (`web/correspondance/calcul.js`) : les passages relevés les mêmes jours sont croisés. Un changement est tenu
   s'il reste le temps de changer ; « sauvé » veut dire que le premier arrivait trop tard, mais que le second était en
-  retard lui aussi. La part sur 100 réunit tous les changements de même marge prévue, à partir de 30 cas.
+  retard lui aussi. La part sur 100 réunit tous les changements de même marge prévue, à une minute près, à partir de 30 cas.
+- **Estimation** : les jours du changement précis sont mélangés aux changements semblables, qui pèsent comme 16 jours.
+  Quatre jours ne suffisent pas à juger un changement : en prédisant chaque jour par les autres (28 au 31 décembre 2026,
+  166 000 cas), ce mélange se trompe moins que les jours seuls, et un peu moins que les semblables seuls.
 - **Arrêts voisins** : jusqu'à quatre arrêts à moins de 250 m, s'ils apportent une ligne de plus (Gare Saint-Roch et
   République). On compte 1 min pour changer sur place ; à pied, la distance à vol d'oiseau augmentée de 30 %, à 75 m par
   minute, arrondie à la minute du dessus. Un obstacle sur le chemin n'est pas connu.

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  chance, countByMargin, dayByDay, isMeasured, measuredDayType, nearbyStops, nextChoices, opposite, outcome, readChoices, shares,
-  walkMinutes, writeChoices,
+  chance, countByMargin, dayByDay, estimate, isMeasured, measuredDayType, nearbyStops, nextChoices, opposite, outcome, readChoices, shares,
+  similarCases,  walkMinutes, writeChoices,
 } from '../web/correspondance/calcul.js';
 
 const DAYS = ['2027-01-11', '2027-01-12', '2027-01-13'];
@@ -93,4 +93,14 @@ test('trajet retour et type de jour d’ouverture', () => {
   assert.equal(measuredDayType(payload, ['saturday', 'week']), 'week');
   assert.equal(measuredDayType({ ...payload, today: 'week' }, []), 'week');
   assert.equal(measuredDayType({ today: 'week', types: {} }, ['week']), null);
+});
+
+test('l’estimation part des changements semblables, puis suit le changement précis', () => {
+  const similar = { kept: 70, saved: 10, missed: 20 };
+  const days = (held, missed) => [...Array(held).fill({ result: 'kept' }), ...Array(missed).fill({ result: 'missed' })];
+  assert.equal(estimate(similar, []), 80);
+  assert.equal(Math.round(estimate(similar, days(2, 2))), 74); // quatre jours pèsent peu
+  assert.equal(Math.round(estimate(similar, days(15, 15))), 60); // trente jours l'emportent
+  const counts = new Map([[3, { kept: 1, saved: 0, missed: 0 }], [4, { kept: 2, saved: 1, missed: 1 }], [6, { kept: 9, saved: 9, missed: 9 }]]);
+  assert.deepEqual(similarCases(counts, 4), { kept: 3, saved: 1, missed: 1 });
 });
