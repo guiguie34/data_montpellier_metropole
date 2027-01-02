@@ -116,6 +116,11 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   3 et 9 jours, les bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 »
   (10e et 90e centiles), toujours arrondi vers le bas à la minute. Pour le type du jour courant, les
   départs affichés sont ceux de l'horaire publié (`timetable` et `tram_schedule`), chacun avec son historique s'il existe.
+- **Attente réelle** (`web/ponctualite/attente.js`) : un retard ne se sent pas si le véhicule d'avant a le même. Pour
+  un départ et un jour relevé, le bloc compare l'écart avec le véhicule passé juste avant à l'écart prévu. Le bilan du
+  sens donne le retard moyen et l'attente en plus pour qui arrive au hasard (somme des carrés des écarts, divisée par
+  deux fois leur somme). Le bloc n'apparaît que si les passages sont espacés de 15 min au plus ; si le départ d'avant
+  n'a pas été relevé, il le dit au lieu d'annoncer un trou.
 - **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
   dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
   ```sql

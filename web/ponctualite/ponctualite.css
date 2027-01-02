@@ -252,6 +252,82 @@ canvas {
   cursor: ew-resize;
 }
 
+/* Attente réelle */
+.bloc {
+  margin-top: 18px;
+  padding: 16px 18px 18px;
+  background: #123a45;
+  border-radius: 8px;
+}
+
+.bloc h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 620;
+}
+
+.bloc p {
+  margin: 8px 0 0;
+  line-height: 1.45;
+  color: #d5e0d5;
+}
+
+.bloc p b {
+  color: var(--e);
+}
+
+.bloc svg {
+  display: block;
+  width: 100%;
+  max-width: 520px;
+  margin-top: 12px;
+}
+
+.bloc svg text {
+  font-size: 12px;
+  text-anchor: middle;
+  fill: var(--g);
+}
+
+.bloc svg .rang {
+  text-anchor: start;
+}
+
+.bloc svg .reel {
+  fill: var(--e);
+  font-weight: 600;
+}
+
+.bloc dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  max-width: 520px;
+  margin: 14px 0 0;
+}
+
+.bloc dl div {
+  display: flex;
+  flex-direction: column-reverse;
+}
+
+.bloc dt {
+  font-size: 13.5px;
+  color: var(--g);
+}
+
+.bloc dd {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 580;
+  font-stretch: 80%;
+}
+
+.bloc .precision {
+  font-size: 13px;
+  color: var(--g);
+}
+
 .t2 {
   font-size: 14px;
   color: var(--g);

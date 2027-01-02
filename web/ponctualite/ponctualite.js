@@ -2,7 +2,9 @@
 
 import { serviceHour } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
+import { renderWait } from './attente.js';
 import { createRenderer } from './canvas.js';
+import { el } from './dom.js';
 import {
   DAY_TYPES,
   DAY_TYPE_MAP,
@@ -37,6 +39,7 @@ const state = {
   termini: [],
   departures: [],
   index: 0,
+  observed: null, // jour touché dans le nuage ; par défaut, le dernier relevé
   searchActive: 0,
   searchMatches: [],
   controller: null,
@@ -44,14 +47,7 @@ const state = {
 
 let renderer;
 
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  for (const child of children) {
-    if (child !== null && child !== undefined && child !== false) node.append(child);
-  }
-  return node;
-}
-
+const vehicleNoun = () => (state.lines.get(state.lineId)?.mode === 'tram' ? 'tram' : 'bus');
 const stationName = (id) => state.names.get(id) ?? 'arrêt inconnu';
 
 function makeBadge(lineId) {
@@ -246,7 +242,7 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   $('terminus').hidden = state.termini.length < 2;
   $('terminus').textContent = dep.terminus === null
     ? 'Terminus inconnu'
-    : `Ce ${state.lines.get(state.lineId)?.mode === 'tram' ? 'tram' : 'bus'} va jusqu’à ${stationName(state.termini[dep.terminus])}`;
+    : `Ce ${vehicleNoun()} va jusqu’à ${stationName(state.termini[dep.terminus])}`;
   if (info.trueTime !== null) {
     $('vrai').textContent = info.trueTime;
     $('vrai').hidden = false;
@@ -277,12 +273,16 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   );
   $('nuage').setAttribute('aria-label', info.plain);
 
-  const line = state.lines.get(state.lineId);
+  const color = lineTone(state.lines.get(state.lineId));
+  const dates = dep.dates ?? [];
+  const observed = dates.includes(state.observed) ? state.observed : dates.reduce((a, b) => (b > a ? b : a), '');
+  renderWait($('attente'), { departures: state.departures, index: state.index, iso: observed, color, noun: vehicleNoun() });
   renderer.update(
     {
       departures: state.departures,
       index: state.index,
-      color: lineTone(line),
+      color,
+      pickedIndex: $('attente').hidden ? -1 : dates.indexOf(observed),
       hoverIndex: null,
     },
     { reset: resetCloud },
@@ -440,10 +440,10 @@ function wireEvents() {
     renderer.update({ hoverIndex: null });
     tip.hidden = true;
   };
+  // Le doigt est moins précis que la souris : il vise un grain de plus loin.
+  const hitAt = (event) => renderer.hitTest(event.clientX, event.clientY, event.pointerType === 'mouse' ? 15 : 28);
   const showTip = (event) => {
-    // Le doigt est moins précis que la souris : il vise un grain de plus loin.
-    const reach = event.pointerType === 'mouse' ? 15 : 28;
-    const hit = renderer.hitTest(event.clientX, event.clientY, reach);
+    const hit = hitAt(event);
     renderer.update({ hoverIndex: hit ? hit.index : null });
     if (!hit) {
       tip.hidden = true;
@@ -463,7 +463,14 @@ function wireEvents() {
     tip.style.left = `${left}px`;
     tip.style.top = `${top}px`;
   };
-  cloud.addEventListener('pointerdown', showTip);
+  cloud.addEventListener('pointerdown', (event) => {
+    const hit = hitAt(event);
+    if (hit?.point.dateIso) {
+      state.observed = hit.point.dateIso;
+      renderDeparture(state.index);
+    }
+    showTip(event);
+  });
   cloud.addEventListener('pointermove', showTip);
   // Sur un écran tactile, le doigt « quitte » le nuage dès qu'il se lève : l'infobulle reste jusqu'au toucher suivant.
   cloud.addEventListener('pointerleave', (event) => {
