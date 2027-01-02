@@ -185,6 +185,8 @@ body, .views, .side, .panel, .status, .maplibregl-ctrl-group, .maplibregl-ctrl-a
 .isolated-info { flex: 1; min-width: 0; }
 .isolated-name { margin: 0; font-size: 15px; font-weight: 640; line-height: 1.25; }
 .isolated-count { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+.page-link { margin: 0; font-size: 14px; }
+.page-link a { display: inline-block; padding: 10px 0; text-underline-offset: 4px; }
 
 /* Barre d'affluence à la couleur de la ligne. */
 .bar {

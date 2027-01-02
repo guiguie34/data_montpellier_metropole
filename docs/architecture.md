@@ -54,7 +54,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
 | `matchs` | TheSportsDB | Quotidienne, 05 h 00 (Paris) |
-| `ponctualite` | Retards habituels des trams et du Bustram depuis `passages` (par type de jour) | Quotidienne, 05 h 10 (Paris), et au démarrage si la table est vide ou en retard |
+| `ponctualite` | Heures prévues manquantes dans `passages`, puis retards habituels des trams et des bus (par type de jour) | Quotidienne, 05 h 10 (Paris), et au démarrage si la table est vide ou en retard |
 | `allures` | Allure habituelle des trams et des bus, apprise des positions des 7 derniers jours et du jour en cours, et gardée en mémoire | Quotidienne, 05 h 20 (Paris), et à chaque démarrage |
 | `marches` | DATAtourisme | Quotidienne, 06 h 00 (Paris) |
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
@@ -67,7 +67,7 @@ Sans aucune ligne depuis plus de 10 min, quelque chose est bloqué.
 ## Le site, côté navigateur
 
 Les cinq vues (`/`, `/relief/`, `/elastique/`, `/ponctualite/`, `/maquette/`) partagent la même barre de navigation, écrite dans
-`web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
+`web/views.css`. `/correspondance/` est le second volet de la ponctualité. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
 
 Le logo est dans `web/icons/` : `logo.svg` (d'où viennent les `icon-*.png`), `onglet.svg` (simplifié pour les petites
 tailles), `symbole-jour.svg` et `symbole-nuit.svg` (menu), `symbole-noir.svg` (impression). Le T courbé par le vent est un
@@ -104,8 +104,9 @@ la page suivante : **recharger deux fois** pour la voir.
 | `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |
 | `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, paramètres, verrou) |
 | `backend/parameters.py` | Instantané immuable des paramètres en base, valeurs par défaut et validation |
-| `backend/history.py` | Suivi des passages, courses prévues/observées et positions à archiver |
-| `backend/punctuality.py` | Retards habituels des trams et du Bustram par type de jour, horaires prévus |
+| `backend/history.py` | Suivi des passages, courses prévues/observées, heures prévues et positions à archiver |
+| `backend/pages.py` | Pages des arrêts et des lignes, en HTML, et leur ajout au plan du site |
+| `backend/punctuality.py` | Retards habituels des trams et des bus par type de jour, horaires prévus |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |

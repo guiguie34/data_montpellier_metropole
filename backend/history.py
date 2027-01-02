@@ -3,7 +3,8 @@
 import csv
 import io
 import math
-from datetime import date, datetime, timezone
+from collections import defaultdict
+from datetime import date, datetime, time, timedelta, timezone
 
 from .download import open_zip
 from .realtime import CANCELED, MAX_TIME_GAP_S, SKIPPED, line_and_headsign
@@ -76,6 +77,46 @@ def planned_trips(gtfs_zip: bytes, network, day: date) -> list:
             for r in rows("trips")
             if r["service_id"] in services and r["route_id"] in network.lines
         ]
+
+
+def planned_times(gtfs_zip: bytes, trip_ids: set[str]) -> dict[tuple[str, str], int]:
+    """{(course, arrêt): départ prévu en secondes}, sauf aux arrêts où une course passe deux fois."""
+    times: dict[tuple[str, str], int] = {}
+    twice = set()
+    with open_zip(gtfs_zip) as archive, archive.open("stop_times.txt") as f:
+        for r in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig")):
+            clock = r["trip_id"] in trip_ids and (r["departure_time"] or r["arrival_time"])
+            if not clock:
+                continue
+            key = r["trip_id"], r["stop_id"]
+            if key in times:
+                twice.add(key)
+            times[key] = _seconds(clock)
+    return {key: seconds for key, seconds in times.items() if key not in twice}
+
+
+def fill_planned(day: date, missing: list[tuple], times: dict[tuple[str, str], int]) -> list[tuple]:
+    """Heures prévues à ajouter : (jour, course, arrêt, heure), d'après des (course, arrêt, heure estimée).
+
+    Une course dont chaque passage tombe à la seconde de l'horaire n'est pas suivie : la TaM recopie ses horaires,
+    et la compléter ferait croire à un bus toujours à l'heure.
+    """
+    rows = defaultdict(list)
+    followed = set()
+    for trip_id, stop_id, estimated in missing:
+        if (trip_id, stop_id) not in times:
+            continue
+        planned = planned_moment(day, times[trip_id, stop_id])
+        rows[trip_id].append((day, trip_id, stop_id, planned))
+        if estimated != planned:
+            followed.add(trip_id)
+    return [row for trip_id in rows if trip_id in followed for row in rows[trip_id]]
+
+
+def planned_moment(day: date, seconds: int) -> datetime:
+    """Heure prévue d'un jour de service : le GTFS compte depuis midi moins douze heures."""
+    noon = datetime.combine(day, time(12), PARIS).astimezone(timezone.utc)
+    return noon + timedelta(seconds=seconds - 12 * 3600)
 
 
 def service_day(planned: float, start_s: int | None) -> date:
