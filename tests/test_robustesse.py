@@ -13,6 +13,7 @@ import pytest
 
 from backend import context as ctx
 from backend import db, events as ev, jobs, live, realtime, sources
+from backend.catalog import JOBS
 from backend.collector import Collector
 from backend.gtfs import check_tracks, color, load_network
 from backend.history import PassageTracker
@@ -286,6 +287,33 @@ def test_bad_tracks_never_replace_the_good_copy(pg_url):  # noqa: F811
         assert (await db.load_document(pool, "tram.json"))[0] == make_tram_track() == col.tracks["tram.json"]
 
     with_collector(pg_url, answers, scenario)
+
+
+def test_a_paused_source_is_not_downloaded_at_startup(pg_url):  # noqa: F811
+    asked = []
+
+    class Answers(dict):
+        def get(self, url):
+            asked.append(url)
+            return super().get(url)
+
+    async def scenario(col, pool, redis, clock):
+        await db.save_catalog(pool, JOBS)
+        await pool.execute("UPDATE jobs SET paused = true WHERE name IN ('tam-gtfs', 'traces')")
+        # Sans copie, il faut bien la télécharger : le site ne peut pas démarrer sans réseau.
+        assert await col.bootstrap()
+        assert set(asked) == {sources.GTFS_URL, *tracks()}
+
+        asked.clear()
+        clock.advance(8 * 86_400)
+        assert await col.bootstrap() and col.network.lines
+        assert asked == []
+
+        await pool.execute("UPDATE jobs SET paused = false")
+        assert await col.bootstrap()
+        assert set(asked) == {sources.GTFS_URL, *tracks()}
+
+    with_collector(pg_url, Answers({sources.GTFS_URL: GTFS, **tracks()}), scenario)
 
 
 def test_startup_repairs_bad_stored_tracks_and_gtfs(pg_url):  # noqa: F811

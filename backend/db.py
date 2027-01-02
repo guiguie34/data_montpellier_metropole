@@ -1024,6 +1024,10 @@ async def save_next_runs(pool: asyncpg.Pool, next_runs: dict[str, datetime]) -> 
         await conn.executemany("UPDATE jobs SET next_run = $2 WHERE name = $1", list(next_runs.items()))
 
 
+async def load_paused(conn) -> set[str]:
+    return {row["name"] for row in await conn.fetch("SELECT name FROM jobs WHERE paused")}
+
+
 async def sync_orders(pool: asyncpg.Pool, active: set[str]) -> tuple[set[str], set[str]]:
     """Publie les tâches en cours et prend les ordres du collecteur : (tâches en pause, tâches demandées)."""
     async with pool.acquire() as conn, conn.transaction():
@@ -1040,8 +1044,8 @@ async def sync_orders(pool: asyncpg.Pool, active: set[str]) -> tuple[set[str], s
             WHERE requested_at IS NOT NULL AND name <> 'sauvegarde' RETURNING name
             """
         )
-        paused = await conn.fetch("SELECT name FROM jobs WHERE paused")
-    return {row["name"] for row in paused}, {row["name"] for row in requested}
+        paused = await load_paused(conn)
+    return paused, {row["name"] for row in requested}
 
 
 @asynccontextmanager

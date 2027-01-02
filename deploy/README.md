@@ -142,7 +142,8 @@ docker compose exec collector python -m backend.jobctl reprendre spectacles
 
 - `lancer` télécharge de nouveau la source, même si la copie est récente. Ctrl+C rend la main sans arrêter la tâche.
   Une tâche en pause peut être lancée : elle passe une fois et reste en pause.
-- `pause` tient après un redémarrage. Le site continue avec les dernières données connues. Mettre `tam-live` en pause
+- `pause` tient après un redémarrage. Le site continue avec les dernières données connues, même anciennes ; seule une
+  copie absente ou illisible des horaires ou des tracés est téléchargée au démarrage. Mettre `tam-live` en pause
   vide la carte et déclenche l'alerte de `/api/sante`.
 - `sauvegarde` se lance (prise en charge en 30 secondes au plus) mais ne se met pas en pause.
 - `purge` n'efface rien si la dernière sauvegarde a plus de 26 heures : elle passe en échec et réessaie chaque heure.
