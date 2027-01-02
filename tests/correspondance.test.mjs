@@ -67,6 +67,10 @@ test('arrêts voisins : les plus proches, et seulement s’ils apportent une lig
   const near = nearbyStops(gare, [gare, at('pont', 240, ['8']), at('republique', 70, ['3', '4']), at('meme', 50, ['1']),
     at('doublon', 100, ['4']), at('loin', 260, ['9'])]);
   assert.deepEqual(near.map((n) => [n.stop.id, n.change]), [['republique', 2], ['pont', 5]]);
+  // Un arrêt déjà choisi reste, même sans ligne nouvelle, mais jamais s'il est trop loin.
+  const stops = [gare, at('meme', 50, ['1']), at('loin', 260, ['9'])];
+  assert.deepEqual(nearbyStops(gare, stops, 'meme').map((n) => n.stop.id), ['meme']);
+  assert.deepEqual(nearbyStops(gare, stops, 'loin'), []);
 });
 
 test('les choix survivent à l’adresse de la page', () => {

@@ -80,8 +80,11 @@ function metres(a, b) {
 /** Minutes pour rejoindre un arrêt voisin à pied, arrondies vers le haut. */
 export const walkMinutes = (distance) => Math.max(CHANGE_M, Math.ceil((distance * DETOUR) / WALK_M_PER_MIN));
 
-/** Arrêts tout proches qui apportent une ligne de plus : [{ stop, change }], du plus proche au plus loin. */
-export function nearbyStops(stop, stops) {
+/**
+ * Arrêts tout proches qui apportent une ligne de plus : [{ stop, change }], du plus proche au plus loin.
+ * `wanted` : arrêt déjà choisi, toujours gardé s'il est assez près ; sinon le trajet retour perdrait sa marche.
+ */
+export function nearbyStops(stop, stops, wanted = null) {
   const near = stops
     .map((other) => ({ stop: other, distance: metres(stop, other) }))
     .filter(({ stop: other, distance }) => other.id !== stop.id && distance <= NEAR_M)
@@ -89,8 +92,7 @@ export function nearbyStops(stop, stops) {
   const known = new Set(stop.lines);
   const kept = [];
   for (const { stop: other, distance } of near) {
-    if (kept.length === MAX_NEAR) break;
-    if (other.lines.every((line) => known.has(line))) continue;
+    if (other.id !== wanted && (kept.length >= MAX_NEAR || other.lines.every((line) => known.has(line)))) continue;
     other.lines.forEach((line) => known.add(line));
     kept.push({ stop: other, change: walkMinutes(distance) });
   }

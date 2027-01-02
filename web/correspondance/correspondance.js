@@ -153,9 +153,9 @@ function commit({ step = false } = {}) {
   if (step) $('etapes').querySelector('.panneau')?.focus({ preventScroll: true });
 }
 
-function setStation(station) {
+function setStation(station, wanted = null) {
   state.station = station;
-  state.near = nearbyStops(station, state.stations);
+  state.near = nearbyStops(station, state.stations, wanted);
   setStop(station.name);
 }
 
@@ -400,7 +400,7 @@ function tools(first, second) {
     back.addEventListener('click', () => {
       const origin = state.station;
       const target = state.stations.find((s) => s.id === second.stop);
-      if (target.id !== origin.id) setStation(target);
+      if (target.id !== origin.id) setStation(target, origin.id);
       Object.assign(state, {
         from: { line: arriving.line, next: arriving.next },
         to: { stop: origin.id, line: leaving.line, next: leaving.next },
@@ -435,7 +435,7 @@ function readAddress() {
   const asked = readChoices(location.search);
   const station = asked.stop ? findStation(asked.stop) : null;
   const before = state.station;
-  if (station) setStation(station);
+  if (station) setStation(station, asked.to?.stop);
   else state.station = null;
   Object.assign(state, {
     from: station && asked.from,
@@ -445,7 +445,8 @@ function readAddress() {
     margin: null,
     editing: null,
   });
-  if (station && !ready()) follow(loadStation());
+  // Un arrêt voisin imposé par l'adresse peut manquer, même si l'arrêt lui-même est déjà chargé.
+  if (station && (!ready() || state.near.some((n) => !state.payloads.has(n.stop.id)))) follow(loadStation());
   else render();
 }
 
