@@ -468,6 +468,11 @@ def test_grafana_is_isolated_from_donnees_and_provisioning_is_valid():
         assert "position_errors" in sql
         assert "NULLIF(SUM(" in sql
         assert "AVG(" not in sql.upper()
+        assert "line_id ~ '$vehicules'" in sql
+    (choice,) = dashboard["templating"]["list"]
+    trams, buses = (option["value"] for option in choice["options"])
+    for line, pattern in [("1", trams), ("5", trams), ("A", trams), ("6", buses), ("10", buses), ("53", buses)]:
+        assert re.search(pattern, line) and not re.search(buses if pattern == trams else trams, line)
 
 
 # Mots de passe

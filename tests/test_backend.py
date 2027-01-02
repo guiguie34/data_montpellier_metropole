@@ -48,6 +48,23 @@ def network():
     return load_network(make_zip())
 
 
+def test_bus_follows_its_official_track_without_counting_as_a_tram():
+    near = [[3.8797, 43.6087], [3.8797, 43.65], [3.8797, 43.70]]
+    track = {
+        "features": [
+            {
+                "geometry": {"type": "LineString", "coordinates": near},
+                "properties": {"num_exploitation": 6},
+            }
+        ]
+    }
+    trips = load_network(make_zip(), None, json.dumps(track).encode()).trips
+    assert [stop for stop, _ in trips["B1"].road.stops] == ["c2", "c9"]
+    assert trips["B1"].route is None  # l'affluence n'est estimée que pour les trams
+    assert trips["LOOP"].road is None  # pas de tracé publié : rien à suivre
+    assert load_network(make_zip()).trips["B1"].road is None
+
+
 def trip_update(trip_id, route_id, *stops):
     """stops : (stop_id, secondes à partir de maintenant, retard)"""
     update = pb.TripUpdate()

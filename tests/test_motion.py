@@ -49,6 +49,23 @@ def test_wrong_side_track_still_serves_when_the_other_misses_a_stop():
     assert (found.path_index, found.backwards) == (0, True)
 
 
+def test_route_never_makes_more_than_one_lap():
+    """Aller-retour sur la même route : l'arrêt de l'aller est un peu plus près de la voie du retour."""
+    there = [[3.80 + i / 1000, 43.6000] for i in range(21)]
+    back = [[3.82 - i / 1000, 43.6002] for i in range(21)]
+    stops = {
+        "P": (43.6000, 3.80),
+        "aller": (43.5999, 3.805),
+        "Q": (43.60015, 3.81),
+        "R": (43.6001, 3.82),
+        "retour": (43.6003, 3.805),
+    }
+    found = route(("P", "aller", "Q", "R", "retour", "P"), [there + back + there[:1]], stops)
+    start = found.stops[0][1]
+    expected = [0, 403, 805, 1610, 2840, found.track.lap]
+    assert [d - start for _, d in found.stops] == pytest.approx(expected, abs=40)
+
+
 def test_route_rejects_a_track_missing_a_stop():
     assert route(("A", "X"), stops={**STOPS, "X": (43.7, 3.82)}) is None
 

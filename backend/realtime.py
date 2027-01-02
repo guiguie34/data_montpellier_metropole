@@ -11,7 +11,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 from .accuracy import Accuracy
 from .fleet import model_of
 from .gtfs import Network
-from .habits import Habits, track_key
+from .habits import BUS, TRAM, Habits, track_key
 from .junctions import give_way
 from .motion import AT_STOP_M, DEFAULT_DWELL_S, Move, foresee, take_turns
 
@@ -176,7 +176,8 @@ def usual_dwells(trip_updates: dict, network: Network, now: float):
 def movement(v, trip_update, network: Network, dwell_of=None, habits=None) -> Move | None:
     """Mouvement prévu, pour les courses dont on connaît la voie et les prévisions."""
     trip = network.trips.get(v.trip.trip_id)
-    if trip is None or trip.route is None or trip_update is None or not v.timestamp:
+    route = trip and (trip.route or trip.road)
+    if route is None or trip_update is None or not v.timestamp:
         return None
     predictions = [
         (
@@ -188,15 +189,16 @@ def movement(v, trip_update, network: Network, dwell_of=None, habits=None) -> Mo
         if update.schedule_relationship != SKIPPED
     ]
     position = (v.position.latitude, v.position.longitude, v.position.speed, v.timestamp)
-    move = foresee(trip.route, position, predictions, dwell_of)
+    move = foresee(route, position, predictions, dwell_of)
     if move and habits:
         try:
             still = habits.still(v.trip.trip_id, move.distance, v.timestamp)
-            key = track_key(trip.line_id, trip.route)
-            place = trip.route.track.place(move.distance)
-            move.advances = habits.advances(key, place, v.position.speed, still)
+            key = track_key(trip.line_id, route)
+            place = route.track.place(move.distance)
+            likeness = TRAM if trip.route else BUS
+            move.advances = habits.advances(key, place, v.position.speed, still, likeness)
             # Au terminus de départ, l'heure prévue renseigne mieux que la durée de l'arrêt.
-            has_left = move.distance > trip.route.stops[0][1] + AT_STOP_M
+            has_left = move.distance > route.stops[0][1] + AT_STOP_M
             move.is_held = has_left and still >= HOLD_S and v.position.speed < MOVING_SPEED
         except Exception:
             # Ce tram suit les prévisions ; les autres véhicules ne doivent pas en pâtir.

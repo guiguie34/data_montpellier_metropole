@@ -19,6 +19,8 @@ MIN_SINGLE_M = 30  # en dessous, les deux voies ne font que se croiser
 CLEARANCE_M = 20  # demi-longueur d'une rame
 MAX_TURNS = 30  # attentes calculées au plus pour un même relevé
 
+LAP_MARGIN_M = 200  # jeu laissé au raccord d'une boucle
+
 MAX_SPEED = 19.0  # m/s, environ 70 km/h
 CRUISE_SPEED = 8.0  # vitesse supposée quand la prévision est inutilisable
 DEFAULT_DWELL_S = 24  # arrêt à quai, faute de durées observées
@@ -175,11 +177,16 @@ def match_route(pattern: tuple, tracks: list, project) -> Route | None:
     """
     best = None
     for index, backwards, track in tracks:
+        # Une course ne fait jamais plus d'un tour. Sans cette limite, un arrêt desservi à l'aller et au
+        # retour, rattaché au mauvais passage, ajouterait un tour entier.
+        longest = track.lap + LAP_MARGIN_M if track.lap else math.inf
         options = [(0.0, [])]  # [(écart cumulé, distances)], une par passage du dernier arrêt
         for stop_id in pattern:
             extended = []
             for distance, offset in project(track, stop_id):
-                before = [o for o in options if not o[1] or o[1][-1] < distance]
+                before = [
+                    o for o in options if not o[1] or (o[1][-1] < distance <= o[1][0] + longest)
+                ]
                 if before:
                     cost, chosen = min(before)
                     extended.append((cost + offset, [*chosen, distance]))
