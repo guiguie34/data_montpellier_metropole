@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from .download import open_zip
 from .junctions import link_junctions
+from .detours import LINES as DETOUR_LINES, without_detour
 from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
 
 # Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
@@ -297,7 +298,14 @@ def assign_routes(lines: dict, stops: dict, tram_trips: dict) -> None:
 
 def assign_roads(lines: dict, stops: dict, bus_trips: dict) -> None:
     """Cale chaque course de bus sur le tracé de sa ligne."""
-    for _, trips, route in match_trips(lines, stops, bus_trips):
+    found = list(match_trips(lines, stops, bus_trips))
+    served = defaultdict(set)  # distances de tous les arrêts desservis sur une voie
+    for line_id, _, route in found:
+        if route and lines[line_id].name in DETOUR_LINES:
+            served[id(route.track)].update(distance for _, distance in route.stops)
+    for _, trips, route in found:
+        if route and id(route.track) in served:
+            route = without_detour(route, served[id(route.track)])
         for trip in trips:
             trip.road = route
 

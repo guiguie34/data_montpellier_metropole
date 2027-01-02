@@ -26,6 +26,7 @@ Pour chaque véhicule, `lat`, `lon` et `time` sont le dernier relevé de la TaM.
 | `path`, `backwards` | Tracé suivi dans `paths` de la ligne, et s'il est parcouru à l'envers |
 | `start`, `step` | Heure du premier point, et secondes entre deux points |
 | `distances` | Distance prévue en mètres depuis le début de la voie, pour chaque point |
+| `skip` | Absent le plus souvent ; début et fin du détour que cette course ne fait pas, à sauter sur le tracé |
 | `learned`, `held` | D'où vient la position : voir [Position des rames](positions.md) |
 
 Dans `accuracy`, chaque point vaut `[heure, écart en mètres]`. Les heures sont des secondes depuis 1970 (UTC).

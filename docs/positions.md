@@ -35,6 +35,12 @@ voie (dépôt, déviation) n'a pas de trajectoire : on affiche le relevé tel qu
 Les bus suivent le tracé officiel de leur ligne, sans règle d'aiguillage ni de voie unique. Leur parcours est rangé à part
 (`Trip.road`, et non `Trip.route`) : l'affluence et la vue en relief ne portent que sur les trams.
 
+Sur la ligne 13, un bus sur deux dessert « Aiguelongue - Jussieu », au fond d'une impasse de 800 m aller-retour. Le tracé
+publié y entre toujours, donc les autres bus y étaient affichés avant de sembler sauter plus loin. `backend/detours.py`
+retire ce détour aux courses qui n'y ont pas d'arrêt. Hors du détour, les deux variantes apprennent l'une de l'autre. En
+rejouant les relevés de fin décembre, l'écart moyen de ces bus passe de 78 à 59 m. Les lignes concernées sont listées
+dans `LINES` : en ajouter une demande d'abord de vérifier, dans les positions enregistrées, que ses bus évitent le détour.
+
 ## 2. Apprendre des jours passés
 
 `backend/habits.py` cherche les 15 situations passées les plus ressemblantes et regarde où ces trams étaient ensuite.
