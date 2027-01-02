@@ -45,6 +45,8 @@ services:
 
   collector:
     <<: *durci
+    environment:
+      SAUVEGARDE_REQUISE: "1" # aucune purge sans sauvegarde de moins de 26 heures
     networks: [donnees, sortie]
     # Le fichier du tourisme (50 Mo) y passe le temps d'être lu.
     tmpfs: ["/tmp:size=200m"]

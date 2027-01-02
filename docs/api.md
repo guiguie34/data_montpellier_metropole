@@ -12,7 +12,7 @@ routes sont en lecture seule et répondent en JSON.
 | Route | Contenu |
 | --- | --- |
 | `/api/vehicles` | Véhicules en service, événements et conditions du moment |
-| `/api/stops/{stop_id}/departures` | Départs à venir d'un arrêt (20 au plus), affluence des quais, événements proches. Chaque départ donne son terminus réel (`terminus`), le sens d'une ligne en boucle (`way`), un itinéraire particulier (`via`) et son quai (`stop`) ; `planned` signale une heure calculée, faute de détail publié par la TaM |
+| `/api/stops/{stop_id}/departures` | Départs à venir d'un arrêt (20 au plus), affluence des quais, événements proches. Chaque départ donne son terminus réel (`terminus`), le sens d'une ligne en boucle (`way`), un itinéraire particulier (`via`) et son quai (`stop`) ; `planned` signale une heure calculée, faute de détail publié par la TaM ; `also` donne les passages suivants du même véhicule à d'autres endroits de l'arrêt |
 | `/api/trips/{trip_id}` | Prochains arrêts d'une course (`stops`) et écarts de position sur 30 min (`accuracy`) |
 | `/api/alerts` | Infos trafic en cours |
 
@@ -26,6 +26,7 @@ Pour chaque véhicule, `lat`, `lon` et `time` sont le dernier relevé de la TaM.
 | `path`, `backwards` | Tracé suivi dans `paths` de la ligne, et s'il est parcouru à l'envers |
 | `start`, `step` | Heure du premier point, et secondes entre deux points |
 | `distances` | Distance prévue en mètres depuis le début de la voie, pour chaque point |
+| `skip` | Absent le plus souvent ; début et fin du détour que cette course ne fait pas, à sauter sur le tracé |
 | `learned`, `held` | D'où vient la position : voir [Position des rames](positions.md) |
 
 Dans `accuracy`, chaque point vaut `[heure, écart en mètres]`. Les heures sont des secondes depuis 1970 (UTC).
@@ -34,7 +35,7 @@ Dans `accuracy`, chaque point vaut `[heure, écart en mètres]`. Les heures sont
 
 | Route | Contenu |
 | --- | --- |
-| `/api/network` | Lignes (couleur, mode, tracés) et arrêts |
+| `/api/network` | Lignes (couleur, mode, tracés) et arrêts. `places`, rare : endroits d'un arrêt où ne passent pas les mêmes lignes, avec leurs quais (`quays`) |
 | `/api/timetable` | Horaires prévus du jour, pour la vue élastique |
 | `/api/relief` | Flux estimé par tronçon et activité des arrêts, pour la vue en relief |
 | `/api/punctuality/{station_id}` | Retard habituel par ligne, direction et type de jour |

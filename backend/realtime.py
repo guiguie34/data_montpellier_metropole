@@ -298,6 +298,25 @@ def departures(station, trip_updates: dict, network: Network, now: float, limit=
     return result[:limit]
 
 
+def by_place(station, departures_of, limit: int) -> list:
+    """Départs d'un arrêt ; une course qui s'arrête à plusieurs de ses endroits donne les suivants dans `also`.
+
+    `departures_of` : calcule les départs d'un arrêt, ou d'un seul de ses endroits.
+    """
+    if not station.places:
+        return departures_of(station)
+    trips = defaultdict(list)
+    for place in station.places:
+        for departure in departures_of(place):
+            trips[departure["trip"]].append(departure)
+    result = []
+    for calls in trips.values():
+        first, *others = sorted(calls, key=lambda d: d["time"])
+        also = [{key: d[key] for key in ("stop", "time", "delay")} for d in others]
+        result.append({**first, "also": also} if also else first)
+    return sorted(result, key=lambda d: d["time"])[:limit]
+
+
 def alerts(feed, network: Network, now: float) -> list:
     """Perturbations en cours ou à venir."""
     result = []

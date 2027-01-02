@@ -129,6 +129,25 @@ Identifiant `veille`, mot de passe affiché par `grep GRAFANA_PASSWORD .env` ; c
 première installation. Les tableaux sont décrits dans `deploy/grafana/provisioning/dashboards/` : une modification faite
 dans Grafana ne peut pas y être enregistrée, il faut l'exporter vers le fichier correspondant.
 
+### Agir sur une tâche
+
+Depuis le dossier du projet, sur le serveur comme en local, sans rien redémarrer :
+
+```bash
+docker compose exec collector python -m backend.jobctl liste
+docker compose exec collector python -m backend.jobctl lancer ponctualite     # lance et attend le résultat
+docker compose exec collector python -m backend.jobctl pause spectacles
+docker compose exec collector python -m backend.jobctl reprendre spectacles
+```
+
+- `lancer` télécharge de nouveau la source, même si la copie est récente. Ctrl+C rend la main sans arrêter la tâche.
+  Une tâche en pause peut être lancée : elle passe une fois et reste en pause.
+- `pause` tient après un redémarrage. Le site continue avec les dernières données connues, même anciennes ; seule une
+  copie absente ou illisible des horaires ou des tracés est téléchargée au démarrage. Mettre `tam-live` en pause
+  vide la carte et déclenche l'alerte de `/api/sante`.
+- `sauvegarde` se lance (prise en charge en 30 secondes au plus) mais ne se met pas en pause.
+- `purge` n'efface rien si la dernière sauvegarde a plus de 26 heures : elle passe en échec et réessaie chaque heure.
+
 ## Mettre à jour
 
 ```bash

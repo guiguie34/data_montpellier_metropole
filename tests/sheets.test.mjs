@@ -10,7 +10,7 @@ globalThis.document = {
     get text() { return this.children.map((c) => c.text ?? String(c)).join(' '); },
   }),
 };
-const { directions, following, punctuality, today, untrackedText, whyBlock } = await import('../web/sheets.js');
+const { atPlace, directions, following, punctuality, today, untrackedText, whyBlock } = await import('../web/sheets.js');
 
 const MARKET = { title: 'Marché de Noël', lines: ['4', '5'], active: true };
 const MATCH = { title: 'Rugby', lines: ['5'], active: false };
@@ -97,4 +97,20 @@ test('les lignes sans direct sont nommées une fois chacune', () => {
   assert.equal(untrackedText([go('21')], lines), null);
   assert.match(untrackedText([go('21', true), go('21', true), go('27')], lines), /pour la ligne 21 :/);
   assert.match(untrackedText([go('21', true), go('27', true), go('31', true)], lines), /pour les lignes 21, 27 et 31 :/);
+});
+
+test('un bus qui s’arrête à deux endroits est annoncé à chacun, à son heure', () => {
+  const now = today.now;
+  today.now = () => 100;
+  const data = {
+    departures: [
+      { line: '15', trip: 'T', stop: 'nord', time: 150, also: [{ stop: 'sud', time: 210, delay: 0 }] },
+      { line: '2', trip: 'U', stop: 'quai', time: 120 },
+    ],
+    platforms: [{ line: '2', stop: 'quai' }],
+  };
+  assert.deepEqual(atPlace(data, { quays: ['sud'] }).departures.map((d) => [d.line, d.time]), [['15', 210]]);
+  const tram = atPlace(data, { quays: ['quai'] });
+  assert.deepEqual([tram.departures.length, tram.platforms.length], [1, 1]);
+  today.now = now;
 });
