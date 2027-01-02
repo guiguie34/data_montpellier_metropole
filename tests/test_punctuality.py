@@ -493,21 +493,28 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                 )
 
                 # Heures prévues absentes du flux : complétées depuis le GTFS, sauf pour une course jamais suivie.
-                day = today - timedelta(days=1)
+                day, older = today - timedelta(days=1), today - timedelta(days=20)
                 known, copied = paris_dt(day, 8, 20), paris_dt(day, 8, 5)
                 await db.save_trips(pool, [
                     (day, "T1B", "1", "Gare Sud France", None, None, False),
                     (day, "T6", "6", "Hopital", None, None, False),
+                    (older, "T1", "1", "Gare Sud France", None, None, False),
                 ])
                 await db.save_passages(pool, [
                     (day, "T1B", "s1", None, known + timedelta(seconds=45), False),
                     (day, "T6", "s1", None, copied, False),
+                    (older, "T1", "s1", None, paris_dt(older, 8, 1), False),
                 ])
+                # Rattrapage interrompu : hier est déjà complet, un jour plus ancien ne l'est pas encore.
+                await pool.execute("UPDATE passages SET planned_at = $2 WHERE service_day = $1 AND trip_id = 'T1B'", day, known)
                 for _ in range(2):  # relancer ne change rien
                     await col._fill_planned(today)
                     assert {r["trip_id"]: r["planned_at"] for r in await pool.fetch(
                         "SELECT trip_id, planned_at FROM passages WHERE service_day = $1 AND trip_id IN ('T1B', 'T6')", day
                     )} == {"T1B": known, "T6": None}
+                    assert await pool.fetchval(
+                        "SELECT planned_at FROM passages WHERE service_day = $1 AND trip_id = 'T1' AND stop_id = 's1'", older
+                    ) == paris_dt(older, 8, 0)
                 await col.lock.release()
 
             # ---------- API GET /api/punctuality/{station_id} ----------
