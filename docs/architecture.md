@@ -60,6 +60,10 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `traces` | Tracés tram, bus et Bustram (Métropole) | Hebdomadaire (lundi 04 h 30) |
 | `lieux` | Salles et stades (Wikidata + IGN) | Tous les 30 jours |
 
+Cette liste est aussi dans `backend/catalog.py`, avec les dépendances entre tâches : une nouvelle tâche s'ajoute aux deux
+endroits. Le collecteur écrit le dernier état de chacune dans la table `jobs`, que le tableau Grafana « Tâches
+planifiées » affiche sous forme de graphe. La sauvegarde, faite par son propre conteneur, y figure aussi.
+
 Le journal du collecteur (`docker compose logs -f collector`) montre le démarrage, chaque tâche
 ponctuelle réussie, les pannes et les retours à la normale, et un résumé de `tam-live` toutes les 5 min.
 Sans aucune ligne depuis plus de 10 min, quelque chose est bloqué.
@@ -99,6 +103,7 @@ la page suivante : **recharger deux fois** pour la voir.
 | Fichier ou dossier | Rôle |
 | --- | --- |
 | `backend/collector.py` | Collecteur unique, planificateur, files de reprise et healthcheck (`check`) |
+| `backend/catalog.py` | Liste des tâches planifiées, leur fréquence et leurs dépendances, pour le tableau Grafana |
 | `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) stockées dans `documents` |
 | `backend/tam.py` | Client HTTP unique vers la TaM (304 conditionnel, pause partagée sur 429) |
 | `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |

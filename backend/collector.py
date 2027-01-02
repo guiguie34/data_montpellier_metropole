@@ -20,7 +20,7 @@ import httpx
 import redis.asyncio as aioredis
 from google.protobuf.message import DecodeError
 
-from . import context as ctx
+from . import catalog, context as ctx
 from . import db, events as ev, habits, history, jobs, live, parameters, planned, punctuality, realtime, sources
 from .accuracy import Accuracy
 from .crowding import CANCELED, Crowding
@@ -399,6 +399,9 @@ class Collector:
         self._published_network: Network | None = None
         self._ensured_days: set[date] = set()
         self._job_ok: dict[str, bool] = {}
+        self._catalog_saved = False
+        self._pending_states: dict[str, tuple] = {}  # dernier état des tâches, pas encore écrit en base
+        self._saved_next_runs: dict[str, float] = {}
         self._live_since = clock()  # début de la période du prochain résumé
         self._live_runs = {True: 0, False: 0}  # collectes réussies et en échec depuis ce début
         self._live_vehicles = 0
@@ -558,6 +561,11 @@ class Collector:
             except REDIS_ERRORS as err:
                 log.warning("Mise à jour status:jobs (%s) impossible : %r", job, err)
 
+        # Une copie encore fraîche garde sa date : rien n'a tourné, donc pas de durée.
+        took_s = finished_at - started_at if finished_at >= started_at else None
+        self._pending_states[job] = (job, _utc(finished_at), took_s, ok, error)
+        await self._flush_job_states()
+
         prev = self._job_ok.get(job)
         self._job_ok[job] = ok
         self._log_run(job, prev, ok, error, self.clock() - started_at, continuous)
@@ -569,6 +577,36 @@ class Collector:
                 )
             except DB_ERRORS as err:
                 log.warning("Écriture job_runs (%s) impossible : %r", job, err)
+
+    async def _flush_job_states(self) -> None:
+        """Écrit l'état des tâches ; en cas de panne, il part avec le prochain."""
+        pool = self._active_pool()
+        if pool is None:
+            return
+        states = dict(self._pending_states)
+        try:
+            if not self._catalog_saved:
+                await db.save_catalog(pool, catalog.JOBS)
+                self._catalog_saved = True
+            await db.save_job_states(pool, list(states.values()))
+        except DB_ERRORS as err:
+            log.debug("État des tâches non enregistré : %r", err)
+            return
+        for job, state in states.items():
+            if self._pending_states.get(job) is state:
+                del self._pending_states[job]
+
+    async def _save_next_runs(self, sched: Scheduler) -> None:
+        """Publie les prochaines échéances quand elles changent."""
+        pool = self._active_pool()
+        next_runs = {task.name: task.next_run for task in sched.tasks}
+        if pool is None or not self._catalog_saved or next_runs == self._saved_next_runs:
+            return
+        try:
+            await db.save_next_runs(pool, {name: _utc(at) for name, at in next_runs.items()})
+            self._saved_next_runs = next_runs
+        except DB_ERRORS as err:
+            log.debug("Prochaines exécutions non enregistrées : %r", err)
 
     def _log_run(
         self, job: str, prev: bool | None, ok: bool, error: str | None, took_s: float, continuous: bool
@@ -1130,8 +1168,24 @@ class Collector:
         self._context_day = today
 
     @follows_parameters
-    async def refresh_service_day(self, day: date | None = None) -> None:
-        """Recalcule trains et marchés au changement de jour de service (5 h), sans téléchargement."""
+    async def run_service_day(self) -> None:
+        """Tâche de 5 h : passe au nouveau jour de service."""
+        started = self.clock()
+        if await self.check_lock() == "lost":
+            return
+        try:
+            error = await self.refresh_service_day()
+        except Exception as err:
+            log.warning("Changement de jour de service impossible : %r", err)
+            error = short_error(err)
+        await self._record_status("jour-service", started, error is None, error, continuous=False)
+
+    async def refresh_service_day(self, day: date | None = None) -> str | None:
+        """Recalcule trains et marchés au changement de jour de service (5 h), sans téléchargement.
+
+        Renvoie la première erreur : l'un peut échouer sans empêcher l'autre.
+        """
+        error = None
         today = service_time(self.clock())[0] if day is None else day
         params = self.params
         pool = self._active_pool()
@@ -1149,6 +1203,7 @@ class Collector:
                     await self._save_trains(today, scheduled, now_dt)
                 except Exception as err:
                     log.warning("Recalcul trains pour %s impossible : %r", today, err)
+                    error = f"Trains : {short_error(err)}"
 
         if self._fairs_day != today and self.network is not None:
             fairs_doc = await jobs._read_stored(pool, "marches", self._doc_cache)
@@ -1162,8 +1217,10 @@ class Collector:
                     await self._save_events("marches", events, now_dt)
                 except Exception as err:
                     log.warning("Recalcul marchés pour %s impossible : %r", today, err)
+                    error = error or f"Marchés : {short_error(err)}"
 
         self._context_day = today
+        return error
 
     # ---------- Écritures PostgreSQL résilientes ----------
 
@@ -2191,7 +2248,7 @@ class Collector:
         sched.add_daily("purge", 3, 30, self.run_purge)
         sched.add_daily("tam-gtfs", 4, 0, lambda: self.run_tam_gtfs(force=True))
         sched.add_daily("sncf-gtfs", 4, 15, lambda: self.run_sncf_gtfs(force=True))
-        sched.add_daily("jour-service", 5, 0, self.refresh_service_day)
+        sched.add_daily("jour-service", 5, 0, self.run_service_day)
         sched.add_daily("matchs", 5, 0, lambda: self.run_matches(force=True))
         sched.add_daily("ponctualite", 5, 10, self.run_punctuality)
         sched.add_daily("allures", 5, 20, self.run_habits)
@@ -2225,6 +2282,7 @@ class Collector:
     async def _scheduler_loop(self, sched: Scheduler) -> None:
         while not self._shutdown.is_set() and not self._lock_lost.is_set():
             await sched.run_due()
+            await self._save_next_runs(sched)
             deadline = sched.next_deadline()
             wait_s = 60.0 if deadline is None else max(1.0, min(60.0, deadline - self.clock()))
             await self._wait(wait_s)
