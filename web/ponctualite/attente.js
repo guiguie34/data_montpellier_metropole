@@ -141,9 +141,38 @@ function drawLadder(wait, color) {
   return root;
 }
 
+/** Avance ou retard d'un passage, en minutes, dit en toutes lettres. */
+export function describePassage(delay) {
+  if (Math.abs(delay) < 1) return { title: 'Il est passé à l’heure', detail: 'à l’heure prévue' };
+  const late = delay > 0;
+  return {
+    title: late ? 'Il est passé en retard' : 'Il est passé en avance',
+    detail: `${formatDuration(delay)} ${late ? 'après' : 'avant'} l’heure prévue`,
+  };
+}
+
+/** Passages espacés, ou premier départ : on vise un horaire, seul le retard de ce jour-là compte. */
+function renderSpaced(box, { departures, index, iso, noun }) {
+  const me = passagesOn(departures, iso).find((p) => p.index === index);
+  box.hidden = !me;
+  if (!me) return;
+  const { title, detail } = describePassage(me.actual - me.planned);
+  const gap = index ? me.planned - departures[index - 1].minute : null;
+  const why = gap === null ? `C’est le premier ${noun} de la journée` : `Le ${noun} d’avant est prévu ${gap} min plus tôt`;
+  box.replaceChildren(
+    el('h2', { textContent: title }),
+    el('p', {}, `${longDay(iso)}, il est passé à `, el('b', { textContent: formatMinute(me.actual) }), `, ${detail}.`),
+    el('p', { className: 'precision', textContent: `${why} : mieux vaut viser l’horaire. Touche un point du nuage pour voir un autre jour.` }),
+  );
+}
+
 /** Remplit le bloc ; `noun` vaut « tram » ou « bus ». */
 export function renderWait(box, { departures, index, iso, color, noun }) {
-  const wait = isFrequent(departures, index) ? waitBefore(departures, index, iso) : null;
+  if (!isFrequent(departures, index)) {
+    renderSpaced(box, { departures, index, iso, noun });
+    return;
+  }
+  const wait = waitBefore(departures, index, iso);
   box.hidden = !wait;
   if (!wait) return;
   const { me, previous, gap, plannedGap, verdict } = wait;

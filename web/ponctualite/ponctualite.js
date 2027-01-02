@@ -1,6 +1,6 @@
 // Page « Ponctualité » : horaires habituels réels des trams et des bus par arrêt et type de jour.
 
-import { serviceHour } from '../clock.js';
+import { serviceMinute } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
 import { writeChoices } from '../correspondance/calcul.js';
 import { createStopSearch, searchableStations } from './arrets.js';
@@ -274,7 +274,7 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
   showStatus('');
   setContentVisible(true);
   const idx = targetMinute === null
-    ? nextDepartureIndex(state.departures, Math.floor(serviceHour(Date.now()) * 60))
+    ? nextDepartureIndex(state.departures, Math.floor(serviceMinute(Date.now())))
     : nearestDepartureIndex(state.departures, targetMinute);
   renderDeparture(idx, { resetCloud });
 }

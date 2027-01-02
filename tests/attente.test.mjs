@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatDuration, isFrequent, waitBefore, waitSummary } from '../web/ponctualite/attente.js';
+import { describePassage, formatDuration, isFrequent, waitBefore, waitSummary } from '../web/ponctualite/attente.js';
 
 const DAYS = ['2027-01-11', '2027-01-12', '2027-01-13'];
 /** Départ relevé les jours donnés ; un retard null est un jour sans relevé. */
@@ -63,4 +63,10 @@ test('durées arrondies à dix secondes', () => {
   assert.equal(formatDuration(0.66), '40 s');
   assert.equal(formatDuration(5.5), '5 min 30');
   assert.equal(formatDuration(0.99), '1 min');
+});
+
+test('passage espacé : le retard du jour est dit en toutes lettres', () => {
+  assert.equal(describePassage(0.9).detail, 'à l’heure prévue');
+  assert.equal(describePassage(5.5).detail, '5 min 30 après l’heure prévue');
+  assert.equal(describePassage(-2).detail, '2 min avant l’heure prévue');
 });

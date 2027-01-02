@@ -1,6 +1,6 @@
 // Simulateur de correspondance : où l'on change, avec quoi on arrive, avec quoi on repart.
 
-import { serviceHour } from '../clock.js';
+import { serviceMinute } from '../clock.js';
 import { askedStop, recall, remember, setStop, whenVisible } from '../nav.js';
 import { createStopSearch, searchableStations } from '../ponctualite/arrets.js';
 import { longDay } from '../ponctualite/attente.js';
@@ -337,7 +337,7 @@ function renderResult(found) {
   const { first, second } = found;
   const change = changeTo(second.stop);
   const index = state.minute === null
-    ? nextDepartureIndex(first.parsed, Math.floor(serviceHour(Date.now()) * 60))
+    ? nextDepartureIndex(first.parsed, Math.floor(serviceMinute(Date.now())))
     : nearestDepartureIndex(first.parsed, state.minute);
   const arrival = first.parsed[index];
   const options = nextChoices(second.parsed, arrival.minute, change);
