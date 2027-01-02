@@ -17,6 +17,7 @@ COLLECTOR_LOCK = 7_419_102
 API_ROLE = "transports_api"
 MONITOR_ROLE = "transports_veille"
 MIN_PASSWORD = 16
+BACKUP_MAX_AGE_S = 26 * 3600
 POSITION_PARTITION_RE = re.compile(r"positions_(\d{4})_(\d{2})_(\d{2})")
 DB_ERRORS = (
     asyncpg.PostgresError,
@@ -1021,6 +1022,26 @@ async def save_next_runs(pool: asyncpg.Pool, next_runs: dict[str, datetime]) -> 
     """Prochaine exécution des tâches à heure fixe."""
     async with pool.acquire() as conn:
         await conn.executemany("UPDATE jobs SET next_run = $2 WHERE name = $1", list(next_runs.items()))
+
+
+async def sync_orders(pool: asyncpg.Pool, active: set[str]) -> tuple[set[str], set[str]]:
+    """Publie les tâches en cours et prend les ordres du collecteur : (tâches en pause, tâches demandées)."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            """
+            UPDATE jobs SET running_since = CASE WHEN name = ANY($1::text[]) THEN now() END
+            WHERE (running_since IS NOT NULL) <> (name = ANY($1::text[])) AND name <> 'sauvegarde'
+            """,
+            list(active),
+        )
+        requested = await conn.fetch(
+            """
+            UPDATE jobs SET requested_at = NULL, running_since = now()
+            WHERE requested_at IS NOT NULL AND name <> 'sauvegarde' RETURNING name
+            """
+        )
+        paused = await conn.fetch("SELECT name FROM jobs WHERE paused")
+    return {row["name"] for row in paused}, {row["name"] for row in requested}
 
 
 @asynccontextmanager

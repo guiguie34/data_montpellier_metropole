@@ -11,7 +11,7 @@ import os
 import signal
 import sys
 import time
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
@@ -52,10 +52,13 @@ VENUES_PERIOD_S = 30 * 86400
 RETRY_DELAYS_S = (5 * 60, 15 * 60, 60 * 60)
 EVENT_SOURCES = ("matchs", "spectacles", "marches")
 LOCK_RETRY_S = 15
+ORDERS_PERIOD_S = 5  # relecture des ordres de `backend.jobctl`
+PAUSED_WAIT_S = 3600  # sauf reprise ou lancement demandé
 HEARTBEAT_PERIOD_S = 30
 HEARTBEAT_MAX_AGE_S = 120
 GTFS_RETRY_INITIAL_S = 5
 GTFS_RETRY_MAX_S = 300
+PURGE_RETRY_S = 3600
 SHUTDOWN_TASK_TIMEOUT_S = 5.0
 SHUTDOWN_SAVE_TIMEOUT_S = 3.0
 
@@ -347,6 +350,7 @@ class Collector:
         ridership=None,
         tam: TamClient | None = None,
         lock: db.CollectorLock | None = None,
+        backup_required: bool = False,
     ):
         self.pool = pool
         self.redis = redis
@@ -358,6 +362,7 @@ class Collector:
         self._param_warnings: dict[str, str] = {}
         self.context = ctx.Context()
         self.crowding = Crowding(Demand(self.ridership, self.context))
+        self.backup_required = backup_required  # pas de purge sans sauvegarde récente
         self.tam = tam if tam is not None else TamClient(client, clock=clock)
         self.lock = lock if lock is not None else (db.CollectorLock(pool) if pool is not None else None)
 
@@ -402,6 +407,11 @@ class Collector:
         self._catalog_saved = False
         self._pending_states: dict[str, tuple] = {}  # dernier état des tâches, pas encore écrit en base
         self._saved_next_runs: dict[str, float] = {}
+        self._paused: set[str] = set()
+        self._ordered: set[str] = set()  # demandées par `backend.jobctl`, pas encore lancées
+        self._active: set[str] = set()  # en cours, hors passages ordinaires des boucles
+        self._job_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._wakes: dict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self._live_since = clock()  # début de la période du prochain résumé
         self._live_runs = {True: 0, False: 0}  # collectes réussies et en échec depuis ce début
         self._live_vehicles = 0
@@ -524,14 +534,18 @@ class Collector:
             await self._wait(LOCK_RETRY_S, break_on_lock_lost=False)
         return False
 
-    async def _wait(self, seconds: float, *, break_on_lock_lost: bool = True) -> None:
-        """Attend `seconds`, interrompu par l'arrêt ou la perte du verrou."""
+    async def _wait(
+        self, seconds: float, *, break_on_lock_lost: bool = True, wake: asyncio.Event | None = None
+    ) -> None:
+        """Attend `seconds`, interrompu par l'arrêt, la perte du verrou ou `wake`."""
         if seconds <= 0:
             return
         sleep_task = asyncio.create_task(self.sleep(seconds))
         waiters = [sleep_task, asyncio.create_task(self._shutdown.wait())]
         if break_on_lock_lost:
             waiters.append(asyncio.create_task(self._lock_lost.wait()))
+        if wake is not None:
+            waiters.append(asyncio.create_task(wake.wait()))
         try:
             _, pending = await asyncio.wait(
                 waiters,
@@ -1884,21 +1898,30 @@ class Collector:
 
     # ---------- Tâches quotidiennes / hebdomadaires / 30 jours ----------
 
-    async def run_purge(self) -> None:
+    async def _backup_fresh(self) -> bool:
+        info = await db.load_document_info(self.pool, "sauvegarde")  # date notée par deploy/sauvegarde.sh
+        return info is not None and self.clock() - info[2].timestamp() < db.BACKUP_MAX_AGE_S
+
+    async def run_purge(self) -> float | None:
         """Crée les partitions du jour et purge les vieilles positions et job_runs."""
         started = self.clock()
         if await self.check_lock() != "held" or self.pool is None:
             await self._record_status("purge", started, False, "PostgreSQL indisponible", continuous=False)
-            return
+            return None
         try:
             today = _utc(self.clock()).date()
             await db.ensure_partitions(self.pool, today)
             self._ensured_days.add(today)
+            if self.backup_required and not await self._backup_fresh():
+                error = "Aucune sauvegarde réussie depuis 26 h : rien n'est effacé"
+                await self._record_status("purge", started, False, error, continuous=False)
+                return PURGE_RETRY_S
             await db.purge(self.pool, today)
             await self._record_status("purge", started, True, None, continuous=False)
         except Exception as err:
             log.warning("Purge impossible : %r", err)
             await self._record_status("purge", started, False, short_error(err), continuous=False)
+        return None
 
     async def run_punctuality(self) -> None:
         """Calcule les retards habituels des trams et des bus par type de jour à partir des passages terminés."""
@@ -2263,44 +2286,96 @@ class Collector:
         sched.add_periodic(
             "lieux", VENUES_PERIOD_S, lambda: self.run_venues(force=True), first_run=first_venues
         )
+        for task in sched.tasks:
+            task.run = functools.partial(self._run_job, task.name, task.run)
         return sched
+
+    async def _run_job(self, name: str, run):
+        """Lance une tâche, sauf si elle est en pause sans avoir été demandée, et jamais deux fois en même temps."""
+        if name in self._paused and name not in self._ordered:
+            return None
+        async with self._job_locks[name]:
+            self._ordered.discard(name)
+            self._active.add(name)
+            try:
+                return await run()
+            finally:
+                self._active.discard(name)
+
+    async def _sync_orders(self) -> None:
+        """Relit les pauses et les lancements demandés, et réveille les tâches concernées."""
+        pool = self._active_pool()
+        if pool is None:
+            return
+        try:
+            if not self._catalog_saved:
+                await db.save_catalog(pool, catalog.JOBS)
+                self._catalog_saved = True
+            paused, requested = await db.sync_orders(pool, self._active | self._ordered)
+        except DB_ERRORS as err:
+            log.debug("Ordres non relus : %r", err)
+            return
+        if paused != self._paused:
+            log.info("Tâches en pause : %s", ", ".join(sorted(paused)) or "aucune")
+        resumed, self._paused = self._paused - paused, paused
+        for name in requested:
+            log.info("%s : lancement demandé", name)
+            self._ordered.add(name)
+            self._scheduler.reschedule(name, 0)
+        scheduled = {task.name for task in self._scheduler.tasks}
+        for name in resumed | requested:
+            self._wakes["planificateur" if name in scheduled else name].set()
+
+    async def _orders_loop(self) -> None:
+        while not self._shutdown.is_set() and not self._lock_lost.is_set():
+            await self._wait(ORDERS_PERIOD_S)
+            await self._sync_orders()
 
     async def _heartbeat_loop(self) -> None:
         while not self._shutdown.is_set():
             await self.write_heartbeat()
             await self._wait(HEARTBEAT_PERIOD_S, break_on_lock_lost=False)
 
-    async def _loop_dynamic(self, name: str, step) -> None:
+    async def _loop_dynamic(self, name: str, step, forced=None) -> None:
+        """Répète `step` ; `forced` le remplace quand la tâche est demandée, pour ignorer une copie encore fraîche."""
+        wake = self._wakes[name]
         while not self._shutdown.is_set() and not self._lock_lost.is_set():
+            wake.clear()
             try:
-                delay = await step()
+                if name in self._ordered:
+                    delay = await self._run_job(name, forced or step)
+                elif name in self._paused:
+                    delay = PAUSED_WAIT_S
+                else:
+                    delay = await step()
             except Exception:
                 log.exception("Erreur non gérée dans %s", name)
                 delay = LIVE_PERIOD_S
-            await self._wait(delay)
+            await self._wait(delay, wake=wake)
 
     async def _scheduler_loop(self, sched: Scheduler) -> None:
         while not self._shutdown.is_set() and not self._lock_lost.is_set():
+            self._wakes["planificateur"].clear()
             await sched.run_due()
             await self._save_next_runs(sched)
             deadline = sched.next_deadline()
             wait_s = 60.0 if deadline is None else max(1.0, min(60.0, deadline - self.clock()))
-            await self._wait(wait_s)
+            await self._wait(wait_s, wake=self._wakes["planificateur"])
 
     async def _startup_context(self) -> None:
         """Complète le contexte au démarrage depuis `documents` ou les sources expirées."""
-        async def run_one(name: str, coro):
-            retry = await coro
+        async def run_one(name: str, run):
+            retry = await self._run_job(name, run)
             if retry is not None and self._scheduler is not None:
                 self._scheduler.reschedule(name, retry)
 
         await asyncio.gather(
-            run_one("lieux", self.run_venues(force=False)),
-            run_one("sncf-gtfs", self.run_sncf_gtfs(force=False)),
-            run_one("matchs", self.run_matches(force=False)),
-            run_one("marches", self.run_fairs(force=False)),
-            self.maybe_run_punctuality_at_startup(),
-            self.run_habits(),
+            run_one("lieux", lambda: self.run_venues(force=False)),
+            run_one("sncf-gtfs", lambda: self.run_sncf_gtfs(force=False)),
+            run_one("matchs", lambda: self.run_matches(force=False)),
+            run_one("marches", lambda: self.run_fairs(force=False)),
+            self._run_job("ponctualite", self.maybe_run_punctuality_at_startup),
+            self._run_job("allures", self.run_habits),
             return_exceptions=True,
         )
 
@@ -2325,14 +2400,17 @@ class Collector:
                     continue
 
                 self._scheduler = self.build_scheduler()
+                self._ordered.clear()
+                await self._sync_orders()  # les pauses valent dès le démarrage
                 tasks = [
                     asyncio.create_task(self._loop_dynamic("tam-live", self.tick_live), name="tam-live"),
                     asyncio.create_task(self._loop_dynamic("tam-alertes", self.tick_alerts), name="tam-alertes"),
                     asyncio.create_task(self._loop_dynamic("sncf-retards", self.tick_sncf_delays), name="sncf-retards"),
-                    asyncio.create_task(self._loop_dynamic("meteo", self.tick_weather), name="meteo"),
-                    asyncio.create_task(self._loop_dynamic("spectacles", self.tick_shows), name="spectacles"),
+                    asyncio.create_task(self._loop_dynamic("meteo", self.tick_weather, lambda: self.tick_weather(force=True)), name="meteo"),
+                    asyncio.create_task(self._loop_dynamic("spectacles", self.tick_shows, lambda: self.tick_shows(force=True)), name="spectacles"),
                     asyncio.create_task(self._startup_context(), name="startup-context"),
                     asyncio.create_task(self._scheduler_loop(self._scheduler), name="scheduler"),
+                    asyncio.create_task(self._orders_loop(), name="ordres"),
                 ]
 
                 stop_wait = asyncio.create_task(self._shutdown.wait())
@@ -2404,7 +2482,7 @@ async def _run_cli() -> None:
         headers=jobs.AGENT,
         event_hooks={"request": [https_only]},
     ) as client:
-        collector = Collector(pool, redis, client)
+        collector = Collector(pool, redis, client, backup_required=os.environ.get("SAUVEGARDE_REQUISE") == "1")
         log.info("Collecteur démarré, en attente du verrou")
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):

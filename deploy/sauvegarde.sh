@@ -12,13 +12,22 @@ noter() {
 INSERT INTO job_runs (job, started_at, finished_at, ok, error)
 VALUES ('sauvegarde', to_timestamp(:debut), now(), :'ok', nullif(:'erreur', ''));
 UPDATE jobs SET finished_at = now(), duration_s = extract(epoch FROM now() - to_timestamp(:debut)), ok = :'ok',
-  error = nullif(:'erreur', ''), last_success = CASE WHEN :'ok' THEN now() ELSE last_success END
+  error = nullif(:'erreur', ''), running_since = NULL, last_success = CASE WHEN :'ok' THEN now() ELSE last_success END
 WHERE name = 'sauvegarde';
 FIN
 }
 
+# Lancement demandé par « python -m backend.jobctl lancer sauvegarde ».
+demandee() {
+  [ "$(psql -qXAt -c "UPDATE jobs SET requested_at = NULL, running_since = now()
+    WHERE name = 'sauvegarde' AND requested_at IS NOT NULL RETURNING 'oui'")" = oui ]
+}
+
+# Une sauvegarde interrompue par un redémarrage n'est plus en cours.
+psql -qX -c "UPDATE jobs SET running_since = NULL WHERE name = 'sauvegarde'" || true
+demande=
 while :; do
-  if [ -z "$(find "$dossier" -name 'transports-*.dump' -mmin -1430)" ]; then
+  if [ -n "$demande" ] || [ -z "$(find "$dossier" -name 'transports-*.dump' -mmin -1430)" ]; then
     essai="$dossier/.en-cours"
     debut=$(date +%s)
     if pg_dump --format=custom --no-owner --file="$essai" && pg_restore --list "$essai" >/dev/null; then
@@ -46,5 +55,12 @@ UPDATE jobs SET last_success = to_timestamp(:quand), finished_at = coalesce(fini
 WHERE name = 'sauvegarde';
 FIN
   fi
-  sleep 900 & wait $!
+  # Toutes les 15 minutes, ou dès qu'une sauvegarde est demandée.
+  demande=
+  tour=0
+  while [ $tour -lt 30 ] && [ -z "$demande" ]; do
+    sleep 30 & wait $!
+    tour=$((tour + 1))
+    if demandee; then demande=oui; fi
+  done
 done

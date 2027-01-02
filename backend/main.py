@@ -35,7 +35,6 @@ REDIS_TIMEOUT_S = 1.5
 MAX_DEPARTURES = 20
 SONDE_CACHE_S = 10
 LIVE_MAX_AGE_S = 15 * 60  # la nuit, le collecteur relève encore toutes les 5 minutes
-BACKUP_MAX_AGE_S = 26 * 3600
 
 DB_ERRORS = db.DB_ERRORS
 REDIS_ERRORS = (aioredis.RedisError, OSError, asyncio.TimeoutError)
@@ -446,7 +445,7 @@ def create_app(
             )
         except (HTTPException, *DB_ERRORS):
             return False
-        return info is not None and state.clock() - info[2].timestamp() < BACKUP_MAX_AGE_S
+        return info is not None and state.clock() - info[2].timestamp() < db.BACKUP_MAX_AGE_S
 
     @app.api_route("/api/sante", methods=["GET", "HEAD"])
     async def get_sante(request: Request):

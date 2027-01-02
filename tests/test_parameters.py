@@ -97,6 +97,7 @@ def test_migrate_003_on_existing_001_002_and_replayed_twice(pg_url, tmp_path):
                 "005_punctuality.sql",
                 "006_position_errors.sql",
                 "007_jobs.sql",
+                "008_job_orders.sql",
             ]
             assert await db.migrate(pool) == []
 
@@ -147,6 +148,7 @@ def test_migrate_004_updates_existing_003_database_to_match_defaults(pg_url, tmp
                 "005_punctuality.sql",
                 "006_position_errors.sql",
                 "007_jobs.sql",
+                "008_job_orders.sql",
             ]
             assert await db.migrate(pool) == []
 
