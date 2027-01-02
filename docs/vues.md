@@ -151,7 +151,9 @@ volets passent de l'un à l'autre (« À un arrêt », « Avec un changement »)
   Quatre jours ne suffisent pas à juger un changement : en prédisant chaque jour par les autres (28 au 31 décembre 2026,
   166 000 cas), ce mélange se trompe moins que les jours seuls, et un peu moins que les semblables seuls.
 - **Arrêts voisins** : jusqu'à quatre arrêts à moins de 250 m, s'ils apportent une ligne de plus (Gare Saint-Roch et
-  République). On compte 1 min pour changer sur place ; à pied, la distance à vol d'oiseau augmentée de 30 %, à 75 m par
+  République).
+- **Temps pour changer** : au moins 1 min. Quand les lignes s'arrêtent à des endroits différents, d'un même arrêt ou de deux
+  voisins, c'est la distance à vol d'oiseau entre ces endroits (`places` de `/api/network`), augmentée de 30 %, à 75 m par
   minute, arrondie à la minute du dessus. Un obstacle sur le chemin n'est pas connu.
 - **Limite** : un véhicule qui finit sa course à l'arrêt n'est pas proposé comme premier trajet, car la ponctualité
   ne mesure que les départs.

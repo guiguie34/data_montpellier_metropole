@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  chance, countByMargin, dayByDay, estimate, isMeasured, measuredDayType, nearbyStops, nextChoices, opposite, outcome, readChoices, shares,
+  chance, changeMinutes, countByMargin, dayByDay, estimate, isMeasured, measuredDayType, nearbyStops, nextChoices, opposite, outcome, readChoices, shares,
   similarCases,  walkMinutes, writeChoices,
 } from '../web/correspondance/calcul.js';
 
@@ -66,11 +66,24 @@ test('arrêts voisins : les plus proches, et seulement s’ils apportent une lig
   const gare = at('gare', 0, ['1', '2']);
   const near = nearbyStops(gare, [gare, at('pont', 240, ['8']), at('republique', 70, ['3', '4']), at('meme', 50, ['1']),
     at('doublon', 100, ['4']), at('loin', 260, ['9'])]);
-  assert.deepEqual(near.map((n) => [n.stop.id, n.change]), [['republique', 2], ['pont', 5]]);
+  assert.deepEqual(near.map((s) => s.id), ['republique', 'pont']);
   // Un arrêt déjà choisi reste, même sans ligne nouvelle, mais jamais s'il est trop loin.
   const stops = [gare, at('meme', 50, ['1']), at('loin', 260, ['9'])];
-  assert.deepEqual(nearbyStops(gare, stops, 'meme').map((n) => n.stop.id), ['meme']);
+  assert.deepEqual(nearbyStops(gare, stops, 'meme').map((s) => s.id), ['meme']);
   assert.deepEqual(nearbyStops(gare, stops, 'loin'), []);
+});
+
+test('le temps de changement dépend de l’endroit où s’arrête chaque ligne', () => {
+  const at = (metresNorth, lines) => ({ lat: 43.6 + metresNorth / 111_200, lon: 3.88, lines });
+  const europe = { ...at(0, ['1', '4', 'A', '15']), places: [at(0, ['1', '4', '15']), at(86, ['A']), at(160, ['16', '15'])] };
+  assert.equal(changeMinutes(europe, '1', europe, '4'), 1); // même endroit
+  assert.equal(changeMinutes(europe, '1', europe, 'A'), 2);
+  assert.equal(changeMinutes(europe, 'A', europe, '1'), 2);
+  assert.equal(changeMinutes(europe, '1', europe, '16'), 3);
+  assert.equal(changeMinutes(europe, '16', europe, '15'), 1); // la 15 passe aux deux endroits
+  const voisin = at(240, ['8']);
+  assert.equal(changeMinutes(europe, '1', voisin, '8'), 5); // arrêt voisin, sans endroits séparés
+  assert.equal(changeMinutes(europe, '16', voisin, '8'), 2);
 });
 
 test('les choix survivent à l’adresse de la page', () => {
