@@ -1,8 +1,12 @@
-// Page « Ponctualité » : horaires habituels réels des trams et du Bustram par arrêt et type de jour.
+// Page « Ponctualité » : horaires habituels réels des trams et des bus par arrêt et type de jour.
 
 import { serviceHour } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
+import { writeChoices } from '../correspondance/calcul.js';
+import { createStopSearch, searchableStations } from './arrets.js';
+import { renderWait } from './attente.js';
 import { createRenderer } from './canvas.js';
+import { el } from './dom.js';
 import {
   DAY_TYPES,
   DAY_TYPE_MAP,
@@ -27,7 +31,7 @@ const kept = recall();
 const state = {
   lines: new Map(), // id -> line
   names: new Map(), // id d'arrêt -> nom
-  stations: [], // arrêts tram / bustram triés
+  stations: [], // arrêts, ceux du tram d'abord
   station: null,
   payload: null, // réponse de /api/punctuality/{station_id}
   dayType: null,
@@ -36,21 +40,14 @@ const state = {
   termini: [],
   departures: [],
   index: 0,
-  searchActive: 0,
-  searchMatches: [],
+  observed: null, // jour touché dans le nuage ; par défaut, le dernier relevé
   controller: null,
 };
 
 let renderer;
+let search;
 
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  for (const child of children) {
-    if (child !== null && child !== undefined && child !== false) node.append(child);
-  }
-  return node;
-}
-
+const vehicleNoun = () => (state.lines.get(state.lineId)?.mode === 'tram' ? 'tram' : 'bus');
 const stationName = (id) => state.names.get(id) ?? 'arrêt inconnu';
 
 function makeBadge(lineId) {
@@ -86,49 +83,6 @@ function currentTargetMinute() {
   if (state.departures[state.index]) return state.departures[state.index].minute;
   if (!kept.moved && typeof kept.minute === 'number') return kept.minute;
   return null;
-}
-
-// ---------- Recherche d'arrêt ----------
-
-function closeSearch() {
-  $('liste').hidden = true;
-  $('q').setAttribute('aria-expanded', 'false');
-}
-
-function updateSearchSelection() {
-  const items = $('liste').querySelectorAll('li[data-id]');
-  items.forEach((item, idx) => item.setAttribute('aria-selected', String(idx === state.searchActive)));
-  items[state.searchActive]?.scrollIntoView({ block: 'nearest' });
-}
-
-function renderSearch() {
-  const query = normalizeSearch($('q').value);
-  const matches = state.stations
-    .filter((s) => !query || s.key.includes(query))
-    .sort((a, b) => Number(b.key.startsWith(query)) - Number(a.key.startsWith(query))
-      || a.name.localeCompare(b.name, 'fr'))
-    .slice(0, 40);
-  state.searchMatches = matches;
-  state.searchActive = 0;
-
-  if (!matches.length) {
-    $('liste').replaceChildren(el('li', { className: 'vide', textContent: 'Aucun arrêt de tram trouvé' }));
-  } else {
-    $('liste').replaceChildren(...matches.map((station, idx) => {
-      const badges = el('span', { className: 'badges' }, ...station.tramLines.map(makeBadge));
-      const item = el('li', { role: 'option' }, el('span', { textContent: station.name }), badges);
-      item.dataset.id = station.id;
-      item.setAttribute('aria-selected', String(idx === 0));
-      item.addEventListener('pointerdown', (event) => {
-        event.preventDefault();
-        $('q').blur();
-        selectStation(station);
-      });
-      return item;
-    }));
-  }
-  $('liste').hidden = false;
-  $('q').setAttribute('aria-expanded', 'true');
 }
 
 // ---------- Rendu ligne / direction / type de jour / départ ----------
@@ -244,7 +198,7 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   $('terminus').hidden = state.termini.length < 2;
   $('terminus').textContent = dep.terminus === null
     ? 'Terminus inconnu'
-    : `Ce tram va jusqu’à ${stationName(state.termini[dep.terminus])}`;
+    : `Ce ${vehicleNoun()} va jusqu’à ${stationName(state.termini[dep.terminus])}`;
   if (info.trueTime !== null) {
     $('vrai').textContent = info.trueTime;
     $('vrai').hidden = false;
@@ -275,12 +229,19 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   );
   $('nuage').setAttribute('aria-label', info.plain);
 
-  const line = state.lines.get(state.lineId);
+  const color = lineTone(state.lines.get(state.lineId));
+  const dates = dep.dates ?? [];
+  const observed = dates.includes(state.observed) ? state.observed : dates.reduce((a, b) => (b > a ? b : a), '');
+  renderWait($('attente'), { departures: state.departures, index: state.index, iso: observed, color, noun: vehicleNoun() });
+  $('changer').href = `../correspondance/?${writeChoices({
+    stop: state.station.name, from: { line: state.lineId, next: state.next }, minute: dep.minute, dayType: state.dayType,
+  })}`;
   renderer.update(
     {
       departures: state.departures,
       index: state.index,
-      color: lineTone(line),
+      color,
+      pickedIndex: $('attente').hidden ? -1 : dates.indexOf(observed),
       hoverIndex: null,
     },
     { reset: resetCloud },
@@ -294,7 +255,9 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
   if (!series.length) {
     state.departures = [];
     setContentVisible(false);
-    showStatus('Aucun départ enregistré pour cet arrêt sur ce type de jour.');
+    showStatus(Object.keys(state.payload?.types ?? {}).length
+      ? 'Aucun départ enregistré pour cet arrêt sur ce type de jour.'
+      : 'La TaM ne publie pas l’heure de passage réelle des bus à cet arrêt.');
     return;
   }
 
@@ -359,7 +322,6 @@ async function loadStation(station, { preserveChoice = false } = {}) {
 }
 
 function selectStation(station) {
-  closeSearch();
   state.next = null;
   loadStation(station, { preserveChoice: false });
 }
@@ -386,33 +348,6 @@ function pickInitialStation() {
 // ---------- Interactions ----------
 
 function wireEvents() {
-  const q = $('q');
-  q.addEventListener('focus', () => {
-    q.value = '';
-    renderSearch();
-  });
-  q.addEventListener('input', renderSearch);
-  q.addEventListener('blur', () => {
-    closeSearch();
-    q.value = state.station?.name ?? '';
-  });
-  q.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && state.searchMatches[state.searchActive]) {
-      event.preventDefault();
-      const chosen = state.searchMatches[state.searchActive];
-      q.blur();
-      selectStation(chosen);
-    } else if (event.key === 'Escape') {
-      q.blur();
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (!state.searchMatches.length) return;
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
-      state.searchActive = Math.max(0, Math.min(state.searchMatches.length - 1, state.searchActive + delta));
-      updateSearchSelection();
-    }
-  });
-
   $('av').addEventListener('click', () => renderDeparture(state.index - 1));
   $('ap').addEventListener('click', () => renderDeparture(state.index + 1));
 
@@ -432,8 +367,14 @@ function wireEvents() {
   // Infobulle d'un grain sur le nuage (vrai jour observé, sans innerHTML)
   const cloud = $('nuage');
   const tip = $('b');
-  cloud.addEventListener('pointermove', (event) => {
-    const hit = renderer.hitTest(event.clientX, event.clientY);
+  const hideTip = () => {
+    renderer.update({ hoverIndex: null });
+    tip.hidden = true;
+  };
+  // Le doigt est moins précis que la souris : il vise un grain de plus loin.
+  const hitAt = (event) => renderer.hitTest(event.clientX, event.clientY, event.pointerType === 'mouse' ? 15 : 28);
+  const showTip = (event) => {
+    const hit = hitAt(event);
     renderer.update({ hoverIndex: hit ? hit.index : null });
     if (!hit) {
       tip.hidden = true;
@@ -452,10 +393,22 @@ function wireEvents() {
     const top = Math.max(0, hit.point.y - tip.offsetHeight - 12);
     tip.style.left = `${left}px`;
     tip.style.top = `${top}px`;
+  };
+  cloud.addEventListener('pointerdown', (event) => {
+    const hit = hitAt(event);
+    if (hit?.point.dateIso) {
+      state.observed = hit.point.dateIso;
+      renderDeparture(state.index);
+    }
+    showTip(event);
   });
-  cloud.addEventListener('pointerleave', () => {
-    renderer.update({ hoverIndex: null });
-    tip.hidden = true;
+  cloud.addEventListener('pointermove', showTip);
+  // Sur un écran tactile, le doigt « quitte » le nuage dès qu'il se lève : l'infobulle reste jusqu'au toucher suivant.
+  cloud.addEventListener('pointerleave', (event) => {
+    if (event.pointerType === 'mouse') hideTip();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (event.target !== cloud && !tip.hidden) hideTip();
   });
 
   // Glisser et clavier sur la bande de la journée
@@ -523,19 +476,11 @@ async function boot() {
 
     state.lines = new Map(net.lines.map((line) => [line.id, line]));
     state.names = new Map(net.stops.map((stop) => [stop.id, stop.name]));
-    const tramIds = new Set(net.lines.filter((line) => line.mode === 'tram').map((line) => line.id));
-    state.stations = net.stops
-      .map((stop) => ({
-        id: stop.id,
-        name: stop.name,
-        key: normalizeSearch(stop.name),
-        tramLines: stop.lines.filter((id) => tramIds.has(id)),
-      }))
-      .filter((stop) => stop.tramLines.length > 0)
-      .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+    state.stations = searchableStations(net);
+    search.setStations(state.stations);
 
     if (!state.stations.length) {
-      showStatus('Aucun arrêt de tram disponible.', { error: true });
+      showStatus('Aucun arrêt disponible.', { error: true });
       return;
     }
 
@@ -563,6 +508,13 @@ renderer = createRenderer({
   dayCanvas: $('jour'),
   isVisible: pageShown,
   reducedMotion,
+});
+search = createStopSearch({
+  input: $('q'),
+  list: $('liste'),
+  badge: makeBadge,
+  currentName: () => state.station?.name ?? '',
+  onPick: selectStation,
 });
 wireEvents();
 whenVisible(() => {

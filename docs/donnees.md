@@ -11,7 +11,7 @@ servent encore).
 | État simulation (`state:crowding`), `tam:pause`, `status:jobs`, `collector:heartbeat` | Redis | 2 h / durée pause / persistant en RAM / 2 min |
 | Sources brutes/filtrées (`gtfs.zip`, `tram.json`, `bus.json`, `bustram.json`, `network`, `relief`, `timetable`, `tram_schedule`, `sncf.zip`, `lieux`, `matchs`, `marches`, `spectacles`, `meteo`) | PostgreSQL (`documents`) | Dernière version (`fetched_at`) |
 | Réseau (`lines`, `stops`) et lieux (`venues`) | PostgreSQL | Sans suppression (upsert) |
-| Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`) |
+| Courses (`trips`), passages (`passages`), alertes (`alerts`), météo (`weather`), événements (`events`) | PostgreSQL | Jamais purgés (futurs disparus d'une source supprimés dans `events`). L'heure prévue absente du flux est ajoutée à `passages` la nuit suivante, depuis le GTFS |
 | Ponctualité habituelle (`typical_delays`) et jours exclus (`excluded_days`) | PostgreSQL | Remplacée par type de jour / sans purge (`excluded_days` saisi à la main) |
 | Précision des positions (`position_errors`) | PostgreSQL | Sans purge (cumul journalier par ligne et mode, lu par Grafana) |
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |

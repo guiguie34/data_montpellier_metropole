@@ -45,6 +45,7 @@ LIVE_SUMMARY_S = 300  # résumé de tam-live dans le journal
 WEATHER_PERIOD_S = 3600
 SHOWS_PERIOD_S = 6 * 3600
 GTFS_MAX_AGE_S = 24 * 3600
+FILL_DAYS = 30  # le GTFS de la TaM garde environ un mois d'horaires passés
 HABIT_DAYS = 7  # jours complets dont on apprend l'allure des trams : une semaine entière
 TRACKS_MAX_AGE_S = 7 * 86400
 VENUES_PERIOD_S = 30 * 86400
@@ -1841,7 +1842,7 @@ class Collector:
             await self._record_status("purge", started, False, short_error(err), continuous=False)
 
     async def run_punctuality(self) -> None:
-        """Calcule les retards habituels par type de jour à partir des passages terminés."""
+        """Calcule les retards habituels des trams et des bus par type de jour à partir des passages terminés."""
         started = self.clock()
         if await self.check_lock() != "held" or self.pool is None:
             await self._record_status(
@@ -1854,7 +1855,8 @@ class Collector:
             excluded = await db.load_excluded_days(self.pool)
             all_days = await db.load_completed_trip_days(self.pool, today_service)
 
-            line_ids = await db.load_tram_line_ids(self.pool)
+            await self._fill_planned(today_service)
+            line_ids = await db.load_line_ids(self.pool)
             by_type: dict[str, list[date]] = {dt: [] for dt in punctuality.DAY_TYPES}
             for day in all_days:
                 if day in excluded or punctuality.is_auto_excluded(day):
@@ -1891,8 +1893,23 @@ class Collector:
                 "ponctualite", started, False, short_error(err), continuous=False
             )
 
+    async def _fill_planned(self, today: date) -> None:
+        """Complète les heures prévues que la TaM n'envoie pas, d'après ses horaires publiés."""
+        if self.gtfs_zip is None:
+            return
+        since = today - timedelta(days=FILL_DAYS)
+        trips = await db.load_unplanned_trips(self.pool, since, today)
+        if not trips:
+            return
+        # Une seule lecture des horaires, puis un jour à la fois. Les courses jamais suivies reviennent chaque nuit :
+        # elles ne doivent pas faire croire que les jours plus anciens sont complets.
+        times = await asyncio.to_thread(history.planned_times, self.gtfs_zip, {trip_id for _, trip_id in trips})
+        for day in sorted({day for day, _ in trips}):
+            missing = await db.load_unplanned_passages(self.pool, day)
+            await db.fill_planned(self.pool, history.fill_planned(day, missing, times))
+
     async def run_habits(self) -> None:
-        """Apprend l'allure habituelle des trams dans les positions des derniers jours."""
+        """Apprend l'allure habituelle des trams et des bus dans les positions des derniers jours."""
         started = self.clock()
         if self.pool is None or self.network is None or await self.check_lock() != "held":
             await self._record_status(
@@ -1900,27 +1917,29 @@ class Collector:
             )
             return
         try:
-            routes = {
-                trip_id: (trip.line_id, trip.route)
-                for trip_id, trip in self.network.trips.items()
-                if trip.route is not None
-            }
+            trips = self.network.trips.items()
+            trams = {trip_id: (trip.line_id, trip.route) for trip_id, trip in trips if trip.route}
+            buses = {trip_id: (trip.line_id, trip.road) for trip_id, trip in trips if trip.road}
             today = _utc(self.clock()).date()
             learned = []
-            for line_id in await db.load_tram_line_ids(self.pool):
-                # Un jour et une ligne à la fois, pour ne pas charger toutes les positions en mémoire.
-                for back in range(HABIT_DAYS + 1):  # aujourd'hui compris
-                    positions = await db.load_line_positions(
-                        self.pool, today - timedelta(days=back), line_id
-                    )
-                    learned.append(await asyncio.to_thread(habits.learn, positions, routes))
-                    del positions
-            self.habits = await asyncio.to_thread(habits.Habits, learned)
-            log.info(
-                "Allure des trams apprise : %d exemples en %.0f s",
-                len(self.habits),
-                self.clock() - started,
-            )
+            for name, routes in (("trams", trams), ("bus", buses)):
+                for line_id in sorted({line_id for line_id, _ in routes.values()}):
+                    # Un jour et une ligne à la fois, pour ne pas charger toutes les positions en mémoire.
+                    for back in range(HABIT_DAYS + 1):  # aujourd'hui compris
+                        positions = await db.load_line_positions(
+                            self.pool, today - timedelta(days=back), line_id
+                        )
+                        learned.append(await asyncio.to_thread(habits.learn, positions, routes))
+                        del positions
+                # Au démarrage, les trams n'attendent pas les bus ; ensuite, tout change d'un coup.
+                if name == "bus" or self.habits is None:
+                    self.habits = await asyncio.to_thread(habits.Habits, learned)
+                log.info(
+                    "Allure apprise (%s) : %d exemples en tout, %.0f s",
+                    name,
+                    sum(len(rows) for day in learned for rows in day.values()),
+                    self.clock() - started,
+                )
             await self._record_status("allures", started, True, None, continuous=False)
         except Exception as err:
             # L'apprentissage précédent, ou à défaut les prévisions, continue de servir.

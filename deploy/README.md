@@ -114,7 +114,7 @@ L'adresse de connexion est `veille@` suivi du domaine. Le mot de passe s'affiche
   PostgreSQL via Prometheus, sans lire les tables).
 - **Précision des positions** (`deploy/grafana/provisioning/dashboards/precision.json`) : écart moyen entre la position
   prévue et celle relevée ensuite par la TaM, part des relevés sous 50 m et au-delà de 200 m, comparaison entre
-  positions apprises et estimées, et bilan du dernier jour par ligne. Grafana lit uniquement la table
+  positions apprises et estimées, et bilan du dernier jour par ligne. Le choix « Véhicules », en haut, passe des trams aux bus. Grafana lit uniquement la table
   `position_errors` via le compte `transports_veille` sur un réseau interne dédié (`precision`), sans accès à Redis ni
   aux autres tables.
 

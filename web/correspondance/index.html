@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Ta correspondance tient-elle ? Trams et bus de Montpellier | Tramontpel</title>
+  <meta name="description" content="Quel tram ou bus prendre après un changement à Montpellier, et combien de fois sur dix la correspondance marche vraiment, d’après les passages relevés.">
+  <link rel="canonical" href="https://tramontpel.fr/correspondance/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Tramontpel">
+  <meta property="og:locale" content="fr_FR">
+  <meta property="og:url" content="https://tramontpel.fr/correspondance/">
+  <meta property="og:title" content="Ta correspondance tient-elle ? Trams et bus de Montpellier">
+  <meta property="og:description" content="Quel tram ou bus prendre après un changement à Montpellier, et combien de fois sur dix la correspondance marche vraiment, d’après les passages relevés.">
+  <meta property="og:image" content="https://tramontpel.fr/icons/partage.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Le logo Tramontpel devant le centre de Montpellier en 3D, la nuit">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#0b2a33">
+  <link rel="icon" href="../icons/icon-192.png" sizes="192x192">
+  <link rel="icon" href="../icons/onglet.svg" type="image/svg+xml" sizes="any">
+  <link rel="preload" href="../vendor/archivo/archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../ponctualite/ponctualite.css">
+  <link rel="stylesheet" href="correspondance.css">
+  <link rel="stylesheet" href="../views.css">
+  <link rel="modulepreload" href="correspondance.js">
+  <script type="speculationrules">
+    {
+      "prerender": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "not": { "selector_matches": "[href*='maquette/']" } }
+          ]
+        },
+        "eagerness": "moderate"
+      }],
+      "prefetch": [{
+        "where": {
+          "and": [
+            { "selector_matches": ".views a" },
+            { "not": { "selector_matches": "[aria-current]" } },
+            { "selector_matches": "[href*='maquette/']" }
+          ]
+        },
+        "eagerness": "moderate"
+      }]
+    }
+  </script>
+</head>
+<body>
+  <nav class="views" aria-label="Vues">
+    <span class="site-name">tramontpel</span>
+    <a href="../">En direct</a>
+    <a href="../relief/">Relief</a>
+    <a href="../elastique/">Élastique</a>
+    <a href="../ponctualite/" aria-current="true">Ponctualité</a>
+    <a href="../maquette/">Maquette</a>
+  </nav>
+
+  <main class="vue">
+    <h1 class="sr-only">Ta correspondance tient-elle ?</h1>
+    <noscript><p>Cette page a besoin de JavaScript. <a href="../a-propos/">À propos de Tramontpel</a></p></noscript>
+
+    <nav class="volets" aria-label="Ponctualité">
+      <a href="../ponctualite/">À un arrêt</a>
+      <a href="./" aria-current="page">Avec un changement</a>
+    </nav>
+
+    <ol class="etapes" id="etapes"></ol>
+
+    <p id="etat" class="etat" role="status" hidden></p>
+
+    <div id="resultat" hidden></div>
+
+    <p class="note">
+      Calculé d’après les passages relevés les mêmes jours. Le temps de marche entre deux arrêts voisins est estimé à vol d’oiseau, avec un détour.
+      <a href="../a-propos/">À propos</a>. <a href="../mentions-legales/">Mentions légales</a>.
+    </p>
+  </main>
+
+  <!-- Après le premier affichage : sinon le navigateur renonce au fondu entre deux vues. -->
+  <script>
+    const start = () => import('./correspondance.js');
+    if (document.hidden) start(); else requestAnimationFrame(() => setTimeout(start));
+  </script>
+</body>
+</html>

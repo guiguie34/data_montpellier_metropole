@@ -1,10 +1,11 @@
-// Navigation partagée entre les cinq vues : service worker, arrêt choisi et visibilité.
+// Navigation partagée entre les vues : service worker, arrêt choisi et visibilité.
 
 export const PARAM_BY_VIEW = {
   '/': 'arret',
   '/relief/': 'arret',
   '/elastique/': 'de',
   '/ponctualite/': 'arret',
+  '/correspondance/': 'arret',
   '/maquette/': 'vue',
 };
 
@@ -30,13 +31,13 @@ let chosenStop = null;
 
 export function setStop(
   stop,
-  links = typeof document !== 'undefined' ? document.querySelectorAll('.views a') : [],
+  links = typeof document !== 'undefined' ? document.querySelectorAll('.views a, .volets a') : [],
   origin = typeof location !== 'undefined' ? location.href : 'https://tramontpel.fr/',
 ) {
   const value = typeof stop === 'string' ? stop.trim() : '';
   chosenStop = value || null;
   for (const link of links) {
-    if (link.hasAttribute('aria-current')) continue;
+    if (link.getAttribute('aria-current') === 'page') continue;
     const base = link.dataset.baseHref ??= (link.getAttribute('href') ?? '').split('?')[0];
     link.setAttribute('href', tabHref(base, value || null, origin));
   }

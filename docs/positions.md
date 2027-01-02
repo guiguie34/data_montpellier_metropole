@@ -1,10 +1,11 @@
-# Position des rames
+# Position des rames et des bus
 
 La TaM publie la position des véhicules toutes les 30 secondes environ, et un relevé a déjà plusieurs secondes quand il
-arrive. Le collecteur calcule donc où chaque tram se trouve **maintenant**, et où il sera dans les 90 prochaines
+arrive. Le collecteur calcule donc où chaque véhicule se trouve **maintenant**, et où il sera dans les 90 prochaines
 secondes. Le navigateur n'a plus qu'à suivre cette trajectoire.
 
-Cela concerne les trams et le Bustram. Les bus classiques restent à leur dernier relevé.
+Cela concerne les trams, le Bustram et les bus. Un bus hors de son tracé, ou dont la ligne n'a pas de tracé publié, reste
+à son dernier relevé.
 
 ```mermaid
 flowchart TD
@@ -31,6 +32,9 @@ trams, mais sans attente sur voie unique).
 Une position devient alors une simple distance en mètres depuis le début de la voie. Un véhicule à plus de 60 m de sa
 voie (dépôt, déviation) n'a pas de trajectoire : on affiche le relevé tel quel.
 
+Les bus suivent le tracé officiel de leur ligne, sans règle d'aiguillage ni de voie unique. Leur parcours est rangé à part
+(`Trip.road`, et non `Trip.route`) : l'affluence et la vue en relief ne portent que sur les trams.
+
 ## 2. Apprendre des jours passés
 
 `backend/habits.py` cherche les 15 situations passées les plus ressemblantes et regarde où ces trams étaient ensuite.
@@ -53,6 +57,9 @@ additionne quatre différences, chacune divisée par son échelle puis mise au c
 
 Être décalé de 15 m compte donc autant que rouler 1,5 m/s plus vite. Il n'y a pas de plage de vitesse fixe : un exemple
 éloigné sur un critère peut être retenu s'il est proche sur les autres.
+
+Un bus passe bien moins souvent au même endroit : on cherche jusqu'à 120 m, et on accepte des situations un peu moins
+ressemblantes (`BUS` dans `backend/habits.py`).
 
 **Le résultat.** Pour chaque délai de 5 à 90 secondes, on garde l'avance **médiane** des 15 voisins. Un tram ne recule
 jamais d'un délai au suivant.
@@ -114,8 +121,28 @@ la soirée du 29 pour les arrêts prolongés (45 relevés seulement), 12 heures 
 réglages ont été choisis sur ces mêmes données : le gain réel peut être un peu plus faible. Pour les chiffres du
 moment, voir Grafana.
 
+Pour les bus, essai sur la journée du 31 décembre 2026, après apprentissage du 26 au 30. Bus arrêtés depuis moins de 90 s,
+position comparée 15 à 90 s après le relevé :
+
+| Bus | Écart médian | Écart moyen |
+| --- | --- | --- |
+| Figé au dernier relevé | 261 m | 295 m |
+| Vitesse constante | 121 m | 171 m |
+| Apprentissage | 42 m | 71 m |
+
+La même journée rejouée avec le code du collecteur, chaque relevé étant comparé au suivant (30 s en général), donne un
+écart médian de 28 m contre 141 m pour un bus figé, et un écart moyen de 56 m contre 161 m.
+
+Les relevés hors tracé (6 %) et les sauts impossibles en sont exclus. Dans le même essai, l'écart médian des trams est de
+18 m.
+
+Privilégier les passages vus à la même heure a été essayé, de 15 minutes à 3 heures d'écart : gain d'un mètre au plus, le
+soir, et perte en dessous d'une heure. À refaire après la rentrée, avec de vrais bouchons.
+
 ### Limites connues
 
+- La ligne 23 fait l'aller et le retour sur la même route : le sens y est parfois mal deviné (166 m d'écart moyen).
+- Les bus ont été mesurés pendant les vacances scolaires : à refaire avec la circulation de la rentrée.
 - La règle des aiguillages corrige l'image, pas la précision : l'écart moyen n'y change presque pas.
 - Un jour de grève ou de gros travaux est appris comme un jour normal, puis disparaît au bout d'une semaine.
 - Si la TaM change ses identifiants de course, le calcul de secours prend le relais le temps de réapprendre.

@@ -4,8 +4,8 @@ import { describeDeparture, formatMinute } from './format.js';
 
 const INK = '#f3f1d6';
 const MUTED = '#a9c2bd';
-const CLOUD_MIN_M = -3;
-const CLOUD_SPAN_M = 14; // -3 min à +11 min
+const CLOUD_MIN_M = -5; // un bus passe parfois bien avant l'heure
+const CLOUD_SPAN_M = 16; // -5 min à +11 min
 const DAY_START_M = 270; // 4 h 30
 const DAY_END_M = 1530; // 1 h 30
 const MIN_STEM_PX = 5;
@@ -35,6 +35,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
     index: 0,
     color: '#4aa3ff',
     hoverIndex: null,
+    pickedIndex: -1, // jour détaillé sous le nuage
   };
   let particles = [];
   let medianX = null;
@@ -85,7 +86,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
 
     ctx.font = '13px Archivo, sans-serif';
     ctx.textAlign = 'center';
-    for (let m = -2; m <= 10; m += 2) {
+    for (let m = -4; m <= 10; m += 2) {
       const x = cloudX(width, m);
       ctx.strokeStyle = '#f3f1d614';
       ctx.lineWidth = 1;
@@ -145,7 +146,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
           p[1] = t.y;
         }
       }
-      ctx.fillStyle = state.hoverIndex === i ? INK : state.color;
+      ctx.fillStyle = state.hoverIndex === i || state.pickedIndex === i ? INK : state.color;
       ctx.beginPath();
       ctx.arc(p[0], p[1], radius, 0, Math.PI * 2);
       ctx.fill();
@@ -181,7 +182,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
     const surface = setupCanvas(dayCanvas);
     if (!surface || !state.departures.length) return;
     const { ctx, width, height } = surface;
-    const yOf = (delayMin) => height - 34 - delayMin * 6.6;
+    const yOf = (delayMin) => height - 45 - delayMin * 6;
 
     ctx.font = '12.5px Archivo, sans-serif';
     ctx.textAlign = 'center';
@@ -211,7 +212,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
         ctx.lineWidth = selected ? 4 : baseWidth;
         ctx.beginPath();
         // Retards presque identiques : un trait trop court ne se verrait pas.
-        const bottom = yOf(Math.max(-1.5, info.rangeLowMin));
+        const bottom = yOf(Math.max(-2.5, info.rangeLowMin));
         const top = yOf(Math.min(11.5, info.rangeHighMin));
         const pad = Math.max(0, MIN_STEM_PX - (bottom - top)) / 2;
         ctx.moveTo(x, bottom + pad);
@@ -282,12 +283,12 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
     requestDraw(opts);
   }
 
-  function hitTest(clientX, clientY) {
+  function hitTest(clientX, clientY, reach) {
     const rect = cloudCanvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
     let best = null;
-    let bestDist = 15;
+    let bestDist = reach;
     for (let i = 0; i < placed.length; i += 1) {
       const d = Math.hypot(placed[i].x - x, placed[i].y - y);
       if (d < bestDist) {

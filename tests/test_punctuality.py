@@ -106,7 +106,7 @@ def test_direction_comes_from_the_next_stop_even_on_a_loop():
     # Boucle : le départ du terminus compte, l'arrivée au même terminus non.
     assert punctuality.legs(["G", "B", "G"]) == [(0, "B", "G"), (1, "G", "G")]
     # Deux quais du même arrêt à la suite ; course à un seul arrêt connu.
-    assert punctuality.legs(["A", "A", "B"]) == [(0, "B", "B"), (1, "B", "B")]
+    assert punctuality.legs(["A", "A", "B"]) == [(1, "B", "B")]
     assert punctuality.legs(["A"]) == []
 
 
@@ -372,7 +372,7 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                     passages_rows.append((d, f"WN_{idx}", "s1", None, paris_dt(d, 8, 12), False))
                     passages_rows.append((d, f"WN_{idx}", "s2", paris_dt(d, 8, 27), paris_dt(d, 8, 29), False))
 
-                    # Bus ligne 6 -> écarté (mode = 'bus')
+                    # Bus ligne 6 : compté comme un tram
                     trips_rows.append((d, f"WB_{idx}", "6", "Hopital", None, p0, False))
                     passages_rows.append((d, f"WB_{idx}", "s1", paris_dt(d, 8, 5), paris_dt(d, 8, 6), False))
                     passages_rows.append((d, f"WB_{idx}", "s2", paris_dt(d, 8, 20), paris_dt(d, 8, 21), False))
@@ -446,8 +446,10 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                 assert excluded_day not in row_s1["observed_on"]
                 assert today not in row_s1["observed_on"]
 
-                # Aucune ligne de bus, aucun terminus s2, aucun retour circulaire 09:30 à Garcia Lorca.
-                assert await pool.fetchval("SELECT count(*) FROM typical_delays WHERE line_id = '6'") == 0
+                # Le bus compte aussi ; aucun terminus s2, aucun retour circulaire 09:30 à Garcia Lorca.
+                assert [tuple(r) for r in await pool.fetch(
+                    "SELECT station, planned_minute, typical, days FROM typical_delays WHERE line_id = '6'"
+                )] == [("s1", 485, 60, 30)]
                 assert await pool.fetchval("SELECT count(*) FROM typical_delays WHERE station = 's2'") == 0
                 g_station = next(s.id for s in col.network.stations.values() if s.name == "Garcia Lorca")
                 l4_rows = await pool.fetch(
@@ -489,6 +491,30 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                     )
                     == 1
                 )
+
+                # Heures prévues absentes du flux : complétées depuis le GTFS, sauf pour une course jamais suivie.
+                day, older = today - timedelta(days=1), today - timedelta(days=20)
+                known, copied = paris_dt(day, 8, 20), paris_dt(day, 8, 5)
+                await db.save_trips(pool, [
+                    (day, "T1B", "1", "Gare Sud France", None, None, False),
+                    (day, "T6", "6", "Hopital", None, None, False),
+                    (older, "T1", "1", "Gare Sud France", None, None, False),
+                ])
+                await db.save_passages(pool, [
+                    (day, "T1B", "s1", None, known + timedelta(seconds=45), False),
+                    (day, "T6", "s1", None, copied, False),
+                    (older, "T1", "s1", None, paris_dt(older, 8, 1), False),
+                ])
+                # Rattrapage interrompu : hier est déjà complet, un jour plus ancien ne l'est pas encore.
+                await pool.execute("UPDATE passages SET planned_at = $2 WHERE service_day = $1 AND trip_id = 'T1B'", day, known)
+                for _ in range(2):  # relancer ne change rien
+                    await col._fill_planned(today)
+                    assert {r["trip_id"]: r["planned_at"] for r in await pool.fetch(
+                        "SELECT trip_id, planned_at FROM passages WHERE service_day = $1 AND trip_id IN ('T1B', 'T6')", day
+                    )} == {"T1B": known, "T6": None}
+                    assert await pool.fetchval(
+                        "SELECT planned_at FROM passages WHERE service_day = $1 AND trip_id = 'T1' AND stop_id = 's1'", older
+                    ) == paris_dt(older, 8, 0)
                 await col.lock.release()
 
             # ---------- API GET /api/punctuality/{station_id} ----------
@@ -510,7 +536,7 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
 
                 # En week (jour courant) : 08:00 a 30 jours + 08:20 prévu aujourd'hui sans historique (days=0) !
                 week_series = data["types"]["week"]
-                assert len(week_series) == 1
+                assert [s["line"] for s in week_series] == ["1", "6"]
                 deps_week = week_series[0]["departures"]
                 assert deps_week[0][0] == 480 and deps_week[0][1] == 30 and len(deps_week[0]) == 8
                 assert deps_week[1] == [500, 0, 0]  # 08:20 prévu sans historique : pas de médiane
@@ -661,3 +687,16 @@ def test_the_advice_never_comes_after_a_tram_on_time():
     [row] = punctuality.compute_day_type_delays("week", "2", passages)
     assert row[5] == 16 * 60 + 28
     assert row[8:11] == (39, 39, 39)  # passe 39 s après la minute affichée
+
+
+def test_two_platforms_of_one_stop_make_a_single_departure():
+    # Charles de Gaulle, ligne 15 : le bus dessert deux quais du même arrêt, puis repart une seule fois.
+    assert punctuality.legs(["a", "b", "b", "c", "c"]) == [(0, "b", "c"), (2, "c", "c")]
+    assert punctuality.legs(["a"]) == []
+    day = date(2027, 1, 11)
+    passages = [
+        (day, "T", station, paris_dt(day, 21, minute), paris_dt(day, 21, minute) + timedelta(seconds=40), False)
+        for station, minute in (("b", 39), ("b", 40), ("c", 42))
+    ]
+    rows = punctuality.compute_day_type_delays("week", "15", passages)
+    assert [(r[0], r[5], r[6]) for r in rows] == [("b", 1300, [40])]

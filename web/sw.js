@@ -6,9 +6,9 @@ const NETWORK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DAILY = new Set(['/api/timetable', '/api/relief']);
 const DAY_CHANGES_H = 5;
 const SHELL = [
-  './', 'relief/', 'elastique/', 'ponctualite/', 'maquette/',
+  './', 'relief/', 'elastique/', 'ponctualite/', 'correspondance/', 'maquette/',
   'style.css', 'sheets.css', 'views.css',
-  'relief/relief.css', 'elastique/elastique.css', 'ponctualite/ponctualite.css', 'maquette/maquette.css',
+  'relief/relief.css', 'elastique/elastique.css', 'ponctualite/ponctualite.css', 'correspondance/correspondance.css', 'maquette/maquette.css',
   'nav.js',
   'vendor/archivo/archivo.woff2', 'manifest.webmanifest', 'icons/icon-192.png',
   'icons/onglet.svg', 'icons/symbole-jour.svg', 'icons/symbole-nuit.svg',
@@ -18,6 +18,8 @@ const SHELL = [
   'elastique/elastique.js', 'elastique/draw.js', 'elastique/journeys.js',
   'elastique/sheet.js', 'elastique/tracks.js',
   'ponctualite/ponctualite.js', 'ponctualite/format.js', 'ponctualite/canvas.js',
+  'ponctualite/dom.js', 'ponctualite/attente.js', 'ponctualite/arrets.js',
+  'correspondance/correspondance.js', 'correspondance/calcul.js',
   'vendor/maplibre/maplibre-gl.mjs', 'vendor/maplibre/maplibre-gl-worker.mjs',
   'vendor/maplibre/maplibre-gl.css',
 ];
@@ -70,6 +72,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.pathname.startsWith('/api/')) return;
+  // Pages écrites par le serveur avec les horaires du jour : gardées, elles seraient fausses dès le lendemain.
+  if (/^\/(arret|ligne)\/|^\/sitemap\.xml$/.test(url.pathname)) return;
   event.respondWith(cacheFirst(event, url));
 });
 
