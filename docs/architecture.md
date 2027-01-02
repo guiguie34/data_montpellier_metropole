@@ -112,6 +112,7 @@ la page suivante : **recharger deux fois** pour la voir.
 | `backend/history.py` | Suivi des passages, courses prévues/observées, heures prévues et positions à archiver |
 | `backend/pages.py` | Pages des arrêts et des lignes, en HTML, et leur ajout au plan du site |
 | `backend/punctuality.py` | Retards habituels des trams et des bus par type de jour, horaires prévus |
+| `backend/detours.py` | Détours du tracé publié que seules certaines courses d'une ligne font (ligne 13) |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
 | `backend/planned.py` | Départs prévus des lignes absentes du flux en direct |

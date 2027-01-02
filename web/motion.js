@@ -40,14 +40,21 @@ class Follower {
     this.motion = motion;
   }
 
+  /** Distance sans le détour du tracé que cette course ne fait pas (`skip` : son début et sa fin). */
+  short(distance) {
+    const [start, end] = this.motion.skip ?? [0, 0];
+    return distance > start ? Math.max(start, distance - end + start) : distance;
+  }
+
   /** Distance et vitesse prévues à un instant donné. */
   target(time) {
     const { start, step, distances } = this.motion;
     const position = Math.max(0, Math.min((time - start) / step, distances.length - 1));
     const index = Math.min(Math.floor(position), distances.length - 2);
-    const gap = distances[index + 1] - distances[index];
+    const [from, to] = [distances[index], distances[index + 1]].map((distance) => this.short(distance));
+    const gap = to - from;
     const isOver = position >= distances.length - 1;
-    return { distance: distances[index] + gap * (position - index), speed: isOver ? 0 : gap / step };
+    return { distance: from + gap * (position - index), speed: isOver ? 0 : gap / step };
   }
 
   advance(time, elapsed) {
@@ -70,7 +77,9 @@ class Follower {
   /** Position sur la voie, à `offset` mètres devant le véhicule. */
   place(offset = 0) {
     const { points, starts } = this.track;
-    const distance = this.distance + offset;
+    const [start, end] = this.motion.skip ?? [0, 0];
+    const short = this.distance + offset;
+    const distance = short > start ? short + end - start : short;
     let low = 0;
     let high = points.length - 2;
     while (low < high) {

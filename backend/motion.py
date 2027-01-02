@@ -112,6 +112,7 @@ class Route:
     backwards: bool  # la voie est parcourue de son dernier point vers le premier
     track: Track
     stops: list  # [(stop_id, distance)]
+    detour: object = None  # `detours.Detour` si la voie est raccourcie
 
 
 def twin_side(track: Track, others: list) -> int:
@@ -326,6 +327,10 @@ class Move:
         """Distances prévues sur la voie toutes les STEP_S secondes, à partir de maintenant."""
         start = int(now) - STEP_S
         times = range(start, start + STEP_S + HORIZON_S + 1, STEP_S)
+        distances = [self.at(t) for t in times]
+        detour = self.route.detour
+        # Le navigateur ne connaît que la voie entière : on lui donne la portion à sauter.
+        skip = {"skip": [round(detour.start), round(detour.end)]} if detour else {}
         return {
             "path": self.route.path_index,
             "backwards": self.route.backwards,
@@ -333,7 +338,8 @@ class Move:
             "held": self.is_held,
             "start": start,
             "step": STEP_S,
-            "distances": [round(self.at(t)) for t in times],
+            "distances": [round(detour.on_whole(d) if detour else d) for d in distances],
+            **skip,
         }
 
 

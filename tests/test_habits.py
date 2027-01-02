@@ -11,13 +11,13 @@ from google.transit import gtfs_realtime_pb2 as pb
 from backend import db, motion
 from backend.collector import Collector
 from backend.habits import BUS, Habits, learn, project_all, track_key
-from backend.motion import Move, Track
+from backend.motion import Move, Route, Track
 from backend.realtime import movement
 from tests.test_punctuality import _fresh_pool, pg_url  # noqa: F401
 
 M = 1 / 80_527  # degrés de longitude pour un mètre à cette latitude
 LINE = [[3.80 + i / 1000, 43.6] for i in range(41)]
-ROUTE = SimpleNamespace(path_index=0, backwards=False, track=Track(LINE), stops=[("A", 0)])
+ROUTE = Route(0, False, Track(LINE), [("A", 0)])
 ROUTES = {f"T{i}": ("1", ROUTE) for i in range(40)}
 KEY = track_key("1", ROUTE)
 
@@ -85,7 +85,7 @@ def test_still_time_grows_until_the_tram_moves():
 
 def test_both_laps_of_a_loop_share_their_examples():
     square = [[3.80, 43.60], [3.81, 43.60], [3.81, 43.61], [3.80, 43.61], [3.80, 43.60]]
-    loop = SimpleNamespace(path_index=0, backwards=False, track=Track(square, closed=True), stops=[("A", 0)])
+    loop = Route(path_index=0, backwards=False, track=Track(square, closed=True), stops=[("A", 0)])
     track, key = loop.track, track_key("4", loop)
     rows = []
     for i in range(20):  # à 10 m/s, de part et d'autre du raccord

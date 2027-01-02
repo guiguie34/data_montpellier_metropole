@@ -5,11 +5,13 @@ dans la même situation et on regarde où ils étaient ensuite (méthode des plu
 """
 
 import math
+from collections import defaultdict
 from itertools import groupby
 from typing import NamedTuple
 
 import numpy as np
 
+from .detours import share
 from .motion import (
     MAX_EXTRAPOLATION_S,
     MAX_SPEED,
@@ -48,9 +50,9 @@ BUS = Likeness(120, 20)
 SEAM_M = max(TRAM.window, BUS.window)
 
 
-def track_key(line_id: str, route: Route) -> tuple:
+def track_key(line_id: str, route: Route, track: Track | None = None) -> tuple:
     """La longueur change si le tracé publié est modifié : les exemples ne valent alors plus rien."""
-    return line_id, route.path_index, route.backwards, round(route.track.length)
+    return line_id, route.path_index, route.backwards, round((track or route.track).length)
 
 
 def project_all(track: Track, places: np.ndarray) -> list:
@@ -134,6 +136,24 @@ def learn(positions: list, routes: dict) -> dict:
         rows = [e for trip in trips for run in _runs(trip, places) for e in _examples(run)]
         if rows:
             result[key] = _on_one_lap(np.array(rows, dtype=np.float32), track)
+    return _share_variants(result, routes)
+
+
+def _share_variants(result: dict, routes: dict) -> dict:
+    """Hors d'un détour, les bus qui le font et ceux qui l'évitent apprennent les uns des autres."""
+    pairs = {
+        (track_key(line_id, route), track_key(line_id, route, route.detour.whole)): route.detour
+        for line_id, route in routes.values()
+        if route.detour
+    }
+    shared = defaultdict(list)
+    for (short, whole), detour in pairs.items():
+        if whole in result:
+            shared[short].append(share(result[whole], detour, to_short=True))
+        if short in result:
+            shared[whole].append(share(result[short], detour, to_short=False))
+    for key, rows in shared.items():
+        result[key] = np.concatenate([*([result[key]] if key in result else []), *rows])
     return result
 
 
