@@ -49,7 +49,7 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 | `sncf-retards` | GTFS-RT SNCF | 300 s (5 min, relu dès le démarrage) |
 | `meteo` | Open-Meteo | 3600 s (1 h) |
 | `spectacles` | OpenAgenda | 6 h |
-| `purge` | Partitions `positions` (> 30 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris) |
+| `purge` | Partitions `positions` (> 30 j), `job_runs` (> 30 j) et `trains` (> 90 j) | Quotidienne, 03 h 30 (Paris). En ligne, rien n'est effacé sans sauvegarde de moins de 26 h : nouvel essai toutes les heures |
 | `tam-gtfs` | `GTFS.zip` (TaM, avec `If-Modified-Since`) | Quotidienne, 04 h 00 (Paris) |
 | `sncf-gtfs` | GTFS SNCF | Quotidienne, 04 h 15 (Paris) |
 | `jour-service` | Recalcul trains et marchés depuis `documents` (sans téléchargement) | Quotidienne, 05 h 00 (Paris) |
@@ -63,6 +63,11 @@ en échec et réessaie après 5, 15 puis 60 min (sans dépasser sa période norm
 Cette liste est aussi dans `backend/catalog.py`, avec les dépendances entre tâches : une nouvelle tâche s'ajoute aux deux
 endroits. Le collecteur écrit le dernier état de chacune dans la table `jobs`, que le tableau Grafana « Tâches
 planifiées » affiche sous forme de graphe. La sauvegarde, faite par son propre conteneur, y figure aussi.
+
+`backend/jobctl.py` lance, suspend ou reprend une tâche sans redémarrer le collecteur : la commande écrit l'ordre dans la
+table `jobs`, que le collecteur relit toutes les 5 secondes. Une tâche ne tourne jamais deux fois en même temps, et celles
+à heure fixe passent l'une après l'autre. Les commandes sont dans
+[la mise en ligne](https://github.com/guiguie34/data_montpellier_metropole/blob/main/deploy/README.md#agir-sur-une-t%C3%A2che).
 
 Le journal du collecteur (`docker compose logs -f collector`) montre le démarrage, chaque tâche
 ponctuelle réussie, les pannes et les retours à la normale, et un résumé de `tam-live` toutes les 5 min.
@@ -104,6 +109,7 @@ la page suivante : **recharger deux fois** pour la voir.
 | --- | --- |
 | `backend/collector.py` | Collecteur unique, planificateur, files de reprise et healthcheck (`check`) |
 | `backend/catalog.py` | Liste des tâches planifiées, leur fréquence et leurs dépendances, pour le tableau Grafana |
+| `backend/jobctl.py` | Commandes `liste`, `lancer`, `pause` et `reprendre` des tâches planifiées |
 | `backend/jobs.py` | Tâches de contexte (SNCF, météo, événements) stockées dans `documents` |
 | `backend/tam.py` | Client HTTP unique vers la TaM (304 conditionnel, pause partagée sur 429) |
 | `backend/live.py` | Lecture et écriture Redis (temps réel, état de simulation, pause, statuts) |

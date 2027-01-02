@@ -160,7 +160,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT name || ' · ' || to_char(next_run AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Prochaine\" FROM job_health WHERE next_run > now() AND name <> 'parametres' ORDER BY next_run LIMIT 1"
+          "rawSql": "SELECT name || ' · ' || to_char(next_run AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Prochaine\" FROM job_health WHERE state <> 'paused' AND next_run > now() AND name <> 'parametres' ORDER BY next_run LIMIT 1"
         }
       ],
       "description": "Hors tâches qui tournent en continu.",
@@ -279,7 +279,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT name AS id, name AS title, CASE state WHEN 'ok' THEN 'à jour' WHEN 'failed' THEN 'en échec' WHEN 'late' THEN 'en retard' WHEN 'upstream' THEN 'dépend d''un problème' ELSE 'pas encore passée' END AS subtitle, CASE WHEN duration_s IS NULL THEN '–' WHEN duration_s < 1 THEN '< 1 s' WHEN duration_s < 60 THEN round(duration_s) || ' s' ELSE floor(duration_s / 60) || ' min ' || lpad((floor(duration_s)::int % 60)::text, 2, '0') END AS mainstat, to_char(finished_at AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS secondarystat,\n  CASE state WHEN 'ok' THEN '#73bf69' WHEN 'failed' THEN '#f2495c' WHEN 'late' THEN '#ff9830' WHEN 'upstream' THEN '#fade2a' WHEN 'never' THEN '#8e8e8e' END AS color,\n  (spot[1] - 3.2) * 185 AS fixedx, (spot[2] - 1.65) * 145 AS fixedy,\n  schedule AS detail__frequence, coalesce(error, '') AS detail__erreur, array_to_string(causes, ', ') AS detail__cause\nFROM job_health ORDER BY position"
+          "rawSql": "SELECT name AS id, name AS title, CASE state WHEN 'ok' THEN 'à jour' WHEN 'failed' THEN 'en échec' WHEN 'late' THEN 'en retard' WHEN 'upstream' THEN 'dépend d''un problème' WHEN 'paused' THEN 'en pause' ELSE 'pas encore passée' END AS subtitle, CASE WHEN duration_s IS NULL THEN '–' WHEN duration_s < 1 THEN '< 1 s' WHEN duration_s < 60 THEN round(duration_s) || ' s' ELSE floor(duration_s / 60) || ' min ' || lpad((floor(duration_s)::int % 60)::text, 2, '0') END AS mainstat, to_char(finished_at AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS secondarystat,\n  CASE state WHEN 'ok' THEN '#73bf69' WHEN 'failed' THEN '#f2495c' WHEN 'late' THEN '#ff9830' WHEN 'upstream' THEN '#fade2a' WHEN 'never' THEN '#8e8e8e' WHEN 'paused' THEN '#5794f2' END AS color,\n  (spot[1] - 3.2) * 185 AS fixedx, (spot[2] - 1.65) * 145 AS fixedy,\n  schedule AS detail__frequence, coalesce(error, '') AS detail__erreur, array_to_string(causes, ', ') AS detail__cause\nFROM job_health ORDER BY position"
         },
         {
           "refId": "edges",
@@ -290,7 +290,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT source || '--' || job.name AS id, source, job.name AS target,\n  CASE WHEN origin.state IN ('failed', 'late', 'upstream') THEN '#fade2a' ELSE '#8e8e8e' END AS color\nFROM job_health AS job CROSS JOIN unnest(job.after) AS source JOIN job_health AS origin ON origin.name = source\nORDER BY job.position, source"
+          "rawSql": "SELECT source || '--' || job.name AS id, source, job.name AS target,\n  CASE WHEN origin.state IN ('failed', 'late', 'upstream') OR source = ANY(job.causes) THEN '#fade2a' ELSE '#8e8e8e' END AS color\nFROM job_health AS job CROSS JOIN unnest(job.after) AS source JOIN job_health AS origin ON origin.name = source\nORDER BY job.position, source"
         }
       ],
       "description": "Une flèche va d'une tâche vers celles qui utilisent son résultat. Cercle vert : à jour ; rouge : en échec ; orange : en retard ; jaune : saine, mais une tâche dont elle dépend a un problème ; gris : pas encore passée. Une flèche jaune part d'une tâche à problème. Au centre, la durée et le dernier passage ; un clic donne le détail.",
@@ -326,7 +326,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT name AS \"Tâche\", CASE state WHEN 'ok' THEN 'à jour' WHEN 'failed' THEN 'en échec' WHEN 'late' THEN 'en retard' WHEN 'upstream' THEN 'dépend d''un problème' ELSE 'pas encore passée' END AS \"État\", to_char(finished_at AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Dernier passage\", CASE WHEN duration_s IS NULL THEN '–' WHEN duration_s < 1 THEN '< 1 s' WHEN duration_s < 60 THEN round(duration_s) || ' s' ELSE floor(duration_s / 60) || ' min ' || lpad((floor(duration_s)::int % 60)::text, 2, '0') END AS \"Durée\", to_char(next_run AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Prochain\", coalesce(error, array_to_string(causes, ', ')) AS \"Erreur ou cause\"\nFROM job_health\nORDER BY array_position(ARRAY['failed', 'late', 'upstream', 'never', 'ok'], state), position"
+          "rawSql": "SELECT name AS \"Tâche\", CASE state WHEN 'ok' THEN 'à jour' WHEN 'failed' THEN 'en échec' WHEN 'late' THEN 'en retard' WHEN 'upstream' THEN 'dépend d''un problème' WHEN 'paused' THEN 'en pause' ELSE 'pas encore passée' END AS \"État\", to_char(finished_at AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Dernier passage\", CASE WHEN duration_s IS NULL THEN '–' WHEN duration_s < 1 THEN '< 1 s' WHEN duration_s < 60 THEN round(duration_s) || ' s' ELSE floor(duration_s / 60) || ' min ' || lpad((floor(duration_s)::int % 60)::text, 2, '0') END AS \"Durée\", CASE WHEN running_since IS NOT NULL THEN 'en cours' WHEN state <> 'paused' THEN to_char(next_run AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') END AS \"Prochain\", coalesce(error, array_to_string(causes, ', ')) AS \"Erreur ou cause\"\nFROM job_health\nORDER BY array_position(ARRAY['failed', 'late', 'upstream', 'paused', 'never', 'ok'], state), position"
         }
       ],
       "description": "Les tâches à problème d'abord.",
@@ -369,6 +369,10 @@
                       "pas encore passée": {
                         "color": "#8e8e8e",
                         "index": 4
+                      },
+                      "en pause": {
+                        "color": "#5794f2",
+                        "index": 5
                       }
                     }
                   }

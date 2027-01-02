@@ -62,6 +62,7 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
             "005_punctuality.sql",
             "006_position_errors.sql",
             "007_jobs.sql",
+            "008_job_orders.sql",
         ]
         assert await db.migrate(pool) == []
 
@@ -104,10 +105,11 @@ def test_migrate_applies_once_and_is_idempotent(pg_url, tmp_path):
         (tmp_path / "005_punctuality.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "006_position_errors.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
         (tmp_path / "007_jobs.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
-        (tmp_path / "008_extra.sql").write_text(
+        (tmp_path / "008_job_orders.sql").write_text("-- déjà appliquée\n", encoding="utf-8")
+        (tmp_path / "009_extra.sql").write_text(
             "CREATE TABLE extra_check (id int PRIMARY KEY);\n", encoding="utf-8"
         )
-        assert await db.migrate(pool, migrations_dir=tmp_path) == ["008_extra.sql"]
+        assert await db.migrate(pool, migrations_dir=tmp_path) == ["009_extra.sql"]
         assert await db.migrate(pool, migrations_dir=tmp_path) == []
 
     run_with_pool(pg_url, scenario, migrate=False)
@@ -143,6 +145,7 @@ def test_migrate_002_on_existing_001_database_with_data(pg_url, tmp_path):
             "005_punctuality.sql",
             "006_position_errors.sql",
             "007_jobs.sql",
+            "008_job_orders.sql",
         ]
         assert await db.migrate(pool) == []
 
