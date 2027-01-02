@@ -901,20 +901,14 @@ export function hit(map, point, around = 0) {
   return null;
 }
 
-export function selectStop(map, id) {
+/** Entoure un arrêt ; plusieurs points s'il est réparti en plusieurs endroits. */
+export function selectStop(map, ids) {
   const source = map.getSource('stop-selected');
   if (!source) return;
-  if (!id) {
-    source.setData(EMPTY_FC);
-    return;
-  }
-  const coords = states.get(map)?.stopCoords.get(id);
-  if (!coords) {
-    source.setData(EMPTY_FC);
-    return;
-  }
+  const known = states.get(map)?.stopCoords;
   source.setData({
     type: 'FeatureCollection',
-    features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: coords }, properties: { id } }],
+    features: ids.filter((id) => known?.has(id)).map((id) => (
+      { type: 'Feature', geometry: { type: 'Point', coordinates: known.get(id) }, properties: { id } })),
   });
 }

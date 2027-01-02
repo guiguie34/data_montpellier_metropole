@@ -258,9 +258,33 @@ export function untrackedText(departures, lines) {
   return `Pas de suivi en direct pour ${names.length > 1 ? 'les lignes' : 'la ligne'} ${list} : ce sont les horaires prévus.`;
 }
 
-/** Fiche d'un arrêt : événements proches, filtre par ligne, puis une ligne par destination. */
-export function stopBlocks(data, lines, stopLines, onSelectLine) {
-  const { rows, others } = directions(data);
+/** Départs et quais d'un seul endroit ; `also` : passages suivants d'un même véhicule, ailleurs dans l'arrêt. */
+export function atPlace({ departures, platforms }, { quays }) {
+  const here = ({ stop }) => quays.includes(stop);
+  return {
+    departures: departures
+      .flatMap(({ also, ...first }) => [first, ...(also ?? []).map((later) => ({ ...first, ...later }))])
+      .filter((d) => here(d) && d.time >= today.now())
+      .sort((a, b) => a.time - b.time),
+    platforms: platforms.filter(here),
+  };
+}
+
+const placeHead = ({ lines: served, away }, lines) => el('h3', {},
+  away != null && el('span', {}, away < 1 ? 'Arrêt choisi' : `À ${Math.round(away / 10) * 10} m`),
+  ...served.map((id) => badge(lines.get(id))));
+
+/**
+ * Fiche d'un arrêt : événements proches, filtre par ligne, puis une ligne par destination.
+ * `places` : endroits de l'arrêt dont les lignes diffèrent, dans l'ordre voulu ; chacun a ses départs.
+ */
+export function stopBlocks(data, lines, stopLines, onSelectLine, places = []) {
+  const groups = places.length
+    ? places.map((place, i) => {
+      const { rows, others } = directions(atPlace(data, place));
+      return { place, rows: rows.map((row) => ({ ...row, key: `${row.key} ${i}` })), others };
+    })
+    : [directions(data)];
   const body = el('div', { className: 'directions' });
   const choices = stopLines.length > 1 ? [null, ...stopLines] : [];
   const buttons = choices.map((id) => {
@@ -272,11 +296,18 @@ export function stopBlocks(data, lines, stopLines, onSelectLine) {
   function show(only) {
     today.line = only;
     buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(choices[i] === only)));
-    const kept = rows.filter((row) => !only || row.line === only);
-    const quays = others.filter((p) => !only || p.line === only);
-    const untracked = untrackedText(kept.flatMap((row) => row.departures), lines);
+    const shown = groups.filter(({ place }) => !only || !place || place.lines.includes(only));
+    const wanted = ({ line }) => !only || line === only;
+    const untracked = untrackedText(shown.flatMap(({ rows }) => rows.filter(wanted)).flatMap((row) => row.departures), lines);
     body.replaceChildren(...[
       untracked && el('p', { className: 'sub untracked' }, untracked),
+      ...shown.flatMap((group) => groupBlocks(group, wanted)),
+    ].filter(Boolean));
+  }
+  function groupBlocks({ place, rows, others }, wanted) {
+    const kept = rows.filter(wanted);
+    const quays = others.filter(wanted);
+    const blocks = [
       ...kept.map((row) => directionRow(row, lines.get(row.line), onSelectLine)),
       !kept.length && note('Aucun départ annoncé prochainement.'),
       quays.length > 0 && el('div', { className: 'model' }, kept.length ? 'Autres quais' : 'Affluence estimée sur les quais',
@@ -284,7 +315,8 @@ export function stopBlocks(data, lines, stopLines, onSelectLine) {
           const line = lines.get(p.line);
           return platformRow('autres', p, line, badge(line), el('span', { className: 'label' }, p.headsign));
         })),
-    ].filter(Boolean));
+    ];
+    return place ? [el('section', { className: 'place' }, placeHead(place, lines), ...blocks)] : blocks;
   }
   show(choices.includes(today.line) ? today.line : null);
   return [

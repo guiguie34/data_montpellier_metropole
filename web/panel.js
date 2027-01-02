@@ -621,8 +621,16 @@ export function renderVehicleSheet({
   return blocks;
 }
 
+/** Endroits d'un arrêt, celui touché sur la carte en premier, puis les autres du plus proche au plus loin. */
+export function splitPlaces(places, spot) {
+  if (!places || !spot) return places ?? [];
+  const away = ({ lat, lon }) =>
+    Math.hypot((lon - spot.lon) * Math.cos((lat * Math.PI) / 180), lat - spot.lat) * 111_195;
+  return places.map((place) => ({ ...place, away: away(place) })).sort((a, b) => a.away - b.away);
+}
+
 /** Fiche d'un arrêt : nom, événements, puis les prochains départs par destination. */
-export function renderStopSheet({ stop, lines, data, error, onSelectLine, onClose }) {
+export function renderStopSheet({ stop, spot, lines, data, error, onSelectLine, onClose }) {
   if (!stop) {
     return [
       el('div', { className: 'sheet-head' }, el('h2', {}, 'Arrêt'), closeButton(onClose)),
@@ -631,7 +639,7 @@ export function renderStopSheet({ stop, lines, data, error, onSelectLine, onClos
   }
   const header = el('div', { className: 'sheet-head' }, el('h2', {}, stop.name), closeButton(onClose));
   if (error) return [header, note('Prochains départs indisponibles pour le moment.')];
-  return [header, ...stopBlocks(data, lines, stop.lines, onSelectLine),
+  return [header, ...stopBlocks(data, lines, stop.lines, onSelectLine, splitPlaces(stop.places, spot)),
     pageLink(`arret/${encodeURIComponent(stop.id)}/`, 'Tous les horaires de cet arrêt')];
 }
 

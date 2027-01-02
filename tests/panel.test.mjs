@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  accuracyErrorText, accuracyPath, accuracyStats, originOf, renderVehicleSheet,
+  accuracyErrorText, accuracyPath, accuracyStats, originOf, renderVehicleSheet, splitPlaces,
 } from '../web/panel.js';
 
 function fakeNode(tag) {
@@ -187,4 +187,11 @@ test('le parcours replie les arrêts lointains mais garde le terminus', () => {
     assert.equal(sheet(1).find((b) => b.className === 'route').children.length, 1);
     assert.match(sheet(0).find((b) => b.className === 'sub').text, /Fin de parcours/);
   });
+});
+
+test('l’endroit touché vient en premier, les autres du plus proche au plus loin', () => {
+  const places = [{ lat: 43.6, lon: 3.88, lines: ['2'] }, { lat: 43.602, lon: 3.88, lines: ['13'] }, { lat: 43.601, lon: 3.88, lines: ['15'] }];
+  assert.deepEqual(splitPlaces(places, places[1]).map((p) => [p.lines[0], Math.round(p.away / 10) * 10]), [['13', 0], ['15', 110], ['2', 220]]);
+  assert.deepEqual(splitPlaces(places, undefined), places);
+  assert.deepEqual(splitPlaces(undefined, undefined), []);
 });

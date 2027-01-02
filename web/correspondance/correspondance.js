@@ -16,10 +16,10 @@ import {
   parseDeparture,
 } from '../ponctualite/format.js';
 import {
-  CHANGE_M,
   MIN_CASES,
   casesOf,
   chance,
+  changeMinutes,
   countByMargin,
   dayByDay,
   estimate,
@@ -47,7 +47,7 @@ const state = {
   stations: [],
   hubs: [],
   station: null,
-  near: [], // arrêts voisins : [{ stop, change }]
+  near: [], // arrêts voisins
   payloads: new Map(), // id d'arrêt -> ponctualité
   dayType: null,
   from: null, // { line, next }
@@ -86,7 +86,15 @@ function seriesAt(stopId) {
 const matches = (choice) => (s) => s.line === choice.line && s.next === choice.next;
 const firstSeries = () => (state.from && seriesAt(state.station.id).find(matches(state.from))) || null;
 const secondSeries = () => (state.to && seriesAt(state.to.stop).find(matches(state.to))) || null;
-const changeTo = (stopId) => state.near.find((n) => n.stop.id === stopId)?.change ?? CHANGE_M;
+const changeTo = (series) => {
+  const stop = [state.station, ...state.near].find((s) => s.id === series.stop);
+  return changeMinutes(state.station, state.from?.line, stop, series.line);
+};
+/** Où se prend le second : rien à dire quand il passe au même endroit. */
+const walkText = (stopId, change) => [
+  stopId !== state.station.id && `à ${nameOf(stopId)}`,
+  (stopId !== state.station.id || change > 1) && `${change} min à pied`,
+].filter(Boolean).join(', ');
 
 async function load(stop) {
   const response = await fetch(`/api/punctuality/${encodeURIComponent(stop.id)}`);
@@ -107,7 +115,7 @@ async function loadStation() {
     }
     return false;
   }
-  await Promise.allSettled(state.near.map((n) => load(n.stop)));
+  await Promise.allSettled(state.near.map(load));
   if (turn !== latest) return false;
   showStatus('');
   const payload = state.payloads.get(station.id);
@@ -210,18 +218,19 @@ const panels = {
     }));
   },
   to: () => {
-    const groups = [{ stop: state.station, change: 0 }, ...state.near].map(({ stop, change }) => {
+    const groups = [state.station, ...state.near].flatMap((stop) => {
       const series = seriesAt(stop.id).filter((s) => s.line !== state.from?.line
         // Une ligne déjà présente sur place ne se reprend pas à l'arrêt voisin.
         && (stop === state.station || !state.station.lines.includes(s.line)));
-      if (!series.length) return null;
-      return el('div', { className: 'groupe' },
-        el('h3', { textContent: change ? `${stop.name}, à ${change} min à pied` : 'Au même arrêt' }),
-        ...series.map((s) => option(s, Boolean(state.to?.stop === s.stop && matches(state.to)(s)), () => {
+      const times = [...new Set(series.map(changeTo))].sort((a, b) => a - b);
+      return times.map((change) => el('div', { className: 'groupe' },
+        el('h3', { textContent: (stop === state.station ? 'Au même arrêt' : stop.name)
+          + (stop !== state.station || change > 1 ? `, à ${change} min à pied` : '') }),
+        ...series.filter((s) => changeTo(s) === change).map((s) => option(s, Boolean(state.to?.stop === s.stop && matches(state.to)(s)), () => {
           Object.assign(state, { to: { stop: s.stop, line: s.line, next: s.next }, editing: null, margin: null });
           commit({ step: true });
-        })));
-    }).filter(Boolean);
+        }))));
+    });
     return groups.length ? groups : [el('p', { textContent: 'Aucune autre ligne mesurée ici ni tout près.' })];
   },
 };
@@ -230,12 +239,11 @@ function renderSteps() {
   const open = openStep();
   const first = firstSeries();
   const second = secondSeries();
-  const described = (s) => s && [badge(s.line), el('span', {}, s.label,
-    s.stop !== state.station.id && el('small', { textContent: `à ${nameOf(s.stop)}, ${changeTo(s.stop)} min à pied` }))];
+  const described = (s, walk = '') => s && [badge(s.line), el('span', {}, s.label, walk && el('small', { textContent: walk }))];
   const steps = [
     ['stop', 'Tu changes à', state.station && [el('span', { textContent: state.station.name })], true],
     ['from', 'Tu arrives avec', described(first), ready()],
-    ['to', 'Tu repars avec', described(second), ready() && Boolean(first)],
+    ['to', 'Tu repars avec', described(second, second && walkText(second.stop, changeTo(second))), ready() && Boolean(first)],
   ];
   $('etapes').replaceChildren(...steps.map(([id, label, value, enabled]) => {
     const expanded = open === id;
@@ -335,7 +343,7 @@ function renderResult(found) {
   box.hidden = !found;
   if (!found) return;
   const { first, second } = found;
-  const change = changeTo(second.stop);
+  const change = changeTo(second);
   const index = state.minute === null
     ? nextDepartureIndex(first.parsed, Math.floor(serviceMinute(Date.now())))
     : nearestDepartureIndex(first.parsed, state.minute);
@@ -458,7 +466,7 @@ function readAddress() {
     editing: null,
   });
   // Un arrêt voisin imposé par l'adresse peut manquer, même si l'arrêt lui-même est déjà chargé.
-  if (station && (!ready() || state.near.some((n) => !state.payloads.has(n.stop.id)))) follow(loadStation());
+  if (station && (!ready() || state.near.some((s) => !state.payloads.has(s.id)))) follow(loadStation());
   else render();
 }
 
@@ -468,7 +476,7 @@ function findHubs() {
   const taken = new Set();
   return state.stations.filter((s) => s.tram)
     .map((stop) => {
-      const near = nearbyStops(stop, state.stations).map((n) => n.stop);
+      const near = nearbyStops(stop, state.stations);
       return { stop, near, trams: new Set([stop, ...near].flatMap((s) => s.lines).filter(isTram)).size, own: stop.lines.filter(isTram).length };
     })
     .filter((h) => h.own > 1)

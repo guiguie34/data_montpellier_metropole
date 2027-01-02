@@ -67,6 +67,14 @@ small.planned { color: var(--muted); }
 .choice[aria-pressed="true"] .badge { box-shadow: 0 0 0 2px var(--surface, #0c121e), 0 0 0 4px var(--text); }
 .choice:first-child { padding: 0 10px; }
 .choice:first-child[aria-pressed="true"] { font-weight: 680; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+.place { margin: 14px -8px 0; padding: 0 12px 4px; border: 1px solid color-mix(in srgb, var(--text) 22%, transparent); border-radius: 12px; }
+.place h3 {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 -12px; padding: 8px 12px;
+  border-radius: 11px 11px 0 0; background: color-mix(in srgb, var(--text) 10%, transparent); font-size: 14px; font-weight: 650;
+}
+.place h3 span:not(.badge) { margin-right: auto; padding-right: 8px; }
+.place h3 .badge { min-width: 24px; height: 22px; padding: 0 5px; font-size: 12px; }
+.place h3 + .direction { border-top: 0; }
 .explained.direction { margin: 0; border-top: 1px solid var(--border); }
 .direction > summary { min-height: 56px; padding: 6px 0; }
 .direction > summary .badge { padding: 0 4px; } /* « 2 » et « 13 » prennent la même largeur */

@@ -307,8 +307,13 @@ def _compute_live_payloads(
         departures_map = {}
         silent = planned.silent_calls(updates, network, now)
         for station in network.stations.values():
-            deps = realtime.departures(station, updates, network, now, limit=30)
-            deps = planned.complete(deps, station, silent, network, limit=30)
+            deps = realtime.by_place(
+                station,
+                lambda place: planned.complete(
+                    realtime.departures(place, updates, network, now, limit=30), place, silent, network, limit=30
+                ),
+                limit=30,
+            )
             stop_ids = set(station.stop_ids)
             for dep in deps:
                 dep["crowding"] = crowding.on_arrival(dep["trip"], network, stop_ids)
