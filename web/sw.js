@@ -18,7 +18,7 @@ const SHELL = [
   'elastique/elastique.js', 'elastique/draw.js', 'elastique/journeys.js',
   'elastique/sheet.js', 'elastique/tracks.js',
   'ponctualite/ponctualite.js', 'ponctualite/format.js', 'ponctualite/canvas.js',
-  'ponctualite/dom.js', 'ponctualite/attente.js',
+  'ponctualite/dom.js', 'ponctualite/attente.js', 'ponctualite/correspondance.js',
   'vendor/maplibre/maplibre-gl.mjs', 'vendor/maplibre/maplibre-gl-worker.mjs',
   'vendor/maplibre/maplibre-gl.css',
 ];

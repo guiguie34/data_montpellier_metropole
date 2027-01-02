@@ -4,6 +4,7 @@ import { serviceHour } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
 import { renderWait } from './attente.js';
 import { createRenderer } from './canvas.js';
+import { renderConnection } from './correspondance.js';
 import { el } from './dom.js';
 import {
   DAY_TYPES,
@@ -40,6 +41,8 @@ const state = {
   departures: [],
   index: 0,
   observed: null, // jour touché dans le nuage ; par défaut, le dernier relevé
+  second: { key: null, margin: null }, // ligne suivante du simulateur de correspondance
+  others: [], // autres lignes de l'arrêt ce type de jour
   searchActive: 0,
   searchMatches: [],
   controller: null,
@@ -277,6 +280,7 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   const dates = dep.dates ?? [];
   const observed = dates.includes(state.observed) ? state.observed : dates.reduce((a, b) => (b > a ? b : a), '');
   renderWait($('attente'), { departures: state.departures, index: state.index, iso: observed, color, noun: vehicleNoun() });
+  showConnection();
   renderer.update(
     {
       departures: state.departures,
@@ -287,6 +291,26 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
     },
     { reset: resetCloud },
   );
+}
+
+function showConnection() {
+  const lineOf = (id) => ({ name: state.lines.get(id)?.name ?? id, color: lineTone(state.lines.get(id)) });
+  renderConnection($('correspondance'), {
+    first: { departures: state.departures, ...lineOf(state.lineId) },
+    index: state.index,
+    series: state.others,
+    nameOf: stationName,
+    lineOf,
+    noun: vehicleNoun(),
+    choice: state.second,
+    choose: (choice) => {
+      const focused = [...$('correspondance').querySelectorAll('button')].indexOf(document.activeElement);
+      state.second = choice;
+      showConnection();
+      // Le bloc est redessiné : sans cela, le clavier perdrait sa place.
+      if (focused >= 0) $('correspondance').querySelectorAll('button')[focused]?.focus({ preventScroll: true });
+    },
+  });
 }
 
 function applySelection(targetMinute, { resetCloud = false } = {}) {
@@ -306,6 +330,9 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
   const dates = state.payload?.dates ?? [];
   state.termini = chosen?.termini ?? [];
   state.departures = (chosen?.departures ?? []).map((raw) => parseDeparture(raw, dates));
+  state.others = series.filter((s) => s.line !== state.lineId)
+    .map((s) => ({ ...s, parsed: s.departures.map((raw) => parseDeparture(raw, dates)) }))
+    .filter((s) => s.parsed.some((d) => d.hasStats));
   if (!state.departures.length) {
     setContentVisible(false);
     showStatus('Aucun départ disponible pour cette direction.');

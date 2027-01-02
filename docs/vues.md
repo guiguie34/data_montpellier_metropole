@@ -121,6 +121,10 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   sens donne le retard moyen et l'attente en plus pour qui arrive au hasard (somme des carrés des écarts, divisée par
   deux fois leur somme). Le bloc n'apparaît que si les passages sont espacés de 15 min au plus ; si le départ d'avant
   n'a pas été relevé, il le dit au lieu d'annoncer un trou.
+- **Correspondance** (`web/ponctualite/correspondance.js`) : le départ choisi sert de premier trajet, et l'on prend une
+  autre ligne au même arrêt. Le simulateur croise les passages relevés les mêmes jours. Un changement est tenu s'il
+  reste 1 min ; « sauvé » veut dire que le premier arrivait trop tard, mais que le second était en retard lui aussi. La
+  part sur 100 réunit tous les changements de même marge prévue, à partir de 30 cas.
 - **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
   dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
   ```sql
