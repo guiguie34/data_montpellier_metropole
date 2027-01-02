@@ -7,7 +7,7 @@ const MUTED = '#a9c2bd';
 const CLOUD_MIN_M = -5; // un bus passe parfois bien avant l'heure
 const CLOUD_SPAN_M = 16; // -5 min à +11 min
 const DAY_START_M = 270; // 4 h 30
-const DAY_END_M = 1530; // 1 h 30
+const DAY_END_M = 1530; // 1 h 30, plus tard si des départs suivent (nuits de vendredi et samedi)
 const MIN_STEM_PX = 5;
 
 function setupCanvas(canvas) {
@@ -44,7 +44,8 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
   let lastTime = 0;
 
   const cloudX = (width, offsetMin) => 16 + ((width - 32) * (offsetMin - CLOUD_MIN_M)) / CLOUD_SPAN_M;
-  const dayX = (width, minute) => 10 + ((width - 20) * (minute - DAY_START_M)) / (DAY_END_M - DAY_START_M);
+  const dayEnd = () => Math.max(DAY_END_M, (state.departures.at(-1)?.minute ?? 0) + 10);
+  const dayX = (width, minute) => 10 + ((width - 20) * (minute - DAY_START_M)) / (dayEnd() - DAY_START_M);
 
   function computeTargets(dep, width, height) {
     const y0 = Math.round(height * 0.48);
@@ -113,7 +114,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
     ctx.textAlign = 'right';
     ctx.fillText('prévu', xPlanned - 8, 20);
 
-    // Plage tôt -> tard (centiles 10/90 dès 10 jours, min/max réels de 3 à 9 jours)
+    // Plage tôt -> tard (centiles 10/90 dès 10 jours, min/max réels de 1 à 9 jours)
     const xLow = cloudX(width, Math.max(CLOUD_MIN_M, info.rangeLowMin));
     const xHigh = cloudX(width, Math.min(CLOUD_MIN_M + CLOUD_SPAN_M, info.rangeHighMin));
     ctx.fillStyle = '#f3f1d612';
@@ -195,7 +196,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
 
     ctx.fillStyle = MUTED;
     const step = width > 450 ? 2 : 4;
-    for (let hour = 6; hour <= 24; hour += step) {
+    for (let hour = 6; hour * 60 <= Math.max(24 * 60, dayEnd() - 15); hour += step) {
       ctx.fillText(`${hour % 24} h`, dayX(width, hour * 60), height - 9);
     }
 
@@ -219,7 +220,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
         ctx.lineTo(x, top - pad);
         ctx.stroke();
       } else {
-        // Départ sans assez de jours : simple repère discret sur la ligne d'horaire prévu.
+        // Départ jamais observé : simple repère discret sur la ligne d'horaire prévu.
         ctx.strokeStyle = selected ? INK : MUTED;
         ctx.globalAlpha = selected ? 0.95 : 0.4;
         ctx.lineWidth = selected ? 3 : Math.max(1.2, baseWidth);
@@ -302,7 +303,7 @@ export function createRenderer({ cloudCanvas, dayCanvas, isVisible, reducedMotio
   function minuteFromDayPointer(clientX) {
     const rect = dayCanvas.getBoundingClientRect();
     if (rect.width <= 20) return DAY_START_M;
-    return DAY_START_M + ((clientX - rect.left - 10) / (rect.width - 20)) * (DAY_END_M - DAY_START_M);
+    return DAY_START_M + ((clientX - rect.left - 10) / (rect.width - 20)) * (dayEnd() - DAY_START_M);
   }
 
   return {

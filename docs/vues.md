@@ -113,15 +113,18 @@ Adresse directe : `/elastique/?de=Mosson&h=23&trams&attente`.
   d'abord l'heure prévue (`planned_at`) depuis le GTFS, jusqu'à 30 jours en arrière. Une course dont tous les passages
   tombent à la seconde de l'horaire n'est pas suivie en réalité (lignes 21, 22, 30, 36, 44, 46 et 47) : elle est
   laissée de côté, sinon ces bus paraîtraient toujours à l'heure.
-- **Affichage** : sous 3 jours observés, seul l'horaire prévu est affiché (aucun nuage ni médiane) ; entre
-  3 et 9 jours, les bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 »
-  (10e et 90e centiles), toujours arrondi vers le bas à la minute. Pour le type du jour courant, les
+- **Affichage** : un départ jamais observé n'a que son horaire prévu (aucun nuage ni médiane) ; entre 1 et 9 jours, les
+  bornes réelles (min et max) ; à partir de 10 jours, le conseil « 9 jours sur 10 » (10e et 90e centiles). L'heure
+  conseillée est arrondie vers le bas à la minute et ne dépasse jamais l'heure prévue : un tram souvent en retard
+  peut passer à l'heure. Sous 3 jours, la table n'a pas de résumé : l'API le calcule depuis les retards gardés. Pour le type du jour courant, les
   départs affichés sont ceux de l'horaire publié (`timetable` et `tram_schedule`), chacun avec son historique s'il existe.
 - **Attente réelle** (`web/ponctualite/attente.js`) : un retard ne se sent pas si le véhicule d'avant a le même. Pour
   un départ et un jour relevé, le bloc compare l'écart avec le véhicule passé juste avant à l'écart prévu. Le bilan du
   sens donne le retard moyen et l'attente en plus pour qui arrive au hasard (somme des carrés des écarts, divisée par
-  deux fois leur somme). Le bloc n'apparaît que si les passages sont espacés de 15 min au plus ; si le départ d'avant
-  n'a pas été relevé, il le dit au lieu d'annoncer un trou.
+  deux fois leur somme). Si le départ d'avant n'a pas été relevé, il le dit au lieu d'annoncer un trou. Quand les
+  passages sont espacés de plus de 15 min, on vise un horaire : le bloc ne donne que l'avance ou le retard du jour choisi.
+- **Nuit** : les trams circulent jusque vers 2 h 50 les nuits de vendredi et de samedi. Ils comptent pour la veille, le
+  jour de service changeant à 5 h. La bande de la journée s'allonge jusqu'au dernier départ.
 - **Exclure un jour anormal** (grève, panne générale…) : le 1er mai de chaque année est exclu d'office
   dans le code ; pour tout autre jour, ajouter une ligne dans `excluded_days` :
   ```sql
