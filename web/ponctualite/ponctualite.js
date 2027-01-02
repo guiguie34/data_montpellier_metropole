@@ -1,4 +1,4 @@
-// Page « Ponctualité » : horaires habituels réels des trams et du Bustram par arrêt et type de jour.
+// Page « Ponctualité » : horaires habituels réels des trams et des bus par arrêt et type de jour.
 
 import { serviceHour } from '../clock.js';
 import { askedStop, pageShown, recall, remember, setStop, whenVisible } from '../nav.js';
@@ -21,13 +21,14 @@ import {
 } from './format.js';
 
 const $ = (id) => document.getElementById(id);
+const SEARCH_BADGES = 5; // au-delà, seulement le nombre de lignes restantes
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const kept = recall();
 
 const state = {
   lines: new Map(), // id -> line
   names: new Map(), // id d'arrêt -> nom
-  stations: [], // arrêts tram / bustram triés
+  stations: [], // arrêts, ceux du tram d'abord
   station: null,
   payload: null, // réponse de /api/punctuality/{station_id}
   dayType: null,
@@ -106,16 +107,17 @@ function renderSearch() {
   const matches = state.stations
     .filter((s) => !query || s.key.includes(query))
     .sort((a, b) => Number(b.key.startsWith(query)) - Number(a.key.startsWith(query))
-      || a.name.localeCompare(b.name, 'fr'))
+      || Number(b.tram) - Number(a.tram) || a.name.localeCompare(b.name, 'fr'))
     .slice(0, 40);
   state.searchMatches = matches;
   state.searchActive = 0;
 
   if (!matches.length) {
-    $('liste').replaceChildren(el('li', { className: 'vide', textContent: 'Aucun arrêt de tram trouvé' }));
+    $('liste').replaceChildren(el('li', { className: 'vide', textContent: 'Aucun arrêt trouvé' }));
   } else {
     $('liste').replaceChildren(...matches.map((station, idx) => {
-      const badges = el('span', { className: 'badges' }, ...station.tramLines.map(makeBadge));
+      const badges = el('span', { className: 'badges' }, ...station.lines.slice(0, SEARCH_BADGES).map(makeBadge),
+        station.lines.length > SEARCH_BADGES && `+${station.lines.length - SEARCH_BADGES}`);
       const item = el('li', { role: 'option' }, el('span', { textContent: station.name }), badges);
       item.dataset.id = station.id;
       item.setAttribute('aria-selected', String(idx === 0));
@@ -244,7 +246,7 @@ function renderDeparture(nextIndex, { resetCloud = false } = {}) {
   $('terminus').hidden = state.termini.length < 2;
   $('terminus').textContent = dep.terminus === null
     ? 'Terminus inconnu'
-    : `Ce tram va jusqu’à ${stationName(state.termini[dep.terminus])}`;
+    : `Ce ${state.lines.get(state.lineId)?.mode === 'tram' ? 'tram' : 'bus'} va jusqu’à ${stationName(state.termini[dep.terminus])}`;
   if (info.trueTime !== null) {
     $('vrai').textContent = info.trueTime;
     $('vrai').hidden = false;
@@ -294,7 +296,9 @@ function applySelection(targetMinute, { resetCloud = false } = {}) {
   if (!series.length) {
     state.departures = [];
     setContentVisible(false);
-    showStatus('Aucun départ enregistré pour cet arrêt sur ce type de jour.');
+    showStatus(Object.keys(state.payload?.types ?? {}).length
+      ? 'Aucun départ enregistré pour cet arrêt sur ce type de jour.'
+      : 'La TaM ne publie pas l’heure de passage réelle des bus à cet arrêt.');
     return;
   }
 
@@ -432,8 +436,14 @@ function wireEvents() {
   // Infobulle d'un grain sur le nuage (vrai jour observé, sans innerHTML)
   const cloud = $('nuage');
   const tip = $('b');
-  cloud.addEventListener('pointermove', (event) => {
-    const hit = renderer.hitTest(event.clientX, event.clientY);
+  const hideTip = () => {
+    renderer.update({ hoverIndex: null });
+    tip.hidden = true;
+  };
+  const showTip = (event) => {
+    // Le doigt est moins précis que la souris : il vise un grain de plus loin.
+    const reach = event.pointerType === 'mouse' ? 15 : 28;
+    const hit = renderer.hitTest(event.clientX, event.clientY, reach);
     renderer.update({ hoverIndex: hit ? hit.index : null });
     if (!hit) {
       tip.hidden = true;
@@ -452,10 +462,15 @@ function wireEvents() {
     const top = Math.max(0, hit.point.y - tip.offsetHeight - 12);
     tip.style.left = `${left}px`;
     tip.style.top = `${top}px`;
+  };
+  cloud.addEventListener('pointerdown', showTip);
+  cloud.addEventListener('pointermove', showTip);
+  // Sur un écran tactile, le doigt « quitte » le nuage dès qu'il se lève : l'infobulle reste jusqu'au toucher suivant.
+  cloud.addEventListener('pointerleave', (event) => {
+    if (event.pointerType === 'mouse') hideTip();
   });
-  cloud.addEventListener('pointerleave', () => {
-    renderer.update({ hoverIndex: null });
-    tip.hidden = true;
+  document.addEventListener('pointerdown', (event) => {
+    if (event.target !== cloud && !tip.hidden) hideTip();
   });
 
   // Glisser et clavier sur la bande de la journée
@@ -529,13 +544,14 @@ async function boot() {
         id: stop.id,
         name: stop.name,
         key: normalizeSearch(stop.name),
-        tramLines: stop.lines.filter((id) => tramIds.has(id)),
+        lines: [...stop.lines].sort((a, b) => Number(tramIds.has(b)) - Number(tramIds.has(a))),
+        tram: stop.lines.some((id) => tramIds.has(id)),
       }))
-      .filter((stop) => stop.tramLines.length > 0)
-      .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+      .filter((stop) => stop.lines.length > 0)
+      .sort((a, b) => Number(b.tram) - Number(a.tram) || a.name.localeCompare(b.name, 'fr'));
 
     if (!state.stations.length) {
-      showStatus('Aucun arrêt de tram disponible.', { error: true });
+      showStatus('Aucun arrêt disponible.', { error: true });
       return;
     }
 

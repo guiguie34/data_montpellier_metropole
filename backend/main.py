@@ -219,7 +219,6 @@ def create_app(
         app.state.doc_locks = defaultdict(asyncio.Lock)
         app.state.station_ids = None  # (monotonic, set[str], dict[str, int])
         app.state.holidays = _school_holidays() if holidays is None else holidays
-        app.state.schedule_parsed = None  # (etag, dict)
         app.state.site = None  # (etags, pages.Site)
         app.state.site_lock = asyncio.Lock()
         app.state.punctuality_cache = OrderedDict()  # {station_id: (date, Document)}
@@ -354,18 +353,6 @@ def create_app(
         info = await _network_index(state)
         return None if info is None else info[0]
 
-    async def get_tram_schedule(state) -> dict | None:
-        doc = await get_document(state, "tram_schedule")
-        cached = state.schedule_parsed
-        if cached is not None and cached[0] == doc.etag:
-            return cached[1]
-        try:
-            parsed = json.loads(doc.body)
-        except ValueError:
-            return None
-        state.schedule_parsed = (doc.etag, parsed)
-        return parsed
-
     async def get_punctuality_document(
         state, station_id: str, line_order: dict[str, int]
     ) -> Document:
@@ -398,9 +385,17 @@ def create_app(
 
             today_schedule = None
             try:
-                sched = await get_tram_schedule(state)
-                if sched and sched.get("date") == today.isoformat():
-                    today_schedule = sched.get("stations", {}).get(station_id)
+                site = await get_site(state)
+                if site.day == today:
+                    # Une ligne de bus sans aucun passage mesuré ici n'est pas suivie par la TaM.
+                    measured = {row["line_id"] for row in rows}
+                    today_schedule = [
+                        series
+                        for series in site.schedule.get(station_id, [])
+                        if series[0] in measured
+                        or not (line := site.lines.get(series[0]))
+                        or not pages.is_bus(line)
+                    ]
             except HTTPException:
                 pass
 

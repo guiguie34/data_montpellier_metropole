@@ -673,6 +673,70 @@ async def load_tram_line_ids(pool: asyncpg.Pool, *, timeout: float = 30.0) -> li
     return [row["id"] for row in rows]
 
 
+async def load_line_ids(pool: asyncpg.Pool, *, timeout: float = 30.0) -> list[str]:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT id FROM lines ORDER BY id", timeout=timeout)
+    return [row["id"] for row in rows]
+
+
+async def load_unplanned_trips(
+    pool: asyncpg.Pool, since: date, until: date, *, timeout: float = 60.0
+) -> list[tuple[date, str]]:
+    """Courses ayant des passages sans heure prévue, de `since` inclus à `until` exclu."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT DISTINCT service_day, trip_id FROM passages
+            WHERE service_day >= $1 AND service_day < $2
+              AND planned_at IS NULL AND NOT skipped AND estimated_at IS NOT NULL
+            """,
+            since,
+            until,
+            timeout=timeout,
+        )
+    return [tuple(row) for row in rows]
+
+
+async def load_unplanned_passages(
+    pool: asyncpg.Pool, day: date, *, timeout: float = 60.0
+) -> list[tuple[str, str, datetime]]:
+    """Passages sans heure prévue : la TaM ne donne pas le retard des bus de banlieue."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT trip_id, stop_id, estimated_at FROM passages
+            WHERE service_day = $1 AND planned_at IS NULL AND NOT skipped AND estimated_at IS NOT NULL
+            """,
+            day,
+            timeout=timeout,
+        )
+    return [tuple(row) for row in rows]
+
+
+async def fill_planned(pool: asyncpg.Pool, rows: list[tuple], *, timeout: float = 60.0) -> None:
+    """Complète les heures prévues manquantes : (jour, course, arrêt, heure prévue)."""
+    if not rows:
+        return
+    days, trips, stops, planned = zip(*rows)
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE passages p SET planned_at = v.planned_at
+            FROM unnest($1::date[], $2::text[], $3::text[], $4::timestamptz[])
+              AS v(service_day, trip_id, stop_id, planned_at)
+            WHERE p.service_day = v.service_day AND p.trip_id = v.trip_id AND p.stop_id = v.stop_id
+              AND p.planned_at IS NULL AND p.service_day BETWEEN $5 AND $6
+            """,
+            days,
+            trips,
+            stops,
+            planned,
+            min(days),
+            max(days),
+            timeout=timeout,
+        )
+
+
 async def load_line_positions(
     pool: asyncpg.Pool, day: date, line_id: str, *, timeout: float = 60.0
 ) -> list[tuple]:

@@ -252,12 +252,13 @@ def stop_page(site: Site, key: str, punctuality: dict | None = None) -> str:
     ]
     if planned:
         body += [_first_and_last(site, series, known, day), _by_hour(planned)]
-    body.append(_on_time(site, stop, punctuality))
+    on_time = _on_time(site, stop, punctuality)
+    body.append(on_time)
     return document(
         f"Arrêt {stop['name']} : horaires {enumeration([f'du {k}' for k in kinds])}, prochains passages",
         f"Arrêt {stop['name']}",
         f"{capital(served)} à l’arrêt {stop['name']}, à Montpellier et alentour : prochains passages en direct, "
-        f"premier et dernier départ du jour, fréquence{'' if set(kinds) == {'bus'} else ' et ponctualité mesurée'}.",
+        f"premier et dernier départ du jour, fréquence{' et ponctualité mesurée' if on_time else ''}.",
         f"/arret/{key}/",
         "\n".join(filter(None, body)),
         '\n  <script type="module" src="/horaires/horaires.js"></script>',
