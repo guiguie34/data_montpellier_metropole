@@ -123,7 +123,7 @@ async def ensure_monitor_role(pool: asyncpg.Pool, password: str) -> None:
         await conn.execute(
             f"GRANT pg_monitor TO {MONITOR_ROLE}; "
             f"GRANT USAGE ON SCHEMA public TO {MONITOR_ROLE}; "
-            f"GRANT SELECT ON position_errors TO {MONITOR_ROLE}"
+            f"GRANT SELECT ON position_errors, job_runs, job_health TO {MONITOR_ROLE}"
         )
 
 
@@ -974,6 +974,53 @@ async def record_run(
             ok,
             error,
         )
+
+
+async def save_catalog(pool: asyncpg.Pool, catalog) -> None:
+    """Met la table `jobs` en accord avec le code, sans toucher à l'état des tâches déjà connues."""
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.executemany(
+            """
+            INSERT INTO jobs (name, position, schedule, max_age_s, after, spot)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (name) DO UPDATE SET position = EXCLUDED.position, schedule = EXCLUDED.schedule,
+              max_age_s = EXCLUDED.max_age_s, after = EXCLUDED.after, spot = EXCLUDED.spot
+            """,
+            [(job.name, i, job.schedule, job.max_age_s, list(job.after), list(job.spot)) for i, job in enumerate(catalog)],
+        )
+        await conn.execute("DELETE FROM jobs WHERE name <> ALL($1::text[])", [job.name for job in catalog])
+        # Une tâche encore sans état reprend celui de l'historique, sans attendre son prochain passage.
+        await conn.execute(
+            """
+            UPDATE jobs SET finished_at = run.finished_at, ok = run.ok, error = run.error, last_success = run.last_success,
+              duration_s = CASE WHEN run.finished_at >= run.started_at
+                THEN extract(epoch FROM run.finished_at - run.started_at) END
+            FROM (
+              SELECT DISTINCT ON (job) *, max(finished_at) FILTER (WHERE ok) OVER (PARTITION BY job) AS last_success
+              FROM job_runs WHERE finished_at IS NOT NULL AND ok IS NOT NULL ORDER BY job, started_at DESC
+            ) AS run
+            WHERE run.job = jobs.name AND jobs.finished_at IS NULL
+            """
+        )
+
+
+async def save_job_states(pool: asyncpg.Pool, states: list[tuple]) -> None:
+    """Dernier état des tâches : (nom, fin, durée ou None si rien n'a été téléchargé, réussite, erreur)."""
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            """
+            UPDATE jobs SET finished_at = $2, duration_s = coalesce($3, duration_s), ok = $4, error = $5,
+              last_success = CASE WHEN $4 THEN $2 ELSE last_success END
+            WHERE name = $1
+            """,
+            states,
+        )
+
+
+async def save_next_runs(pool: asyncpg.Pool, next_runs: dict[str, datetime]) -> None:
+    """Prochaine exécution des tâches à heure fixe."""
+    async with pool.acquire() as conn:
+        await conn.executemany("UPDATE jobs SET next_run = $2 WHERE name = $1", list(next_runs.items()))
 
 
 @asynccontextmanager
