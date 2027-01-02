@@ -14,6 +14,7 @@ from .motion import MAX_STOP_OFFSET_M, Route, match_route, orient
 
 # Deux quais de même nom sont regroupés s'ils sont à moins de cette distance.
 STATION_RADIUS_M = 400
+PLACE_RADIUS_M = 40  # quais si proches qu'on y change de ligne sans marcher
 # Un mètre d'arrondi suffit pour un bus, pas pour deux voies de tram écartées de trois mètres.
 TRACK_DIGITS = {"tram": 7, "bus": 5}
 
@@ -45,6 +46,16 @@ class Trip:
 
 
 @dataclass
+class Place:
+    """Endroit d'un arrêt où s'arrêtent certaines de ses lignes."""
+
+    lat: float
+    lon: float
+    stop_ids: list
+    line_ids: set
+
+
+@dataclass
 class Station:
     id: str
     name: str
@@ -52,6 +63,7 @@ class Station:
     lon: float
     stop_ids: list = field(default_factory=list)
     line_ids: set = field(default_factory=set)
+    places: list = field(default_factory=list)  # vide si toutes les lignes s'arrêtent au même endroit
 
 
 @dataclass
@@ -63,6 +75,15 @@ class Network:
     services: dict = field(default_factory=dict)  # {jour « AAAAMMJJ »: codes de service qui circulent}
 
     def to_json(self) -> dict:
+        def ordered(line_ids):
+            return [line.id for line in sorted((self.lines[i] for i in line_ids), key=line_sort_key)]
+
+        def places(station):
+            return [
+                {"lat": round(p.lat, 6), "lon": round(p.lon, 6), "lines": ordered(p.line_ids), "quays": p.stop_ids}
+                for p in station.places
+            ]
+
         return {
             "lines": [
                 {
@@ -83,10 +104,8 @@ class Network:
                     "name": s.name,
                     "lat": round(s.lat, 6),
                     "lon": round(s.lon, 6),
-                    "lines": [
-                        line.id
-                        for line in sorted((self.lines[i] for i in s.line_ids), key=line_sort_key)
-                    ],
+                    "lines": ordered(s.line_ids),
+                    **({"places": places(s)} if s.places else {}),
                 }
                 for s in self.stations.values()
             ],
@@ -260,7 +279,7 @@ def load_network(
         lines=lines,
         trips=trips,
         stop_names={stop_id: name for stop_id, (name, _, _) in stops.items()},
-        stations=group_stations(stops, stop_lines),
+        stations=group_stations(stops, stop_lines, {line.id for line in lines.values() if line.mode == "tram"}),
         services=dict(services),
     )
 
@@ -334,7 +353,7 @@ def parse_tracks(geojson: bytes, digits: int) -> dict:
     return dict(tracks)
 
 
-def group_stations(stops: dict, stop_lines: dict) -> dict:
+def group_stations(stops: dict, stop_lines: dict, trams: set = frozenset()) -> dict:
     """Regroupe les quais d'un même arrêt ; ignore ceux qu'aucune ligne ne dessert."""
     by_name = defaultdict(list)
     for stop_id in sorted(stops):
@@ -356,5 +375,34 @@ def group_stations(stops: dict, stop_lines: dict) -> dict:
             count = len(station.stop_ids)
             station.lat = sum(stops[s][1] for s in station.stop_ids) / count
             station.lon = sum(stops[s][2] for s in station.stop_ids) / count
+            station.places = split_places(station.stop_ids, stops, stop_lines, trams)
             stations[station.id] = station
     return stations
+
+
+def split_places(stop_ids: list, stops: dict, stop_lines: dict, trams: set) -> list:
+    """Endroits d'un arrêt dont les lignes diffèrent, tram d'abord ; vide s'il n'y en a qu'un.
+
+    Les deux sens d'une même ligne restent ensemble, même de part et d'autre d'une place.
+    """
+    groups = []
+    for stop_id in stop_ids:
+        _, lat, lon = stops[stop_id]
+        near = [g for g in groups if any(distance_m(lat, lon, *stops[other][1:]) <= PLACE_RADIUS_M for other in g)]
+        groups = [g for g in groups if g not in near] + [[*(s for g in near for s in g), stop_id]]
+    served = [(group, set().union(*(stop_lines[s] for s in group))) for group in groups]
+    places = []
+    for group, line_ids in sorted(served, key=lambda g: -len(g[1])):
+        same = next((p for p in places if line_ids <= p.line_ids), None)
+        if same:
+            same.stop_ids += group
+        else:
+            places.append(Place(0, 0, group, line_ids))
+    if len(places) < 2:
+        return []
+    for place in places:
+        # Le tram a sa station ; l'arrêt de bus d'en face ne doit pas la déplacer.
+        quays = [s for s in place.stop_ids if stop_lines[s] & trams] or place.stop_ids
+        place.lat = sum(stops[s][1] for s in quays) / len(quays)
+        place.lon = sum(stops[s][2] for s in quays) / len(quays)
+    return sorted(places, key=lambda p: (not p.line_ids & trams, -len(p.line_ids)))

@@ -67,6 +67,8 @@ small.planned { color: var(--muted); }
 .choice[aria-pressed="true"] .badge { box-shadow: 0 0 0 2px var(--surface, #0c121e), 0 0 0 4px var(--text); }
 .choice:first-child { padding: 0 10px; }
 .choice:first-child[aria-pressed="true"] { font-weight: 680; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+.place { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 18px 0 8px; font-size: 14px; font-weight: 600; }
+.place small { margin-left: auto; font-weight: 400; color: var(--muted); }
 .explained.direction { margin: 0; border-top: 1px solid var(--border); }
 .direction > summary { min-height: 56px; padding: 6px 0; }
 .direction > summary .badge { padding: 0 4px; } /* « 2 » et « 13 » prennent la même largeur */

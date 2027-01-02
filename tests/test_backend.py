@@ -9,7 +9,7 @@ from google.transit import gtfs_realtime_pb2 as pb
 
 from backend.motion import Move
 from backend import fleet, realtime
-from backend.gtfs import load_network, planned_calls
+from backend.gtfs import Place, Station, group_stations, load_network, planned_calls
 
 NOW = 1_800_000_000
 
@@ -422,3 +422,45 @@ def test_departures_name_the_real_terminus_way_and_variant():
 )
 def test_variant_is_written_in_full(headsign, expected):
     assert realtime.variant(headsign) == expected
+
+
+def test_a_station_is_split_where_its_lines_change_not_where_directions_do():
+    def quay(north, east):
+        return ("Place", 43.6 + north / 111_195, 3.88 + east / 80_527)
+
+    stops = {
+        "tramA": quay(0, 0), "tramB": quay(0, 10), "bus1": quay(0, 30),  # correspondance sur place
+        "ouestA": quay(0, -100), "ouestB": quay(20, -100),
+        "sudA": quay(-80, 0), "sudB": quay(-150, 0),  # les deux sens d'un même arrêt
+    }
+    served = {
+        "tramA": {"2"}, "tramB": {"2"}, "bus1": {"35"}, "ouestA": {"13"}, "ouestB": {"13", "15"},
+        "sudA": {"15", "16"}, "sudB": {"15", "16"},
+    }
+    (station,) = group_stations(stops, served, {"2"}).values()
+    assert [(p.line_ids, sorted(p.stop_ids)) for p in station.places] == [
+        ({"2", "35"}, ["bus1", "tramA", "tramB"]),
+        ({"13", "15"}, ["ouestA", "ouestB"]),
+        ({"15", "16"}, ["sudA", "sudB"]),
+    ]
+    assert station.places[0].lon == pytest.approx(3.88 + 5 / 80_527)  # posé sur le tram, sans compter le bus
+    only_bus = {k: v for k, v in stops.items() if k.startswith("sud")}
+    (simple,) = group_stations(only_bus, served, set()).values()
+    assert simple.places == []
+
+
+def test_a_bus_stopping_at_two_places_is_announced_at_both():
+    places = [Place(0, 0, ["a"], {"15"}), Place(0, 0, ["b"], {"15", "16"})]
+    station = Station("a", "Place", 0, 0, ["a", "b"], {"15", "16"}, places)
+    calls = {"a": [("T1", 130)], "b": [("T1", 100), ("T2", 110)]}
+
+    def departures_of(place):
+        return [{"trip": t, "stop": s, "time": at, "delay": 0} for s in place.stop_ids for t, at in calls[s]]
+
+    found = realtime.by_place(station, departures_of, limit=30)
+    assert [(d["trip"], d["stop"], d.get("also")) for d in found] == [
+        ("T1", "b", [{"stop": "a", "time": 130, "delay": 0}]),
+        ("T2", "b", None),
+    ]
+    station.places = []
+    assert len(realtime.by_place(station, departures_of, limit=30)) == 3

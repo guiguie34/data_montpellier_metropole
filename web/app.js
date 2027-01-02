@@ -36,6 +36,7 @@ const state = {
   official: new Map(), // couleurs et tracés officiels, conservés à part pour lineColors et layers
   lines: new Map(), // couleurs calculées pour l'ambiance en cours
   stops: new Map(),
+  spots: new Map(), // points de la carte : un par arrêt, ou par endroit si ses lignes sont réparties
   vehicles: new Map(),
   modes: new Set(kept.modes ?? ['tram']), // bus masqués au départ
   line: null, // ligne isolée
@@ -166,7 +167,7 @@ function bindMapEvents() {
   map.on('click', (event) => {
     const target = hit(map, event.point, 8);
     if (!target) return select(null);
-    select(target);
+    select(target.type === 'stop' ? { type: 'stop', id: state.spots.get(target.id).stop, spot: target.id } : target);
   });
   map.on('zoom', () => {
     const now = performance.now();
@@ -207,7 +208,7 @@ async function renderTip() {
   if (target.type === 'vehicle' && !place) return hover(null);
   const content = target.type === 'vehicle' ? vehicleTip(target.id) : await stopTip(target);
   if (state.hover !== target || !content) return; // la souris est partie entre-temps
-  const { lon, lat } = state.stops.get(target.id) ?? {};
+  const { lon, lat } = state.spots.get(target.id) ?? {};
   tip.setLngLat(place ?? [lon, lat]).setDOMContent(content);
   if (!tip.isOpen()) tip.addTo(map);
 }
@@ -228,7 +229,7 @@ function vehicleTip(id) {
 async function stopTip(target) {
   if (!tip.isOpen()) await new Promise((resolve) => setTimeout(resolve, HOVER_DELAY_MS));
   if (state.hover !== target) return null;
-  const stop = state.stops.get(target.id);
+  const stop = state.spots.get(target.id);
   const title = el('p', { className: 'tip-title' }, stop.name);
   // Le nom d'abord : l'estimation peut demander une seconde.
   if (!tip.isOpen()) tip.setLngLat([stop.lon, stop.lat]).setDOMContent(el('div', {}, title)).addTo(map);
@@ -242,7 +243,8 @@ async function stopTip(target) {
       ? 'Aucun départ annoncé'
       : 'Aucun tram annoncé';
   try {
-    const { platforms } = await api(`stops/${encodeURIComponent(target.id)}/departures`);
+    const data = await api(`stops/${encodeURIComponent(stop.stop)}/departures`);
+    const platforms = data.platforms.filter((p) => !stop.quays || stop.quays.includes(p.stop));
     return el('div', {}, title,
       ...platforms.map((p) => {
         const line = state.lines.get(p.line);
@@ -462,25 +464,30 @@ async function refreshAlerts() {
 
 function select(selection) {
   if (selection) clearSearch(); // toucher la carte referme les résultats, qui cachent la fiche
-  const same = selection?.type === state.selection?.type && selection?.id === state.selection?.id;
+  const same = selection?.type === state.selection?.type && selection?.id === state.selection?.id
+    && selection?.spot === state.selection?.spot;
   if (same) return;
   state.selection = selection;
   lastSheet = null;
   today.open.clear();
   today.line = null;
   setStop(selection?.type === 'stop' ? state.stops.get(selection.id)?.name ?? null : null);
-  selectStop(map, selection?.type === 'stop' ? selection.id : null);
+  selectStop(map, selection?.type === 'stop' ? shownSpots(selection) : []);
   renderVehicles(performance.now(), 0);
   renderPanel({ quiet: false }).then(() => {
     if (selection && state.selection === selection) keepInView(selection);
   });
 }
 
+/** Points de la carte à entourer : celui touché, ou tous ceux de l'arrêt s'il vient de la recherche. */
+const shownSpots = ({ id, spot }) =>
+  (spot ? [spot] : [...state.spots].filter(([, s]) => s.stop === id).map(([key]) => key));
+
 /** Sur téléphone, la fiche monte du bas : la carte glisse si elle cache ce qui vient d'être touché. */
-function keepInView({ type, id }) {
+function keepInView({ type, id, spot }) {
   if (isDesktop()) return;
   const vehicle = type === 'vehicle' ? state.vehicles.get(id) : null;
-  const stop = type === 'stop' ? state.stops.get(id) : null;
+  const stop = type === 'stop' ? state.spots.get(spot) ?? state.stops.get(id) : null;
   const place = vehicle ? (vehicle.display ?? vehicle.shown) : stop && [stop.lon, stop.lat];
   if (!place) return;
   const top = $('panel').getBoundingClientRect().top - map.getContainer().getBoundingClientRect().top;
@@ -495,7 +502,7 @@ function selectLine(id) {
   today.open.clear();
   today.line = null;
   setStop(null);
-  selectStop(map, null);
+  selectStop(map, []);
   applyFilter();
   if (!id) return;
   const bounds = new maplibregl.LngLatBounds();
@@ -575,7 +582,9 @@ async function renderPanel({ quiet = false, useCache = false } = {}) {
         lastSheet = { type: 'stop', id: stop.id, data, error };
       }
     }
-    const content = renderStopSheet({ stop, lines: state.lines, data, error, onSelectLine: selectLine, onClose });
+    const content = renderStopSheet({
+      stop, spot: state.spots.get(selection.spot), lines: state.lines, data, error, onSelectLine: selectLine, onClose,
+    });
     mountPanel(panel, content, { quiet, isSheet: true });
   }
 }
@@ -723,6 +732,11 @@ async function start() {
   state.official = new Map(network.lines.map((l) => [l.id, l]));
   state.lines = new Map(network.lines.map((l) => [l.id, { ...l, ...lineColors(l, theme.name) }]));
   state.stops = new Map(network.stops.map((s) => [s.id, s]));
+  state.spots = new Map(network.stops.flatMap(({ places, ...stop }) =>
+    (places ?? [{}]).map((place, i) => {
+      const id = places ? `${stop.id}/${i}` : stop.id;
+      return [id, { ...stop, ...place, id, stop: stop.id }];
+    })));
 
   const tramLines = [...state.official.values()].filter((l) => l.mode === 'tram');
   if (!kept.moved && state.official.has(kept.line)) state.line = kept.line;
@@ -730,7 +744,7 @@ async function start() {
   const lanes = buildCorridors(tramLines);
   await breathe();
   corridors = lanes;
-  addLayers(map, { lines: state.official, stops: state.stops, corridors, theme: theme.name });
+  addLayers(map, { lines: state.official, stops: state.spots, corridors, theme: theme.name });
   bindMapEvents();
   bindControls();
   await breathe();
