@@ -1,0 +1,516 @@
+{
+  "uid": "taches",
+  "title": "Tâches planifiées",
+  "schemaVersion": 41,
+  "editable": true,
+  "graphTooltip": 0,
+  "refresh": "1m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timezone": "Europe/Paris",
+  "tags": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "En échec",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"En échec\" FROM job_health WHERE state = 'failed'"
+        }
+      ],
+      "description": "Tâches dont le dernier passage a échoué.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "En retard",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"En retard\" FROM job_health WHERE state = 'late'"
+        }
+      ],
+      "description": "Tâches sans réussite récente : collecteur arrêté, ou passage manqué.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Prochaine tâche à heure fixe",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT name || ' · ' || to_char(next_run AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Prochaine\" FROM job_health WHERE next_run > now() AND name <> 'parametres' ORDER BY next_run LIMIT 1"
+        }
+      ],
+      "description": "Hors tâches qui tournent en continu.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Dernière sauvegarde",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT extract(epoch FROM now() - last_success) AS \"Âge\" FROM job_health WHERE name = 'sauvegarde'"
+        }
+      ],
+      "description": "Âge de la copie la plus récente de la base.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "Inconnue",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#8e8e8e",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 93600
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "nodeGraph",
+      "title": "Dépendances",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 18
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "nodes",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT name AS id, name AS title, CASE state WHEN 'ok' THEN 'à jour' WHEN 'failed' THEN 'en échec' WHEN 'late' THEN 'en retard' WHEN 'upstream' THEN 'dépend d''un problème' ELSE 'pas encore passée' END AS subtitle, CASE WHEN duration_s IS NULL THEN '–' WHEN duration_s < 1 THEN '< 1 s' WHEN duration_s < 60 THEN round(duration_s) || ' s' ELSE floor(duration_s / 60) || ' min ' || lpad((floor(duration_s)::int % 60)::text, 2, '0') END AS mainstat, to_char(finished_at AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS secondarystat,\n  CASE state WHEN 'ok' THEN '#73bf69' WHEN 'failed' THEN '#f2495c' WHEN 'late' THEN '#ff9830' WHEN 'upstream' THEN '#fade2a' WHEN 'never' THEN '#8e8e8e' END AS color,\n  (spot[1] - 3.2) * 185 AS fixedx, (spot[2] - 1.65) * 145 AS fixedy,\n  schedule AS detail__frequence, coalesce(error, '') AS detail__erreur, array_to_string(causes, ', ') AS detail__cause\nFROM job_health ORDER BY position"
+        },
+        {
+          "refId": "edges",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT source || '--' || job.name AS id, source, job.name AS target,\n  CASE WHEN origin.state IN ('failed', 'late', 'upstream') THEN '#fade2a' ELSE '#8e8e8e' END AS color\nFROM job_health AS job CROSS JOIN unnest(job.after) AS source JOIN job_health AS origin ON origin.name = source\nORDER BY job.position, source"
+        }
+      ],
+      "description": "Une flèche va d'une tâche vers celles qui utilisent son résultat. Cercle vert : à jour ; rouge : en échec ; orange : en retard ; jaune : saine, mais une tâche dont elle dépend a un problème ; gris : pas encore passée. Une flèche jaune part d'une tâche à problème. Au centre, la durée et le dernier passage ; un clic donne le détail.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "layoutAlgorithm": "layered"
+      }
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "État des tâches",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 14,
+        "h": 19
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT name AS \"Tâche\", CASE state WHEN 'ok' THEN 'à jour' WHEN 'failed' THEN 'en échec' WHEN 'late' THEN 'en retard' WHEN 'upstream' THEN 'dépend d''un problème' ELSE 'pas encore passée' END AS \"État\", to_char(finished_at AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Dernier passage\", CASE WHEN duration_s IS NULL THEN '–' WHEN duration_s < 1 THEN '< 1 s' WHEN duration_s < 60 THEN round(duration_s) || ' s' ELSE floor(duration_s / 60) || ' min ' || lpad((floor(duration_s)::int % 60)::text, 2, '0') END AS \"Durée\", to_char(next_run AT TIME ZONE 'Europe/Paris', 'DD/MM HH24:MI') AS \"Prochain\", coalesce(error, array_to_string(causes, ', ')) AS \"Erreur ou cause\"\nFROM job_health\nORDER BY array_position(ARRAY['failed', 'late', 'upstream', 'never', 'ok'], state), position"
+        }
+      ],
+      "description": "Les tâches à problème d'abord.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–",
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "État"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "à jour": {
+                        "color": "#73bf69",
+                        "index": 0
+                      },
+                      "en échec": {
+                        "color": "#f2495c",
+                        "index": 1
+                      },
+                      "en retard": {
+                        "color": "#ff9830",
+                        "index": 2
+                      },
+                      "dépend d'un problème": {
+                        "color": "#fade2a",
+                        "index": 3
+                      },
+                      "pas encore passée": {
+                        "color": "#8e8e8e",
+                        "index": 4
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tâche"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dernier passage"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Durée"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prochain"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Derniers échecs",
+      "gridPos": {
+        "x": 14,
+        "y": 22,
+        "w": 10,
+        "h": 19
+      },
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT started_at AS \"Début\", job AS \"Tâche\", error AS \"Erreur\" FROM job_runs WHERE NOT ok AND $__timeFilter(started_at) ORDER BY started_at DESC LIMIT 50"
+        }
+      ],
+      "description": "Sur la période choisie en haut. Une tâche continue n'est notée qu'au début de la panne.",
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Aucun échec",
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Début"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              },
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tâche"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

@@ -17,6 +17,7 @@ servent encore).
 | Trains SNCF avec retards (`trains`) | PostgreSQL | 90 jours |
 | Positions (`positions`, partitionnée par jour) | PostgreSQL | 30 jours |
 | Journal des tâches (`job_runs`) | PostgreSQL | 30 jours |
+| Dernier état des tâches (`jobs`, et la vue `job_health` lue par Grafana) | PostgreSQL | Une ligne par tâche, remplacée à chaque passage |
 | Paramètres (`vehicle_models`, `vehicles`, `rail_stations`, `clubs`, `settings`) | PostgreSQL | Sans purge (`settings` horodaté par `valid_from`) |
 
 Le schéma des tables est dans [`migrations/`](https://github.com/guiguie34/data_montpellier_metropole/tree/main/migrations).

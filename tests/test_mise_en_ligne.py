@@ -382,9 +382,11 @@ def test_the_dashboard_account_sees_statistics_but_no_row(pg_url, monkeypatch): 
                 assert await conn.fetchval("SELECT count(*) FROM pg_stat_user_tables WHERE schemaname = 'public'")
                 assert await conn.fetchval("SELECT pg_database_size(current_database())") > 0
                 assert await conn.fetchval("SELECT sum(points) FROM public.position_errors") == 4
-                forbidden = [f'SELECT * FROM public."{t}"' for t in tables if t != "position_errors"]
+                forbidden = [f'SELECT * FROM public."{t}"' for t in tables if t not in ("position_errors", "job_runs")]
                 forbidden += [
                     "DELETE FROM public.documents",
+                    "DELETE FROM public.job_runs",
+                    "UPDATE public.jobs SET error = NULL",
                     "DELETE FROM public.position_errors",
                     "UPDATE public.position_errors SET points = 1",
                     "INSERT INTO public.position_errors VALUES ('2026-06-16', '1', true, 1, 0, 0, 1, 0)",
