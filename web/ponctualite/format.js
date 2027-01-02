@@ -1,6 +1,5 @@
 // Logique pure de la vue « Ponctualité » : formats, textes selon le nombre de jours et couleurs.
 
-export const MIN_DAYS_FOR_STATS = 3;
 export const MIN_DAYS_FOR_9_OF_10 = 10;
 
 export const DAY_TYPES = [
@@ -56,9 +55,12 @@ export function formatMinute(minute) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** Heure conseillée : toujours arrondie vers le bas à la minute pour ne pas faire rater un tram en avance. */
+/**
+ * Heure conseillée : arrondie vers le bas à la minute pour ne pas faire rater un tram en avance, et jamais
+ * après l'heure prévue. Un tram souvent en retard peut passer à l'heure demain.
+ */
 export function recommendedMinute(plannedMinute, earlySeconds) {
-  return plannedMinute + Math.floor(earlySeconds / 60);
+  return plannedMinute + Math.min(0, Math.floor(earlySeconds / 60));
 }
 
 /** Heure d'un passage, secondes coupées comme sur une horloge. */
@@ -71,7 +73,7 @@ export function parseDeparture(raw, dates = []) {
   const minute = Number(raw[0]);
   const days = Number(raw[1]);
   const terminus = raw[2] ?? null; // rang dans la liste du sens, ou inconnu
-  if (raw.length < 8 || days < MIN_DAYS_FOR_STATS) {
+  if (raw.length < 8) {
     return { minute, days, terminus, hasStats: false };
   }
   const delays = raw[6].map(Number);
@@ -89,19 +91,22 @@ export function parseDeparture(raw, dates = []) {
   };
 }
 
+/** « Sois à l'arrêt à… » ; précise que c'est l'heure prévue quand le tram passe d'habitude plus tard. */
+function adviceFor(minute, earlySeconds) {
+  const advice = `Sois à l’arrêt à ${formatMinute(recommendedMinute(minute, earlySeconds))}`;
+  return earlySeconds >= 60 ? `${advice}, l’heure prévue` : advice;
+}
+
 /**
  * Règle d'affichage :
- * - < 3 jours : horaire prévu seul, pas de nuage ni d'heure habituelle.
- * - 3 à 9 jours : heure habituelle + nuage + bornes réelles (min/max), jamais « 9 jours sur 10 ».
+ * - aucun jour : horaire prévu seul, pas de nuage ni d'heure habituelle.
+ * - 1 à 9 jours : heure habituelle + nuage + bornes réelles (min/max), jamais « 9 jours sur 10 ».
  * - >= 10 jours : heure habituelle + nuage + « 9 jours sur 10 » (10e et 90e centiles).
  */
 export function describeDeparture(dep) {
   const planned = formatMinute(dep.minute);
-  if (!dep.hasStats || dep.days < MIN_DAYS_FOR_STATS) {
-    const suffix = dep.days > 0
-      ? ` (${dep.days} jour${dep.days > 1 ? 's' : ''} relevé${dep.days > 1 ? 's' : ''})`
-      : '';
-    const text = `Pas encore assez de jours observés${suffix}.`;
+  if (!dep.hasStats) {
+    const text = 'Ce départ n’a pas encore été observé ce type de jour.';
     return {
       planned,
       trueTime: null,
@@ -119,10 +124,12 @@ export function describeDeparture(dep) {
   if (dep.days < MIN_DAYS_FOR_9_OF_10) {
     const minDelay = Math.min(...dep.delays);
     const maxDelay = Math.max(...dep.delays);
-    const low = formatMinute(recommendedMinute(dep.minute, minDelay));
+    const low = formatMinute(typicalMinute(dep.minute, minDelay));
     const high = formatMinute(dep.minute + Math.ceil(maxDelay / 60));
-    const lead = `Sois à l’arrêt à ${low}.`;
-    const rest = ` Sur les ${dep.days} jours observés, il est passé entre ${low} et ${high}.`;
+    const lead = `${adviceFor(dep.minute, minDelay)}.`;
+    const rest = dep.days === 1
+      ? ` Le seul jour observé, il est passé à ${low}.`
+      : ` Sur les ${dep.days} jours observés, il est passé entre ${low} et ${high}.`;
     return {
       planned,
       trueTime,
@@ -135,10 +142,12 @@ export function describeDeparture(dep) {
     };
   }
 
-  const advise = formatMinute(recommendedMinute(dep.minute, dep.early));
   const late = formatMinute(typicalMinute(dep.minute, dep.late));
-  const lead = `Sois à l’arrêt à ${advise}`;
-  const rest = ` pour l’avoir 9 jours sur 10. Un jour sur dix, il passe après ${late} (${dep.days} jours observés).`;
+  const isLate = dep.early >= 60;
+  const lead = `${adviceFor(dep.minute, dep.early)}${isLate ? '.' : ''}`;
+  const rest = isLate
+    ? ` Le plus souvent, il passe entre ${formatMinute(typicalMinute(dep.minute, dep.early))} et ${late} (${dep.days} jours observés).`
+    : ` pour l’avoir 9 jours sur 10. Un jour sur dix, il passe après ${late} (${dep.days} jours observés).`;
   return {
     planned,
     trueTime,

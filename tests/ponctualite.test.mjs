@@ -15,21 +15,20 @@ import {
   recommendedMinute,
 } from '../web/ponctualite/format.js';
 
-test('règle d’affichage stricte selon 0, 2, 3, 9 et 10 jours observés', () => {
+test('règle d’affichage stricte selon 0, 1, 3, 9 et 10 jours observés', () => {
   // 0 jour : horaire prévu seul, pas de nuage, pas d'heure habituelle.
   const d0 = describeDeparture(parseDeparture([480, 0, 0]));
   assert.equal(d0.planned, '8:00');
   assert.equal(d0.trueTime, null);
   assert.equal(d0.showCloud, false);
-  assert.match(d0.plain, /Pas encore assez de jours observés/);
+  assert.match(d0.plain, /pas encore été observé/);
   assert.doesNotMatch(d0.plain, /9 jours sur 10/);
 
-  // 2 jours : même règle stricte (< 3).
-  const d2 = describeDeparture(parseDeparture([480, 2, 0]));
-  assert.equal(d2.trueTime, null);
-  assert.equal(d2.showCloud, false);
-  assert.match(d2.plain, /Pas encore assez de jours observés/);
-  assert.doesNotMatch(d2.plain, /9 jours sur 10/);
+  // 1 jour : il suffit, et la phrase dit qu'il est seul.
+  const d1 = describeDeparture(parseDeparture([480, 1, 0, 130, 130, 130, [130], [0]], ['2027-01-11']));
+  assert.equal(d1.trueTime, '8:02');
+  assert.equal(d1.showCloud, true);
+  assert.equal(d1.plain, 'Sois à l’arrêt à 8:00, l’heure prévue. Le seul jour observé, il est passé à 8:02.');
 
   // 3 jours : heure habituelle + nuage + bornes réelles (min/max), jamais « 9 jours sur 10 ».
   const dep3 = parseDeparture(
@@ -64,14 +63,22 @@ test('règle d’affichage stricte selon 0, 2, 3, 9 et 10 jours observés', () =
   assert.match(d10.plain, /après 8:03 \(10 jours observés\)/);
 });
 
-test('l’heure conseillée est toujours arrondie vers le bas à la minute', () => {
+test('un tram toujours en retard ne fait jamais conseiller une heure après l’horaire', () => {
+  const few = describeDeparture(parseDeparture([1470, 2, 0, 200, 130, 340, [130, 340], [0, 1]], ['2027-01-11', '2027-01-12']));
+  assert.equal(few.plain, 'Sois à l’arrêt à 0:30, l’heure prévue. Sur les 2 jours observés, il est passé entre 0:32 et 0:36.');
+  const delays = Array.from({ length: 12 }, () => 150);
+  const many = describeDeparture(parseDeparture([480, 12, 0, 150, 120, 300, delays, delays.map((_, i) => i)]));
+  assert.equal(many.plain, 'Sois à l’arrêt à 8:00, l’heure prévue. Le plus souvent, il passe entre 8:02 et 8:05 (12 jours observés).');
+});
+
+test('l’heure conseillée est arrondie vers le bas à la minute, sans dépasser l’horaire', () => {
   assert.equal(formatMinute(recommendedMinute(480, -15)), '7:59');
   assert.equal(formatMinute(recommendedMinute(480, -60)), '7:59');
   assert.equal(formatMinute(recommendedMinute(480, -61)), '7:58');
   assert.equal(formatMinute(recommendedMinute(480, 0)), '8:00');
   assert.equal(formatMinute(recommendedMinute(480, 59)), '8:00');
-  assert.equal(formatMinute(recommendedMinute(480, 60)), '8:01');
-  assert.equal(formatMinute(recommendedMinute(480, 119)), '8:01');
+  assert.equal(formatMinute(recommendedMinute(480, 60)), '8:00');
+  assert.equal(formatMinute(recommendedMinute(480, 119)), '8:00');
   // Passage à minuit : 0:00 (1440) avec 10 s d'avance -> 23:59.
   assert.equal(formatMinute(recommendedMinute(1440, -10)), '23:59');
   assert.equal(formatMinute(1455), '0:15');

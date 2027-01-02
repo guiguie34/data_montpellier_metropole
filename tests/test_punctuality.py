@@ -541,9 +541,10 @@ def test_collector_punctuality_30_days_filtering_terminus_failure_and_api(pg_url
                 assert deps_week[0][0] == 480 and deps_week[0][1] == 30 and len(deps_week[0]) == 8
                 assert deps_week[1] == [500, 0, 0]  # 08:20 prévu sans historique : pas de médiane
 
-                # En week_break (2 jours observés) : pas de médiane dans l'API (tableau à 3 éléments).
-                deps_break = data["types"]["week_break"][0]["departures"]
-                assert deps_break == [[480, 2, 0]]
+                # En week_break (2 jours observés) : sans résumé en base, l'API le calcule.
+                [dep_break] = data["types"]["week_break"][0]["departures"]
+                assert dep_break[:3] == [480, 2, 0] and len(dep_break) == 8
+                assert dep_break[4] <= dep_break[3] <= dep_break[5] and len(dep_break[6]) == 2
 
                 # ETag / 304.
                 not_mod = await client.get("/api/punctuality/s1", headers={"If-None-Match": etag})
@@ -667,7 +668,8 @@ def test_loop_way_survives_the_new_headsigns():
     assert (following, way) == ("obs", "A")
     assert schedule["s1"][0][3] is None  # la ligne 1 n'est pas une boucle
 
-    history = [{"day_type": t, "line_id": "4", "next_station": "obs", "terminus": "g", "planned_minute": 540, "days": 1}
+    history = [{"day_type": t, "line_id": "4", "next_station": "obs", "terminus": "g", "planned_minute": 540, "days": 1,
+                "typical": None, "early": None, "late": None, "delays": [60], "observed_on": [day]}
                for t in ("week", "sunday")]
     holidays = [(date(2026, 12, 19), date(2027, 1, 4)), (date(2027, 2, 6), date(2027, 2, 22))]
     out = punctuality.build_station_payload(

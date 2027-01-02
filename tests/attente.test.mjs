@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatDuration, isFrequent, waitBefore, waitSummary } from '../web/ponctualite/attente.js';
+import { describePassage, formatDuration, isFrequent, waitBefore, waitSummary } from '../web/ponctualite/attente.js';
 
 const DAYS = ['2027-01-11', '2027-01-12', '2027-01-13'];
 /** Départ relevé les jours donnés ; un retard null est un jour sans relevé. */
@@ -54,7 +54,7 @@ test('bilan : un décalage régulier ne fait pas attendre plus', () => {
   assert.ok(Math.abs(paired.extraWait - 4 / 3) < 1e-9);
 });
 
-test('bloc réservé aux passages rapprochés et assez observés', () => {
+test('bloc réservé aux passages rapprochés et observés', () => {
   const list = [departure(600, [0, 0, 0]), departure(615, [0, 0, 0]), departure(631, [0, 0, 0]), { minute: 640, days: 2, hasStats: false }];
   assert.deepEqual(list.map((_, i) => isFrequent(list, i)), [false, true, false, false]);
 });
@@ -63,4 +63,10 @@ test('durées arrondies à dix secondes', () => {
   assert.equal(formatDuration(0.66), '40 s');
   assert.equal(formatDuration(5.5), '5 min 30');
   assert.equal(formatDuration(0.99), '1 min');
+});
+
+test('passage espacé : le retard du jour est dit en toutes lettres', () => {
+  assert.equal(describePassage(0.9).detail, 'à l’heure prévue');
+  assert.equal(describePassage(5.5).detail, '5 min 30 après l’heure prévue');
+  assert.equal(describePassage(-2).detail, '2 min avant l’heure prévue');
 });

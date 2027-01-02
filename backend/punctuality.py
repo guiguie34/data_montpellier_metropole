@@ -48,7 +48,7 @@ REFERENCE_DAYS = 5
 MIN_DIRECTION_SHARE = 0.1  # en dessous, l'arrêt suivant vient d'un passage manquant, pas d'une vraie direction
 MIN_TERMINUS_SHARE = 0.03  # en dessous, la course a sans doute été perdue de vue en route
 MAX_ABS_DELAY_S = 30 * 60
-MIN_DAYS_FOR_STATS = 3
+MIN_DAYS_FOR_STATS = 3  # en dessous, la table garde les retards sans résumé ; l'API le calcule
 
 def is_auto_excluded(day: date) -> bool:
     """Le 1er mai, aucun tram ne circule à Montpellier."""
@@ -372,18 +372,19 @@ def build_station_payload(
         terminus = row["terminus"]
         minute = int(row["planned_minute"])
         days_count = int(row["days"])
-        if days_count < MIN_DAYS_FOR_STATS:
-            by_type[day_type][line_id, following][minute] = [minute, days_count, terminus]
-            continue
+        delays = [int(v) for v in row["delays"]]
+        typical, early, late = (row[key] for key in ("typical", "early", "late"))
+        if typical is None:
+            typical, early, late = summarize_delays(delays)
         obs_iso = [d.isoformat() for d in row["observed_on"]]
         by_type[day_type][line_id, following][minute] = [
             minute,
             days_count,
             terminus,
-            int(row["typical"]),
-            int(row["early"]),
-            int(row["late"]),
-            [int(v) for v in row["delays"]],
+            int(typical),
+            int(early),
+            int(late),
+            delays,
             obs_iso,
         ]
 
