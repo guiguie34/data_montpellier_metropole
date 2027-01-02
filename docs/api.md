@@ -41,6 +41,16 @@ Dans `accuracy`, chaque point vaut `[heure, écart en mètres]`. Les heures sont
 
 Ces réponses portent un `ETag` : en le renvoyant dans `If-None-Match`, on reçoit un simple `304` si rien n'a changé.
 
+## Pages écrites par le serveur
+
+| Route | Contenu |
+| --- | --- |
+| `/arret/{nom}/` | Un arrêt : départs du jour, ponctualité mesurée (tram et Bustram), prochains passages |
+| `/ligne/{nom}/` | Une ligne : premiers et derniers départs, arrêts, correspondances, temps de trajet |
+| `/sitemap.xml` | Les pages fixes de `web/sitemap.xml`, puis toutes celles ci-dessus |
+
+`{nom}` est le nom sans accents ni ponctuation : `/arret/place-de-l-europe/`. Voir [Les cinq vues](vues.md).
+
 ## État du service
 
 | Route | Contenu |

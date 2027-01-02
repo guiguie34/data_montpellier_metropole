@@ -105,6 +105,7 @@ la page suivante : **recharger deux fois** pour la voir.
 | `backend/db.py` | Accès PostgreSQL (migrations, partitions, historique, documents, paramètres, verrou) |
 | `backend/parameters.py` | Instantané immuable des paramètres en base, valeurs par défaut et validation |
 | `backend/history.py` | Suivi des passages, courses prévues/observées et positions à archiver |
+| `backend/pages.py` | Pages des arrêts et des lignes, en HTML, et leur ajout au plan du site |
 | `backend/punctuality.py` | Retards habituels des trams et du Bustram par type de jour, horaires prévus |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |

@@ -89,7 +89,8 @@ function isolatedBlock(line, summary, onRelease) {
     dot(line),
     el('div', { className: 'isolated-info' },
       el('p', { className: 'isolated-name' }, line.longName),
-      el('p', { className: 'isolated-count' }, ...trafficText(summary, isBus(line) ? ['bus', 'bus'] : ['tram', 'trams']))),
+      el('p', { className: 'isolated-count' }, ...trafficText(summary, isBus(line) ? ['bus', 'bus'] : ['tram', 'trams'])),
+      pageLink(`ligne/${encodeURIComponent(line.id)}/`, 'Arrêts et horaires')),
     closeButton(onRelease, `Ne plus filtrer sur la ligne ${line.name}`));
 }
 
@@ -630,8 +631,12 @@ export function renderStopSheet({ stop, lines, data, error, onSelectLine, onClos
   }
   const header = el('div', { className: 'sheet-head' }, el('h2', {}, stop.name), closeButton(onClose));
   if (error) return [header, note('Prochains départs indisponibles pour le moment.')];
-  return [header, ...stopBlocks(data, lines, stop.lines, onSelectLine)];
+  return [header, ...stopBlocks(data, lines, stop.lines, onSelectLine),
+    pageLink(`arret/${encodeURIComponent(stop.id)}/`, 'Tous les horaires de cet arrêt')];
 }
+
+/** Page écrite par le serveur, qui remplace l'identifiant par le nom dans l'adresse. */
+const pageLink = (href, text) => el('p', { className: 'page-link' }, el('a', { href }, text));
 
 /** Fiche des infos trafic en cours. */
 export function renderAlertsSheet({ alerts, lines, onClose }) {

@@ -14,16 +14,17 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
+from urllib.parse import quote
 
 import asyncpg
 import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 
-from . import db, live, punctuality, ridership
+from . import db, live, pages, punctuality, ridership
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC_CACHE_S = 60
@@ -219,6 +220,8 @@ def create_app(
         app.state.station_ids = None  # (monotonic, set[str], dict[str, int])
         app.state.holidays = _school_holidays() if holidays is None else holidays
         app.state.schedule_parsed = None  # (etag, dict)
+        app.state.site = None  # (etags, pages.Site)
+        app.state.site_lock = asyncio.Lock()
         app.state.punctuality_cache = OrderedDict()  # {station_id: (date, Document)}
         app.state.punctuality_retry_at = {}  # {station_id: monotonic}
         app.state.punctuality_locks = defaultdict(asyncio.Lock)
@@ -611,6 +614,73 @@ def create_app(
             "tam_pause": tam_pause,
             "live_age_s": live_age_s,
         }
+
+    async def get_site(state) -> pages.Site:
+        """Réseau et horaires du jour tels que les pages les racontent, relus quand l'un des documents change."""
+        async with state.site_lock:
+            documents = [await get_document(state, name) for name in ("network", "timetable", "tram_schedule")]
+            etags = tuple(d.etag for d in documents)
+            if state.site is None or state.site[0] != etags:
+                try:
+                    site = await asyncio.to_thread(
+                        lambda: pages.build_site(*(json.loads(d.body) for d in documents))
+                    )
+                except (ValueError, KeyError, TypeError, IndexError):
+                    log.exception("Pages des arrêts et des lignes impossibles à préparer")
+                    raise HTTPException(503, "Données réseau indisponibles")
+                state.site = (etags, site)
+            return state.site[1]
+
+    def send_page(request: Request, html: str, media_type: str = "text/html") -> Response:
+        body = html.encode("utf-8")
+        etag = 'W/"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+        headers = {"ETag": etag, "Cache-Control": "no-cache"}
+        if etag in {tag.strip() for tag in request.headers.get("if-none-match", "").split(",")}:
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type=media_type, headers=headers)
+
+    def by_id(kind: str, key: str, slugs: dict[str, str]) -> Response:
+        """La carte ne connaît que les identifiants : elle est renvoyée vers l'adresse lisible."""
+        if key in slugs:
+            return RedirectResponse(f"/{kind}/{slugs[key]}/", 307)
+        return HTMLResponse(pages.missing_page(), 404)
+
+    @app.api_route("/arret/{key}/", methods=["GET", "HEAD"])
+    async def get_stop_page(key: str, request: Request):
+        state = request.app.state
+        site = await get_site(state)
+        stop = site.stops.get(key)
+        if stop is None:
+            return by_id("arret", key, {s["id"]: k for k, s in site.stops.items()})
+        try:
+            _, line_order = await _network_index(state) or (None, {})
+            measured = json.loads((await get_punctuality_document(state, stop["id"], line_order)).body)
+        except (HTTPException, ValueError):
+            measured = None  # la page vaut déjà par ses horaires
+        return send_page(request, pages.stop_page(site, key, measured))
+
+    @app.api_route("/ligne/{key}/", methods=["GET", "HEAD"])
+    async def get_line_page(key: str, request: Request):
+        site = await get_site(request.app.state)
+        if key not in site.line_slugs:
+            return by_id("ligne", key, {i: k for k, i in site.line_slugs.items()})
+        return send_page(request, pages.line_page(site, key))
+
+    @app.api_route("/arret/{key}", methods=["GET", "HEAD"])
+    @app.api_route("/ligne/{key}", methods=["GET", "HEAD"])
+    async def add_slash(key: str, request: Request):
+        kind = request.url.path.split("/")[1]
+        return RedirectResponse(f"/{kind}/{quote(key, safe='')}/", 308)
+
+    @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
+    async def get_sitemap(request: Request):
+        """Les pages fixes, puis celles des arrêts et des lignes du moment."""
+        sitemap = (web_dir / "sitemap.xml").read_text(encoding="utf-8")
+        try:
+            sitemap = pages.add_to_sitemap(sitemap, pages.addresses(await get_site(request.app.state)))
+        except HTTPException:
+            pass
+        return send_page(request, sitemap, "application/xml")
 
     if sw_body is not None:
 

@@ -70,6 +70,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (url.pathname.startsWith('/api/')) return;
+  // Pages écrites par le serveur avec les horaires du jour : gardées, elles seraient fausses dès le lendemain.
+  if (/^\/(arret|ligne)\/|^\/sitemap\.xml$/.test(url.pathname)) return;
   event.respondWith(cacheFirst(event, url));
 });
 
