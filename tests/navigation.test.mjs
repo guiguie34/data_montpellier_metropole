@@ -380,12 +380,13 @@ test('nav.js lit et construit les liens des onglets avec encodage sûr', () => {
   ]);
 });
 
-test('les cinq vues partagent la même barre et les mêmes règles de spéculation', () => {
+test('les vues partagent la même barre et les mêmes règles de spéculation', () => {
   const views = [
     'index.html',
     'relief/index.html',
     'elastique/index.html',
     'ponctualite/index.html',
+    'correspondance/index.html',
     'maquette/index.html',
   ];
 
@@ -401,9 +402,9 @@ test('les cinq vues partagent la même barre et les mêmes règles de spéculati
     const tabs = [...nav.matchAll(/<a [^>]*>([^<]+)<\/a>/g)].map((m) => m[1]);
     assert.deepEqual(tabs, ['En direct', 'Relief', 'Élastique', 'Ponctualité', 'Maquette'], path);
     assert.ok(nav.indexOf('<span class="site-name">') < nav.indexOf('<a '), path);
-    assert.equal(nav.match(/aria-current="page"/g)?.length, 1, path);
+    assert.equal(nav.match(/aria-current="(page|true)"/g)?.length, 1, path);
 
-    // Règles de spéculation identiques dans les cinq vues.
+    // Règles de spéculation identiques dans toutes les vues.
     const specMatch = head.match(/<script type="speculationrules">([\s\S]*?)<\/script>/);
     assert.ok(specMatch, `speculationrules absent de ${path}`);
     const parsed = JSON.parse(specMatch[1]);
@@ -412,9 +413,9 @@ test('les cinq vues partagent la même barre et les mêmes règles de spéculati
     specs.add(specMatch[1]);
   }
 
-  assert.equal(specs.size, 1, 'les règles de spéculation doivent être identiques dans les 5 vues');
+  assert.equal(specs.size, 1, 'les règles de spéculation doivent être identiques dans toutes les vues');
 
-  // Les pages hors des cinq vues ne préparent rien d'avance.
+  // Les pages hors des vues ne préparent rien d'avance.
   for (const extra of ['a-propos/index.html', 'mentions-legales/index.html']) {
     const html = read(extra);
     assert.ok(!html.includes('speculationrules'), extra);
@@ -429,6 +430,7 @@ test('le programme de chaque vue est lisible par le navigateur', () => {
     'ponctualite/ponctualite.js',
     'ponctualite/format.js',
     'ponctualite/canvas.js',
+    'correspondance/correspondance.js',
     'maquette/maquette.js',
   ]) {
     const check = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: read(path), encoding: 'utf8' });
@@ -437,7 +439,7 @@ test('le programme de chaque vue est lisible par le navigateur', () => {
 });
 
 test('le logo : chaque image citée existe, celles du menu restent disponibles hors ligne', () => {
-  const pages = ['', 'relief/', 'elastique/', 'ponctualite/', 'maquette/', 'a-propos/', 'mentions-legales/'];
+  const pages = ['', 'relief/', 'elastique/', 'ponctualite/', 'correspondance/', 'maquette/', 'a-propos/', 'mentions-legales/'];
   for (const page of pages) {
     const html = read(`${page}index.html`);
     const icons = [...html.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="(?:\.\.\/)?(icons\/[^"]+)"/g)].map((m) => m[1]);

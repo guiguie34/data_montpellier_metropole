@@ -67,7 +67,7 @@ Sans aucune ligne depuis plus de 10 min, quelque chose est bloqué.
 ## Le site, côté navigateur
 
 Les cinq vues (`/`, `/relief/`, `/elastique/`, `/ponctualite/`, `/maquette/`) partagent la même barre de navigation, écrite dans
-`web/views.css`. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
+`web/views.css`. `/correspondance/` est le second volet de la ponctualité. Chaque page fournit seulement deux teintes, `--bar-ground` et `--bar-ink`.
 
 Le logo est dans `web/icons/` : `logo.svg` (d'où viennent les `icon-*.png`), `onglet.svg` (simplifié pour les petites
 tailles), `symbole-jour.svg` et `symbole-nuit.svg` (menu), `symbole-noir.svg` (impression). Le T courbé par le vent est un

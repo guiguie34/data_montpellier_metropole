@@ -106,7 +106,7 @@ def test_direction_comes_from_the_next_stop_even_on_a_loop():
     # Boucle : le départ du terminus compte, l'arrivée au même terminus non.
     assert punctuality.legs(["G", "B", "G"]) == [(0, "B", "G"), (1, "G", "G")]
     # Deux quais du même arrêt à la suite ; course à un seul arrêt connu.
-    assert punctuality.legs(["A", "A", "B"]) == [(0, "B", "B"), (1, "B", "B")]
+    assert punctuality.legs(["A", "A", "B"]) == [(1, "B", "B")]
     assert punctuality.legs(["A"]) == []
 
 
@@ -687,3 +687,16 @@ def test_the_advice_never_comes_after_a_tram_on_time():
     [row] = punctuality.compute_day_type_delays("week", "2", passages)
     assert row[5] == 16 * 60 + 28
     assert row[8:11] == (39, 39, 39)  # passe 39 s après la minute affichée
+
+
+def test_two_platforms_of_one_stop_make_a_single_departure():
+    # Charles de Gaulle, ligne 15 : le bus dessert deux quais du même arrêt, puis repart une seule fois.
+    assert punctuality.legs(["a", "b", "b", "c", "c"]) == [(0, "b", "c"), (2, "c", "c")]
+    assert punctuality.legs(["a"]) == []
+    day = date(2027, 1, 11)
+    passages = [
+        (day, "T", station, paris_dt(day, 21, minute), paris_dt(day, 21, minute) + timedelta(seconds=40), False)
+        for station, minute in (("b", 39), ("b", 40), ("c", 42))
+    ]
+    rows = punctuality.compute_day_type_delays("week", "15", passages)
+    assert [(r[0], r[5], r[6]) for r in rows] == [("b", 1300, [40])]

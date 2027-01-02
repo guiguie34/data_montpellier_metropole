@@ -63,6 +63,11 @@
     <h1 class="sr-only">Ponctualité des trams et des bus de Montpellier</h1>
     <noscript><p>Cette page a besoin de JavaScript. <a href="../a-propos/">À propos de Tramontpel</a></p></noscript>
 
+    <nav class="volets" aria-label="Ponctualité">
+      <a href="./" aria-current="page">À un arrêt</a>
+      <a href="../correspondance/">Avec un changement</a>
+    </nav>
+
     <div class="champ">
       <input id="q" role="combobox" aria-expanded="false" aria-controls="liste" aria-label="Arrêt" autocomplete="off" spellcheck="false" placeholder="Quel arrêt ?">
       <ul id="liste" role="listbox" hidden></ul>
@@ -96,6 +101,10 @@
 
       <div class="t2" id="t2">Toute la journée : glissez pour choisir un départ</div>
       <canvas id="jour" tabindex="0" role="slider" aria-label="Heure du départ"></canvas>
+
+      <a class="suivre" id="changer" href="../correspondance/">
+        <span>Tu changes ici ?<small>Vois si ta correspondance tient après ce départ</small></span><span aria-hidden="true">→</span>
+      </a>
     </div>
 
     <div id="jours-wrap" hidden>
