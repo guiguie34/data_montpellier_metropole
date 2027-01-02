@@ -250,6 +250,14 @@ function directionRow({ key, line: lineId, name, departures, platforms }, line, 
 
 export const note = (text) => el('p', { className: 'sub' }, text);
 
+/** Lignes que la TaM ne publie pas en direct : leurs départs viennent des horaires, autant le dire. */
+export function untrackedText(departures, lines) {
+  const names = [...new Set(departures.filter((d) => d.untracked).map((d) => lines.get(d.line)?.name))].filter(Boolean);
+  if (!names.length) return null;
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} et ${names.at(-1)}` : names[0];
+  return `La TaM ne publie pas ${names.length > 1 ? 'les lignes' : 'la ligne'} ${list} en direct pour le moment : ce sont les horaires prévus.`;
+}
+
 /** Fiche d'un arrêt : événements proches, filtre par ligne, puis une ligne par destination. */
 export function stopBlocks(data, lines, stopLines, onSelectLine) {
   const { rows, others } = directions(data);
@@ -266,7 +274,9 @@ export function stopBlocks(data, lines, stopLines, onSelectLine) {
     buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(choices[i] === only)));
     const kept = rows.filter((row) => !only || row.line === only);
     const quays = others.filter((p) => !only || p.line === only);
+    const untracked = untrackedText(kept.flatMap((row) => row.departures), lines);
     body.replaceChildren(...[
+      untracked && el('p', { className: 'sub untracked' }, untracked),
       ...kept.map((row) => directionRow(row, lines.get(row.line), onSelectLine)),
       !kept.length && note('Aucun départ annoncé prochainement.'),
       quays.length > 0 && el('div', { className: 'model' }, kept.length ? 'Autres quais' : 'Affluence estimée sur les quais',

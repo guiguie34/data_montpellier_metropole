@@ -39,6 +39,8 @@ contour orange signale un retard. La ligne 4, en boucle, affiche « Sens A » et
   Sur certaines lignes (la 5 vers Clapiers, la 1 vers Mosson…), la TaM n'annonce que le départ du terminus tant que
   le tram n'est pas parti. L'heure de passage est alors ce départ plus le temps de trajet prévu, avec la mention
   « horaire prévu » et sans affluence.
+  Si la TaM ne publie aucune course d'une ligne, ses départs des deux prochaines heures viennent des horaires, avec une
+  phrase qui le dit. Sur une ligne suivie, une course absente du flux n'est pas ajoutée : elle est peut-être supprimée.
 - **Rame ou bus** : prochain arrêt et affluence, puis le parcours restant façon plan de ligne. Les arrêts lointains,
   l'origine de la position et le modèle sont repliés.
 

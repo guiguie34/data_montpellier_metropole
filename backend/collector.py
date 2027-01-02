@@ -21,7 +21,7 @@ import redis.asyncio as aioredis
 from google.protobuf.message import DecodeError
 
 from . import context as ctx
-from . import db, events as ev, habits, history, jobs, live, parameters, punctuality, realtime, sources
+from . import db, events as ev, habits, history, jobs, live, parameters, planned, punctuality, realtime, sources
 from .accuracy import Accuracy
 from .crowding import CANCELED, Crowding
 from .download import MAX_GTFS_BYTES, https_only, open_zip
@@ -302,8 +302,10 @@ def _compute_live_payloads(
     trips_map = None
     if updates_fresh:
         departures_map = {}
+        silent = planned.silent_calls(updates, network, now)
         for station in network.stations.values():
             deps = realtime.departures(station, updates, network, now, limit=30)
+            deps = planned.complete(deps, station, silent, network, limit=30)
             stop_ids = set(station.stop_ids)
             for dep in deps:
                 dep["crowding"] = crowding.on_arrival(dep["trip"], network, stop_ids)

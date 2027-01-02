@@ -109,6 +109,7 @@ la page suivante : **recharger deux fois** pour la voir.
 | `backend/punctuality.py` | Retards habituels des trams et des bus par type de jour, horaires prévus |
 | `backend/gtfs.py` | Lignes, arrêts et tracés, depuis le GTFS |
 | `backend/realtime.py` | Décodage des flux temps réel GTFS-RT |
+| `backend/planned.py` | Départs prévus des lignes absentes du flux en direct |
 | `backend/motion.py` | Trajectoire estimée des trams entre deux positions reçues |
 | `backend/junctions.py` | Aiguillages : où deux voies se rejoignent ou se croisent, et qui y attend |
 | `backend/habits.py` | Avance habituelle d'un tram ou d'un bus, d'après les 15 situations passées les plus proches |

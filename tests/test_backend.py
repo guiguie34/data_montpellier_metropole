@@ -258,11 +258,11 @@ def test_departures_complete_trips_announced_only_at_their_first_stop(network):
 
 @pytest.mark.parametrize("times", [("08:00:00", ""), ("08:00:00", "07:00:00"), ("abc", "08:00:00")])
 def test_unusable_timetable_gives_no_planned_calls(times):
-    assert planned_calls([(i, "s", time) for i, time in enumerate(times)]) == ()
+    assert planned_calls([(i, "s", time) for i, time in enumerate(times)]) == (0, ())
 
 
 def test_planned_calls_go_past_midnight():
-    assert planned_calls([(1, "a", "23:55:00"), (2, "b", "24:05:30")]) == (("a", 0), ("b", 630))
+    assert planned_calls([(1, "a", "23:55:00"), (2, "b", "24:05:30")]) == (86100, (("a", 0), ("b", 630)))
 
 
 def vehicle_feed(*vehicles):
